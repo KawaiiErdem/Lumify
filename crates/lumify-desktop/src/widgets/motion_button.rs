@@ -381,22 +381,22 @@ where
             }
             ButtonVariant::Surface { selected } => {
                 let rest = if selected {
-                    self.scheme.primary_container.with_alpha(0.88 - g * 0.42)
+                    self.scheme.primary_container.with_alpha(0.94 - g * 0.34)
                 } else {
                     self.scheme
                         .surface_container_high
-                        .with_alpha(0.76 - g * 0.46)
+                        .with_alpha(0.72 - g * 0.44)
                 };
                 let active_tint = if selected {
-                    self.scheme.primary_container
+                    self.scheme.primary_container.lerp(self.scheme.primary, 0.16)
                 } else {
                     self.scheme
                         .surface_container_highest
-                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), 0.14 * g)
+                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), 0.08 * g)
                 };
                 let fill = rest.lerp(
-                    active_tint.with_alpha((0.86 - g * 0.36 + bloom * 0.14).clamp(0.22, 0.94)),
-                    (h * 0.75 + bloom * 0.35).clamp(0.0, 1.0),
+                    active_tint.with_alpha((0.84 - g * 0.36 + bloom * 0.10).clamp(0.20, 0.94)),
+                    (h * 0.65 + bloom * 0.30).clamp(0.0, 1.0),
                 );
                 let txt = if selected {
                     self.scheme.on_primary_container
@@ -404,17 +404,20 @@ where
                     self.scheme.on_surface
                 };
                 let rim_alpha = if selected {
-                    0.55 + glass_fx * 0.35
+                    0.78 + glass_fx * 0.20
                 } else {
-                    0.14 + h * 0.26 + glass_fx * 0.48
+                    0.10 + h * 0.16 + glass_fx * 0.24
                 };
-                let rim = if selected && g < 0.3 {
-                    self.scheme.primary.with_alpha(0.68)
+                let rim = if selected {
+                    self.scheme
+                        .primary
+                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), glass_fx * 0.35)
+                        .with_alpha(rim_alpha.clamp(0.0, 0.96))
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, rim_alpha.clamp(0.0, 0.90))
+                    Rgba::new(1.0, 1.0, 1.0, rim_alpha.clamp(0.0, 0.55))
                 };
-                let bw = if selected { 1.5 } else { 1.0 + glass_fx * 0.4 };
-                (fill, txt, rim, bw, 0.08 + h * 0.12 + glass_fx * 0.10)
+                let bw = if selected { 1.8 } else { 0.9 + glass_fx * 0.25 };
+                (fill, txt, rim, bw, 0.08 + h * 0.10 + glass_fx * 0.08)
             }
             ButtonVariant::Ghost { selected } => {
                 let alpha = if selected {

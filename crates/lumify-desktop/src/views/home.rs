@@ -270,11 +270,15 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
     sections = sections.push(waterfall_item(list_header, app.waterfall_offset(wf_idx)));
     wf_idx += 1;
 
+    // Each individual song cascades out & in one by one in the Waterfall ("Şelale")!
     let mut rows_col = Column::new().spacing(4).width(Fill);
     for (idx, track) in app.tracks.iter().take(20).enumerate() {
-        rows_col = rows_col.push(track_row(app, idx + 1, track));
+        rows_col = rows_col.push(waterfall_item(
+            track_row(app, idx + 1, track),
+            app.waterfall_offset(wf_idx + idx),
+        ));
     }
-    sections = sections.push(waterfall_item(rows_col, app.waterfall_offset(wf_idx)));
+    sections = sections.push(rows_col);
 
     sections.into()
 }
@@ -409,9 +413,12 @@ pub fn view_discover(app: &LumifyApp) -> Element<'_, Message> {
 
         let mut list = Column::new().spacing(4).width(Fill);
         for (idx, track) in app.discover_tracks.iter().enumerate() {
-            list = list.push(track_row(app, idx + 1, track));
+            list = list.push(waterfall_item(
+                track_row(app, idx + 1, track),
+                app.waterfall_offset(4 + idx),
+            ));
         }
-        col = col.push(waterfall_item(list, app.waterfall_offset(4)));
+        col = col.push(list);
     }
 
     col.into()
@@ -640,9 +647,12 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
     } else {
         let mut list = Column::new().spacing(4).width(Fill);
         for (idx, track) in shown.iter().enumerate() {
-            list = list.push(track_row(app, idx + 1, track));
+            list = list.push(waterfall_item(
+                track_row(app, idx + 1, track),
+                app.waterfall_offset(3 + idx),
+            ));
         }
-        col = col.push(waterfall_item(list, app.waterfall_offset(3)));
+        col = col.push(list);
     }
 
     col.into()

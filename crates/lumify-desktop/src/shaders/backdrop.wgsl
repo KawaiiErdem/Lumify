@@ -198,6 +198,20 @@ fn evaluate_layout_field(uv: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(w1, w2, w3, clamp(w1 + w2 * 0.5, 0.12, 1.0));
     }
 
+    if (u.blur_layout == 8u) {
+        // FullscreenLyricsSplit: Animated spatially-varying cover blur on the left,
+        // breathing organically with music (some zones sharpen while others soften),
+        // smoothly transitioning to Dark/Light theme surface across center-right!
+        let left_zone = 1.0 - smoothstep(0.32, 0.72, uv.x);
+        let wave_a = 0.5 + 0.5 * sin(uv.x * 5.2 + uv.y * 3.1 + t * 0.95);
+        let wave_b = 0.5 + 0.5 * cos(uv.x * 3.7 - uv.y * 4.8 - t * 0.78);
+        let dynamic_blur = clamp(0.18 + 0.82 * (wave_a * 0.58 + wave_b * 0.42), 0.12, 1.0);
+        let w1 = left_zone * (0.65 + wave_a * 0.35) * (0.85 + beat * 0.32);
+        let w2 = left_zone * (0.55 + wave_b * 0.45);
+        let w3 = (1.0 - left_zone) * 0.20;
+        return vec4<f32>(w1, w2, w3, dynamic_blur);
+    }
+
     // 0 = FullCanvas: balanced smooth full-window ambient field
     let p1 = vec2<f32>(0.24 + sin(t * 0.55) * 0.09, 0.24 + cos(t * 0.45) * 0.08);
     let p2 = vec2<f32>(0.78 + cos(t * 0.50) * 0.09, 0.34 + sin(t * 0.62) * 0.08);
@@ -220,20 +234,39 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var color: vec3<f32>;
 
     if (u.has_wallpaper > 0.5) {
-        let spatial_blur = u.blur_intensity * mix(0.22, 1.0, field.w);
-        let wp = sample_blurred_wallpaper(in.uv, spatial_blur);
-        let scrim = clamp(u.darkness, 0.0, 0.94);
-        color = mix(wp, u.surface_color.rgb * 0.72, scrim);
-        // Subtle reactive color mist layered gently on top of wallpaper
-        color = mix(color, u.primary_color.rgb, clamp(field.x * glow_gain * 0.32, 0.0, 0.30));
-        color = mix(color, u.secondary_color.rgb, clamp(field.y * glow_gain * 0.24, 0.0, 0.24));
+        if (u.blur_layout == 8u) {
+            // Fullscreen Lyrics living split backdrop:
+            // Left half = animated varying-blur album cover; center-to-right = clean Dark/Light surface!
+            let left_mask = 1.0 - smoothstep(0.24, 0.56, in.uv.x);
+            let local_blur = clamp(0.22 + field.w * 0.78, 0.15, 1.0);
+            let wp = sample_blurred_wallpaper(in.uv, local_blur);
+            let left_tinted = mix(wp, u.surface_color.rgb, clamp(u.darkness * 0.30, 0.08, 0.42));
+            color = mix(u.surface_color.rgb, left_tinted, left_mask);
+            color = mix(color, u.primary_color.rgb, clamp(field.x * 0.16 * beat_boost, 0.0, 0.20));
+        } else {
+            let spatial_blur = u.blur_intensity * mix(0.22, 1.0, field.w);
+            let wp = sample_blurred_wallpaper(in.uv, spatial_blur);
+            let scrim = clamp(u.darkness, 0.0, 0.94);
+            color = mix(wp, u.surface_color.rgb * 0.72, scrim);
+            // Subtle reactive color mist layered gently on top of wallpaper
+            color = mix(color, u.primary_color.rgb, clamp(field.x * glow_gain * 0.32, 0.0, 0.30));
+            color = mix(color, u.secondary_color.rgb, clamp(field.y * glow_gain * 0.24, 0.0, 0.24));
+        }
     } else {
-        var col = u.surface_color.rgb;
-        col = mix(col, u.primary_color.rgb, clamp(field.x * glow_gain, 0.0, 0.62));
-        col = mix(col, u.secondary_color.rgb, clamp(field.y * glow_gain * 0.85, 0.0, 0.50));
-        col = mix(col, u.tertiary_color.rgb, clamp(field.z * glow_gain * 0.72, 0.0, 0.42));
-        let scrim = clamp(u.darkness * 0.40, 0.0, 0.56);
-        color = mix(col, u.surface_color.rgb, scrim);
+        if (u.blur_layout == 8u) {
+            let left_mask = 1.0 - smoothstep(0.22, 0.56, in.uv.x);
+            var left_col = u.surface_color.rgb;
+            left_col = mix(left_col, u.primary_color.rgb, clamp(field.x * 0.62 * beat_boost, 0.0, 0.68));
+            left_col = mix(left_col, u.secondary_color.rgb, clamp(field.y * 0.48, 0.0, 0.52));
+            color = mix(u.surface_color.rgb, left_col, left_mask);
+        } else {
+            var col = u.surface_color.rgb;
+            col = mix(col, u.primary_color.rgb, clamp(field.x * glow_gain, 0.0, 0.62));
+            col = mix(col, u.secondary_color.rgb, clamp(field.y * glow_gain * 0.85, 0.0, 0.50));
+            col = mix(col, u.tertiary_color.rgb, clamp(field.z * glow_gain * 0.72, 0.0, 0.42));
+            let scrim = clamp(u.darkness * 0.40, 0.0, 0.56);
+            color = mix(col, u.surface_color.rgb, scrim);
+        }
     }
 
     let dither = (hash12(in.uv * u.resolution + vec2<f32>(u.time * 13.0, 0.0)) - 0.5) / 255.0;

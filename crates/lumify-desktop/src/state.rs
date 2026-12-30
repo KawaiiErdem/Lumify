@@ -165,15 +165,20 @@ pub enum Message {
     RefreshRecommendations,
     SpotifyImportInputChanged(String),
     ImportSpotifyPlaylist,
+    ImportSpotifyPlaylistById(String),
     SpotifyImportCompleted(Result<(String, Vec<Track>), String>),
-    SpotifyUsernameChanged(String),
-    ConnectSpotifyPremium,
+    SpotifyClientIdChanged(String),
+    StartSpotifyOAuth,
+    SpotifyOAuthCompleted(Result<lumify_providers::SpotifyAuthSession, String>),
     DisconnectSpotifyPremium,
     SelectPlaylist(Option<String>),
     ClearListeningHistory,
 
-    // Synced Lyrics Side Panel & Translation
+    // Synced Lyrics Side Panel, Fullscreen Lyrics & Translation
     ToggleLyricsPanel,
+    ToggleFullscreenLyrics,
+    ToggleFullscreenEditor,
+    SetFullscreenCoverSize(f32),
     LyricsFetched {
         track_id: String,
         lines: Vec<SyncedLyricLine>,
@@ -275,6 +280,7 @@ pub struct SpringBank {
     pub lyrics_scroll: Spring,
     pub onboarding_fade: Spring,
     pub studio_fade: Spring,
+    pub fullscreen_fade: Spring,
 }
 
 impl SpringBank {
@@ -289,8 +295,9 @@ impl SpringBank {
             logo_angle: Spring::new(0.0, SpringConfig::FLUID),
             easter_fade: Spring::new(0.0, SpringConfig::FLUID),
             lyrics_scroll: Spring::new(0.0, SpringConfig::GENTLE),
-            onboarding_fade: Spring::new(1.0, SpringConfig::FLUID),
-            studio_fade: Spring::new(1.0, SpringConfig::FLUID),
+            onboarding_fade: Spring::new(1.0, SpringConfig::GENTLE),
+            studio_fade: Spring::new(1.0, SpringConfig::GENTLE),
+            fullscreen_fade: Spring::new(0.0, SpringConfig::GENTLE),
         }
     }
 
@@ -306,6 +313,7 @@ impl SpringBank {
             || !self.lyrics_scroll.is_settled()
             || !self.onboarding_fade.is_settled()
             || !self.studio_fade.is_settled()
+            || !self.fullscreen_fade.is_settled()
     }
 
     pub fn step(&mut self, dt: f32, intensity: f32) {
@@ -320,6 +328,7 @@ impl SpringBank {
         self.lyrics_scroll.step(dt, intensity);
         self.onboarding_fade.step(dt, intensity);
         self.studio_fade.step(dt, intensity);
+        self.fullscreen_fade.step(dt, intensity);
     }
 }
 
@@ -375,9 +384,17 @@ pub struct LumifyApp {
 
     pub search_query: String,
     pub provider_filter: Option<ProviderKind>,
-    pub spotify_username_input: String,
+    pub spotify_client_id_input: String,
+    pub spotify_auth_busy: bool,
+    pub spotify_user_playlists: Vec<(String, String)>,
     pub spotify_import_input: String,
     pub importing_spotify: bool,
+
+    // Fullscreen Lyrics Mode + Cover Size Editor + Live Cover Backdrop Texture
+    pub fullscreen_lyrics: bool,
+    pub fullscreen_editor_open: bool,
+    pub fullscreen_cover_size: f32,
+    pub active_cover_texture: Option<WallpaperTexture>,
 
     pub lyrics: Vec<SyncedLyricLine>,
     pub translated_lyrics: Vec<String>,
@@ -425,25 +442,26 @@ impl LumifyApp {
     }
 
     /// Computes horizontal pixel offset for Waterfall ("Şelale") transitions per row index.
-    /// Phase 1 (0.0..0.42): outgoing items cascade right top-to-bottom.
-    /// Phase 2 (0.42..1.0): incoming items cascade in from left top-to-bottom.
+    /// Wider stagger & smoother quintic glide so every single song row cascades cleanly one by one.
     pub fn waterfall_offset(&self, row_idx: usize) -> f32 {
         if !self.theme_cfg.waterfall_transitions || self.prev_tab.is_none() || self.is_lite_effective() {
             return 0.0;
         }
-        let delay = (row_idx as f32) * 0.055;
+        let clamped_idx = row_idx.min(18) as f32;
         let t = self.tab_transition;
-        if t < 0.42 {
-            // Outgoing phase: slide right smoothly
-            let local = ((t - delay * 0.7) / 0.28).clamp(0.0, 1.0);
-            let ease = local * local * (3.0 - 2.0 * local);
-            ease * 420.0
+        if t < 0.44 {
+            // Outgoing phase: staggered top-to-bottom glide out to the right
+            let delay = clamped_idx * 0.022;
+            let local = ((t - delay) / 0.24).clamp(0.0, 1.0);
+            let ease = local * local * local * (local * (local * 6.0 - 15.0) + 10.0);
+            ease * 480.0
         } else {
-            // Incoming phase: slide in from left to 0
-            let local = (((t - 0.42) - delay * 0.8) / 0.40).clamp(0.0, 1.0);
+            // Incoming phase: staggered top-to-bottom silky glide in from left (clipped inside stage!)
+            let delay = clamped_idx * 0.028;
+            let local = (((t - 0.44) - delay) / 0.34).clamp(0.0, 1.0);
             let inv = 1.0 - local;
             let ease = inv * inv * inv;
-            -ease * 320.0
+            -ease * 380.0
         }
     }
 
@@ -452,7 +470,7 @@ impl LumifyApp {
         if let Some(prev) = self.prev_tab
             && self.theme_cfg.waterfall_transitions
             && !self.is_lite_effective()
-            && self.tab_transition < 0.42
+            && self.tab_transition < 0.44
         {
             prev
         } else {

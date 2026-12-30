@@ -1,19 +1,21 @@
 use iced::widget::{
-    Column, Row, Space, column, container, progress_bar, row, scrollable, shader, stack, text,
-    text_input,
+    Column, Row, Space, column, container, progress_bar, row, shader, stack, text, text_input,
 };
 use iced::{Alignment, Element, Fill, Length};
 use lumify_core::PlaybackStatus;
 use lumify_i18n::Language;
+use lumify_providers::SPOTIFY_REDIRECT_URI;
 use lumify_theme::{COLOR_PALETTES, ColorMode, Rgba, ThemeStyle};
 
 use crate::shaders::LiquidGlassProgram;
 use crate::state::{LumifyApp, Message, OnboardingStep};
 use crate::style::{
     input_style, lumi_studio_font, lumify_brand_font, progress_bar_style, resolve_font,
-    resolve_font_semibold, surface_card_style, thin_scrollable_style, to_iced,
+    resolve_font_semibold, surface_card_style, to_iced,
 };
-use crate::widgets::{ButtonVariant, horizontal_wheel_row, motion_button};
+use crate::widgets::{
+    ButtonVariant, fade_veil, horizontal_wheel_row, motion_button, smooth_vertical_scroll,
+};
 
 pub fn view_onboarding(app: &LumifyApp) -> Element<'_, Message> {
     let scheme = app.active_scheme;
@@ -90,14 +92,18 @@ pub fn view_onboarding(app: &LumifyApp) -> Element<'_, Message> {
     let card_content = container(
         column![
             top_bar,
-            scrollable(
-                container(body)
-                    .center_x(Fill)
-                    .padding([8, 8])
-                    .width(Fill)
-            )
-            .style(move |_, s| thin_scrollable_style(scheme, s))
-            .height(Fill),
+            smooth_vertical_scroll(
+                fade_veil(
+                    container(body)
+                        .center_x(Fill)
+                        .padding([8, 8])
+                        .width(Fill),
+                    fade,
+                    scheme.surface_container,
+                    cfg.corner_radius,
+                ),
+                cfg.smooth_scrolling,
+            ),
             footer,
         ]
         .spacing(16)
@@ -460,16 +466,29 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
         .padding(18)
         .width(Length::Fixed(660.0))
         .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
-        // Optional Spotify Premium link
+        // Real Spotify OAuth 2.0 PKCE Browser Login
         container(
             column![
-                text(tr.spotify_section)
-                    .size(15)
-                    .font(font_bold)
-                    .color(to_iced(scheme.on_surface)),
+                text(if app.settings.spotify.connected {
+                    format!(
+                        "Spotify Bağlı: {}",
+                        app.settings.spotify.username.as_deref().unwrap_or("Hesap")
+                    )
+                } else {
+                    "Spotify Hesabı ile Giriş Yap (OAuth 2.0 PKCE)".to_string()
+                })
+                .size(15)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface)),
+                text(format!(
+                    "Tarayıcıda gerçek Spotify oturumu açar (Redirect URI: {SPOTIFY_REDIRECT_URI})."
+                ))
+                .size(11)
+                .font(font)
+                .color(to_iced(scheme.on_surface_variant)),
                 row![
-                    text_input("Spotify kullanıcı adı", &app.spotify_username_input)
-                        .on_input(Message::SpotifyUsernameChanged)
+                    text_input("Spotify Client ID (developer.spotify.com)", &app.spotify_client_id_input)
+                        .on_input(Message::SpotifyClientIdChanged)
                         .padding(10)
                         .width(Fill)
                         .style(move |_, status| input_style(scheme, g, status)),
@@ -481,12 +500,22 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
                             .morph_to(14.0)
                             .on_press(Message::DisconnectSpotifyPremium)
                     } else {
-                        motion_button(text(tr.spotify_connect).size(13).font(font_bold), scheme, g)
-                            .variant(ButtonVariant::Surface { selected: true })
-                            .padding([10, 20])
-                            .radius(999.0)
-                            .morph_to(14.0)
-                            .on_press(Message::ConnectSpotifyPremium)
+                        motion_button(
+                            text(if app.spotify_auth_busy {
+                                "Tarayıcı bekleniyor..."
+                            } else {
+                                "Spotify ile Giriş Yap"
+                            })
+                            .size(13)
+                            .font(font_bold),
+                            scheme,
+                            g,
+                        )
+                        .variant(ButtonVariant::Primary)
+                        .padding([10, 20])
+                        .radius(999.0)
+                        .morph_to(14.0)
+                        .on_press(Message::StartSpotifyOAuth)
                     }
                 ]
                 .spacing(10),

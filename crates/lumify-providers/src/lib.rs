@@ -1,4 +1,8 @@
+pub mod spotify_oauth;
+
 use std::path::{Path, PathBuf};
+
+pub use spotify_oauth::{SPOTIFY_REDIRECT_URI, SpotifyAuthSession, authenticate_spotify_pkce};
 
 use anyhow::{Context, Result, anyhow};
 use lofty::prelude::*;

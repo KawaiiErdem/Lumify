@@ -1,6 +1,5 @@
 use iced::widget::{
-    Column, Row, Space, column, container, image, mouse_area, row, scrollable, shader, stack, text,
-    text_input,
+    Column, Row, Space, column, container, image, mouse_area, row, shader, stack, text, text_input,
 };
 use iced::{Alignment, Background, Border, ContentFit, Element, Fill, Length};
 use lumify_core::{RepeatMode, format_duration_ms};
@@ -10,13 +9,14 @@ use crate::shaders::LiquidGlassProgram;
 use crate::state::{LumifyApp, Message, NavTab, SettingsTab};
 use crate::style::{
     input_style, is_lite_renderer, lumi_studio_font, lumify_brand_font, resolve_font,
-    resolve_font_semibold, sidebar_style, surface_card_style, thin_scrollable_style, to_iced,
+    resolve_font_semibold, sidebar_style, surface_card_style, to_iced,
 };
 use crate::views::home::{view_discover, view_home, view_library};
 use crate::views::studio::{view_appearance, view_settings};
 use crate::widgets::{
-    ButtonVariant, IconKind, expanding_slider, icon_canvas, manga_paper_overlay, motion_button,
-    sakura_petals_overlay, scroll_edge_fade, sliding_nav_pill, spinning_logo,
+    ButtonVariant, IconKind, blurred_lyric, expanding_slider, fade_veil, icon_canvas,
+    manga_paper_overlay, motion_button, sakura_petals_overlay, scroll_edge_fade, sliding_nav_pill,
+    smooth_vertical_scroll, spinning_logo,
 };
 
 fn effective_glass(app: &LumifyApp) -> f32 {
@@ -31,6 +31,11 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let g = effective_glass(app);
+
+    // Fullscreen Lyrics Mode fills the entire window with living split-cover blur & optically blurred lyrics!
+    if app.fullscreen_lyrics {
+        return view_fullscreen_lyrics(app);
+    }
 
     let mut root_col = Column::new().spacing(10).height(Fill).width(Fill);
 
@@ -394,28 +399,25 @@ fn view_center_stage(app: &LumifyApp) -> Element<'_, Message> {
         NavTab::Settings => view_settings(app),
     };
 
-    let scroll_area = scrollable(
-        container(page)
-            .padding([22, 20])
-            .width(Fill),
-    )
-    .style(move |_, s| thin_scrollable_style(scheme, s))
-    .width(Fill)
-    .height(Fill);
+    let scroll_area = smooth_vertical_scroll(
+        container(page).padding([26, 20]).width(Fill),
+        cfg.smooth_scrolling,
+    );
 
-    // Progressive top-to-bottom decreasing & bottom-to-top increasing edge fade/blur!
-    // In Liquid Glass mode, tint gently to match translucent frosted glass (ZERO dark banding!).
+    // Rounded progressive top-to-bottom decreasing & bottom-to-top increasing frosted edge fade/blur!
+    let is_manga = cfg.style == ThemeStyle::MangaPaper;
+    let corner_r = if is_manga { 6.0 } else { cfg.corner_radius };
     let (fade_color, fade_strength, top_h, bot_h) = if g > 0.25 {
         (
-            scheme.surface_container.lerp(scheme.primary_container, 0.22),
-            0.38,
-            24.0,
-            26.0,
+            scheme.surface_container.lerp(scheme.primary_container, 0.20),
+            0.55,
+            34.0,
+            38.0,
         )
     } else {
-        (scheme.surface_container, 0.90, 28.0, 32.0)
+        (scheme.surface_container, 0.94, 38.0, 42.0)
     };
-    let edge_fade = scroll_edge_fade(fade_color, top_h, bot_h, fade_strength);
+    let edge_fade = scroll_edge_fade(fade_color, top_h, bot_h, fade_strength, corner_r);
 
     let inner_stage = container(stack![scroll_area, edge_fade].width(Fill).height(Fill))
         .width(Fill)
@@ -614,13 +616,22 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
             .padding([5, 10])
             .radius(999.0)
             .on_press(Message::CycleLyricsFont),
+        motion_button(
+            icon_canvas(IconKind::Expand, 14.0, scheme.on_surface_variant),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Surface { selected: false })
+        .padding([6, 8])
+        .radius(999.0)
+        .on_press(Message::ToggleFullscreenLyrics),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
-    // Synced Lyrics viewport: silky active focus + softly dimmed/blurred inactive background lines!
+    // Synced Lyrics viewport: crisp active line + optically Gaussian-blurred past/upcoming lines!
     let active_idx = app.active_lyric_index.unwrap_or(0);
-    let mut lyrics_col = Column::new().spacing(10).width(Fill).padding([18, 6]);
+    let mut lyrics_col = Column::new().spacing(11).width(Fill).padding([22, 8]);
 
     if app.lyrics.is_empty() {
         lyrics_col = lyrics_col.push(
@@ -630,7 +641,6 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 .color(to_iced(scheme.on_surface_variant)),
         );
     } else {
-        // Window around active line so it glides effortlessly like Apple Music / Spotify lyrics!
         let start = active_idx.saturating_sub(3);
         let end = (active_idx + 8).min(app.lyrics.len());
         for i in start..end {
@@ -638,16 +648,16 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
             let dist = (i as isize - active_idx as isize).unsigned_abs();
             let is_active = app.active_lyric_index == Some(i);
 
-            let alpha = if is_active {
-                1.0
+            let (alpha, blur_r) = if is_active {
+                (1.0, 0.0)
             } else if app.settings.lyrics_blur_inactive {
                 match dist {
-                    1 => 0.56,
-                    2 => 0.36,
-                    _ => 0.22,
+                    1 => (0.58, 0.95),
+                    2 => (0.40, 1.45),
+                    _ => (0.28, 1.85),
                 }
             } else {
-                0.65
+                (0.65, 0.0)
             };
 
             let sz = if is_active {
@@ -664,6 +674,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 scheme.on_surface.with_alpha(alpha)
             };
 
+            // Do NOT hardcode `.color(...)` here so `BlurredLyric` controls soft multi-pass Gaussian alpha cleanly!
             let mut item_col = Column::new().spacing(3);
             item_col = item_col.push(
                 text(&line.text)
@@ -672,8 +683,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                         lyrics_font_bold
                     } else {
                         lyrics_font
-                    })
-                    .color(to_iced(line_color)),
+                    }),
             );
 
             if app.settings.lyrics_translate_enabled
@@ -684,12 +694,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 item_col = item_col.push(
                     text(tr_line)
                         .size(if is_active { 13 } else { 12 })
-                        .font(lyrics_font)
-                        .color(to_iced(
-                            scheme
-                                .secondary
-                                .with_alpha(if is_active { 0.92 } else { alpha * 0.85 }),
-                        )),
+                        .font(lyrics_font),
                 );
             }
 
@@ -699,9 +704,10 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 0.0
             };
 
+            let rendered_line =
+                blurred_lyric(container(item_col).padding([3, 4]).width(Fill), line_color, blur_r);
             lyrics_col = lyrics_col.push(
-                mouse_area(container(item_col).padding([3, 4]).width(Fill))
-                    .on_press(Message::SeekToRatio(target_ratio)),
+                mouse_area(rendered_line).on_press(Message::SeekToRatio(target_ratio)),
             );
         }
     }
@@ -713,11 +719,14 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     };
     let lyrics_box = container(
         stack![
-            scrollable(lyrics_col)
-                .style(move |_, s| thin_scrollable_style(scheme, s))
-                .height(Fill)
-                .width(Fill),
-            scroll_edge_fade(lyrics_fade_col, 20.0, 24.0, if g > 0.25 { 0.40 } else { 0.88 }),
+            smooth_vertical_scroll(lyrics_col, cfg.smooth_scrolling),
+            scroll_edge_fade(
+                lyrics_fade_col,
+                28.0,
+                32.0,
+                if g > 0.25 { 0.56 } else { 0.92 },
+                14.0,
+            ),
         ]
         .width(Fill)
         .height(Fill),
@@ -1032,47 +1041,422 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
 }
 
 // ---------------------------------------------------------------------------
-// L Logo Easter Egg Modal ("Lumiya" / "by Lumi Studio" / "v0.1.0")
+// Fullscreen Synced Lyrics Mode (Living Split Cover Blur + Inline Cover Size Editor)
+// ---------------------------------------------------------------------------
+
+fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
+    let scheme = app.active_scheme;
+    let cfg = &app.theme_cfg;
+    let g = effective_glass(app);
+    let fade = app.springs.fullscreen_fade.value.clamp(0.0, 1.0);
+    let font = resolve_font(&cfg.font);
+    let font_bold = resolve_font_semibold(&cfg.font);
+    let lyrics_font = resolve_font(&cfg.lyrics_font);
+    let lyrics_font_bold = resolve_font_semibold(&cfg.lyrics_font);
+
+    let current = app.current_track();
+    // Clamp cover size cleanly so left column NEVER squishes on narrower windows!
+    let max_cover = (app.window_size.0 * 0.36).clamp(220.0, 440.0);
+    let cover_sz = app.fullscreen_cover_size.clamp(200.0, max_cover);
+
+    // Floating top bar
+    let top_bar = row![
+        motion_button(
+            row![
+                icon_canvas(IconKind::Shrink, 16.0, scheme.on_surface),
+                text("Geri").size(13).font(font_bold),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            scheme,
+            g.max(0.55),
+        )
+        .variant(ButtonVariant::Surface { selected: false })
+        .padding([8, 16])
+        .radius(999.0)
+        .on_press(Message::ToggleFullscreenLyrics),
+        Space::new().width(Fill),
+        motion_button(
+            text(if app.fullscreen_editor_open {
+                "Kapak Boyutu: Açık"
+            } else {
+                "Kapak Boyutu"
+            })
+            .size(12)
+            .font(font_bold),
+            scheme,
+            g.max(0.55),
+        )
+        .variant(ButtonVariant::Surface {
+            selected: app.fullscreen_editor_open,
+        })
+        .padding([8, 14])
+        .radius(999.0)
+        .on_press(Message::ToggleFullscreenEditor),
+        motion_button(
+            row![
+                icon_canvas(
+                    IconKind::Translate,
+                    15.0,
+                    if app.settings.lyrics_translate_enabled {
+                        scheme.on_primary
+                    } else {
+                        scheme.on_surface
+                    }
+                ),
+                text(if app.translating_lyrics {
+                    "Çevriliyor..."
+                } else if app.settings.lyrics_translate_enabled {
+                    "Çeviri Açık"
+                } else {
+                    "Çevir"
+                })
+                .size(12)
+                .font(font_bold),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            scheme,
+            g.max(0.55),
+        )
+        .variant(if app.settings.lyrics_translate_enabled {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Surface { selected: false }
+        })
+        .padding([8, 14])
+        .radius(999.0)
+        .on_press(Message::ToggleLyricsTranslate),
+        motion_button(text("Aa").size(13).font(lyrics_font_bold), scheme, g.max(0.55))
+            .variant(ButtonVariant::Surface { selected: false })
+            .padding([8, 14])
+            .radius(999.0)
+            .on_press(Message::CycleLyricsFont),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    // Left column (centered vertically, spaced nicely inward away from left edge!)
+    let cover_widget: Element<'_, Message> = if let Some(track) = current
+        && let Some(path) = &track.cover_path
+    {
+        container(
+            image(image::Handle::from_path(path))
+                .width(Length::Fixed(cover_sz))
+                .height(Length::Fixed(cover_sz))
+                .content_fit(ContentFit::Cover),
+        )
+        .width(Length::Fixed(cover_sz))
+        .height(Length::Fixed(cover_sz))
+        .clip(true)
+        .style(|_| container::Style {
+            border: Border {
+                radius: 24.0.into(),
+                color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.24),
+                width: 1.2,
+            },
+            ..Default::default()
+        })
+        .into()
+    } else {
+        container(
+            column![
+                text("Lumify")
+                    .size(56)
+                    .font(lumify_brand_font())
+                    .color(to_iced(scheme.primary)),
+                text("Lumi Studio")
+                    .size(14)
+                    .font(lumi_studio_font())
+                    .color(to_iced(scheme.on_surface_variant)),
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fixed(cover_sz))
+        .height(Length::Fixed(cover_sz))
+        .center_x(Length::Fixed(cover_sz))
+        .center_y(Length::Fixed(cover_sz))
+        .style(move |_| surface_card_style(scheme, cfg, g.max(0.4), true, app.is_lite_effective()))
+        .into()
+    };
+
+    let (title_txt, artist_txt) = match current {
+        Some(t) => (t.title.as_str(), t.artist.as_str()),
+        None => ("Lumify", "Dinlemeye hazır"),
+    };
+
+    let progress_ratio = if app.duration_ms > 0 {
+        (app.position_ms as f32 / app.duration_ms as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let mut left_stack = column![
+        cover_widget,
+        Space::new().height(Length::Fixed(14.0)),
+        text(title_txt)
+            .size(24)
+            .font(font_bold)
+            .color(to_iced(scheme.on_surface)),
+        text(artist_txt)
+            .size(15)
+            .font(font)
+            .color(to_iced(scheme.on_surface_variant)),
+        Space::new().height(Length::Fixed(8.0)),
+        row![
+            text(format_duration_ms(app.position_ms))
+                .size(11)
+                .font(font)
+                .color(to_iced(scheme.on_surface_variant)),
+            expanding_slider(0.0..=1.0, progress_ratio, Message::SeekToRatio, scheme, g)
+                .thicknesses(5.0, 12.0, 15.0)
+                .width(Length::Fixed(cover_sz.max(240.0) - 74.0)),
+            text(format_duration_ms(app.duration_ms))
+                .size(11)
+                .font(font)
+                .color(to_iced(scheme.on_surface_variant)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            motion_button(
+                icon_canvas(IconKind::Previous, 20.0, scheme.on_surface),
+                scheme,
+                g.max(0.4),
+            )
+            .variant(ButtonVariant::Ghost { selected: false })
+            .padding(10)
+            .radius(999.0)
+            .on_press(Message::PrevTrack),
+            motion_button(
+                icon_canvas(
+                    IconKind::PlayPause(app.springs.play_morph.value),
+                    24.0,
+                    scheme.on_primary,
+                ),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Primary)
+            .padding(14)
+            .radius(999.0)
+            .morph_to(16.0)
+            .on_press(Message::TogglePlayPause),
+            motion_button(
+                icon_canvas(IconKind::Next, 20.0, scheme.on_surface),
+                scheme,
+                g.max(0.4),
+            )
+            .variant(ButtonVariant::Ghost { selected: false })
+            .padding(10)
+            .radius(999.0)
+            .on_press(Message::NextTrack),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(6)
+    .align_x(Alignment::Center);
+
+    if app.fullscreen_editor_open {
+        left_stack = left_stack.push(
+            container(
+                row![
+                    text(format!("Kapak: {:.0}px", cover_sz))
+                        .size(12)
+                        .font(font_bold)
+                        .color(to_iced(scheme.on_surface)),
+                    expanding_slider(
+                        200.0..=440.0,
+                        cover_sz,
+                        Message::SetFullscreenCoverSize,
+                        scheme,
+                        g,
+                    )
+                    .thicknesses(5.0, 12.0, 15.0)
+                    .width(Length::Fixed(180.0)),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 16])
+            .style(move |_| surface_card_style(scheme, cfg, g.max(0.5), true, app.is_lite_effective())),
+        );
+    }
+
+    let left_col_w = (cover_sz + 88.0).clamp(340.0, app.window_size.0 * 0.46);
+    let left_pane = container(left_stack)
+        .padding([16, 28])
+        .width(Length::Fixed(left_col_w))
+        .height(Fill)
+        .center_x(Length::Fixed(left_col_w))
+        .center_y(Fill);
+
+    // Right column: centered optically Gaussian-blurred synced lyrics!
+    let active_idx = app.active_lyric_index.unwrap_or(0);
+    let mut fs_lyrics_col = Column::new()
+        .spacing(18)
+        .width(Fill)
+        .padding([48, 32])
+        .align_x(Alignment::Start);
+
+    if app.lyrics.is_empty() {
+        fs_lyrics_col = fs_lyrics_col.push(
+            text(app.tr().no_lyrics_yet)
+                .size(20)
+                .font(lyrics_font)
+                .color(to_iced(scheme.on_surface_variant)),
+        );
+    } else {
+        let start = active_idx.saturating_sub(4);
+        let end = (active_idx + 10).min(app.lyrics.len());
+        for i in start..end {
+            let line = &app.lyrics[i];
+            let dist = (i as isize - active_idx as isize).unsigned_abs();
+            let is_active = app.active_lyric_index == Some(i);
+
+            let (alpha, blur_r) = if is_active {
+                (1.0, 0.0)
+            } else if app.settings.lyrics_blur_inactive {
+                match dist {
+                    1 => (0.56, 1.10),
+                    2 => (0.38, 1.70),
+                    _ => (0.26, 2.25),
+                }
+            } else {
+                (0.62, 0.0)
+            };
+
+            let sz = if is_active {
+                28
+            } else if dist == 1 {
+                21
+            } else {
+                18
+            };
+
+            let line_col = if is_active {
+                scheme.on_surface
+            } else {
+                scheme.on_surface.with_alpha(alpha)
+            };
+
+            let mut block = Column::new().spacing(5);
+            block = block.push(
+                text(&line.text)
+                    .size(sz)
+                    .font(if is_active {
+                        lyrics_font_bold
+                    } else {
+                        lyrics_font
+                    }),
+            );
+
+            if app.settings.lyrics_translate_enabled
+                && let Some(tr_line) = app.translated_lyrics.get(i)
+                && !tr_line.is_empty()
+                && tr_line != &line.text
+            {
+                block = block.push(
+                    text(tr_line)
+                        .size(if is_active { 16 } else { 13 })
+                        .font(lyrics_font),
+                );
+            }
+
+            let target_ratio = if app.duration_ms > 0 {
+                (line.timestamp_ms as f32 / app.duration_ms as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+
+            fs_lyrics_col = fs_lyrics_col.push(
+                mouse_area(blurred_lyric(block, line_col, blur_r))
+                    .on_press(Message::SeekToRatio(target_ratio)),
+            );
+        }
+    }
+
+    let right_pane = container(smooth_vertical_scroll(fs_lyrics_col, cfg.smooth_scrolling))
+        .width(Fill)
+        .height(Fill)
+        .center_y(Fill);
+
+    let full_view = container(
+        column![
+            top_bar,
+            row![left_pane, right_pane]
+                .spacing(16)
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::Center),
+        ]
+        .spacing(12)
+        .width(Fill)
+        .height(Fill),
+    )
+    .padding([20, 28])
+    .width(Fill)
+    .height(Fill);
+
+    fade_veil(full_view, fade, scheme.background, 0.0)
+}
+
+// ---------------------------------------------------------------------------
+// L Logo Easter Egg Modal ("Lumiya" / "by Lumi Studio" / "v0.1.0") — Frosted & Crisp!
 // ---------------------------------------------------------------------------
 
 fn view_easter_egg_modal(app: &LumifyApp) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let fade = app.springs.easter_fade.value.clamp(0.0, 1.0);
-    let g = effective_glass(app);
     let font = resolve_font(&cfg.font);
 
     let card = container(
         column![
             text("Lumiya")
-                .size(64)
+                .size(66)
                 .font(lumify_brand_font())
                 .color(to_iced(scheme.primary.with_alpha(fade))),
             text("by Lumi Studio")
                 .size(18)
                 .font(lumi_studio_font())
-                .color(to_iced(scheme.on_surface.with_alpha(fade * 0.92))),
+                .color(to_iced(scheme.on_surface.with_alpha(fade * 0.94))),
             Space::new().height(Length::Fixed(10.0)),
             text(format!("v{}", env!("CARGO_PKG_VERSION")))
                 .size(11)
                 .font(font)
-                .color(to_iced(scheme.on_surface_variant.with_alpha(fade * 0.72))),
+                .color(to_iced(scheme.on_surface_variant.with_alpha(fade * 0.78))),
         ]
         .spacing(4)
         .align_x(Alignment::Center),
     )
-    .padding([34, 62])
-    .style(move |_| {
-        let mut st = surface_card_style(scheme, cfg, g.max(0.55), true, app.is_lite_effective());
-        if let Some(Background::Color(mut bg)) = st.background {
-            bg.a *= fade;
-            st.background = Some(Background::Color(bg));
-        }
-        st.border.color.a *= fade;
-        st
+    .padding([36, 68])
+    .style(move |_| container::Style {
+        text_color: Some(to_iced(scheme.on_surface)),
+        background: Some(Background::Color(to_iced(
+            scheme.surface_container_high.with_alpha(0.95 * fade),
+        ))),
+        border: Border {
+            color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.36 * fade),
+            width: 1.3,
+            radius: 26.0.into(),
+        },
+        shadow: if is_lite_renderer() {
+            iced::Shadow::default()
+        } else {
+            iced::Shadow {
+                color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.42 * fade),
+                offset: iced::Vector::new(0.0, 14.0),
+                blur_radius: 36.0,
+            }
+        },
+        snap: false,
     });
 
-    // Positioned slightly above vertical center!
+    // Positioned slightly above vertical center with strong frosted scrim so background never bleeds through!
     let positioned = column![
         Space::new().height(Length::FillPortion(3)),
         container(card).center_x(Fill),
@@ -1086,11 +1470,8 @@ fn view_easter_egg_modal(app: &LumifyApp) -> Element<'_, Message> {
             .width(Fill)
             .height(Fill)
             .style(move |_| container::Style {
-                background: Some(Background::Color(iced::Color::from_rgba(
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.56 * fade,
+                background: Some(Background::Color(to_iced(
+                    scheme.background.with_alpha(0.84 * fade),
                 ))),
                 ..Default::default()
             }),

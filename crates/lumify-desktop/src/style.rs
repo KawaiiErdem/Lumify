@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use iced::widget::{container, progress_bar, scrollable, text_input, toggler};
+use iced::widget::{container, progress_bar, text_input, toggler};
 use iced::{Background, Border, Color, Font, Shadow, Vector, font};
 use lumify_theme::{ColorMode, FontChoice, MaterialScheme, Rgba, ThemeConfig, ThemeStyle};
 
@@ -308,45 +308,5 @@ pub fn toggler_style(scheme: MaterialScheme, status: toggler::Status) -> toggler
         border_radius: Some(999.0.into()),
         padding_ratio: 0.16,
         text_color: Some(to_iced(scheme.on_surface)),
-    }
-}
-
-pub fn thin_scrollable_style(
-    scheme: MaterialScheme,
-    status: scrollable::Status,
-) -> scrollable::Style {
-    let hovered = matches!(
-        status,
-        scrollable::Status::Hovered {
-            is_vertical_scrollbar_hovered: true,
-            ..
-        } | scrollable::Status::Dragged {
-            is_vertical_scrollbar_dragged: true,
-            ..
-        }
-    );
-    let scroller_alpha = if hovered { 0.55 } else { 0.22 };
-    let rail = scrollable::Rail {
-        background: None,
-        border: Border::default(),
-        scroller: scrollable::Scroller {
-            background: Background::Color(to_iced(scheme.on_surface.with_alpha(scroller_alpha))),
-            border: Border {
-                radius: 999.0.into(),
-                ..Default::default()
-            },
-        },
-    };
-    scrollable::Style {
-        container: container::Style::default(),
-        vertical_rail: rail,
-        horizontal_rail: rail,
-        gap: None,
-        auto_scroll: scrollable::AutoScroll {
-            background: Background::Color(Color::TRANSPARENT),
-            border: Border::default(),
-            shadow: Shadow::default(),
-            icon: to_iced(scheme.on_surface_variant),
-        },
     }
 }

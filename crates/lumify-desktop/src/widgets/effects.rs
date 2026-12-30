@@ -1,12 +1,15 @@
+use std::time::Instant;
+
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, Widget};
+use iced::border::Radius;
 use iced::gradient::Linear;
 use iced::widget::canvas::{self, Canvas, Geometry, LineCap, LineJoin, Path, Program, Stroke};
 use iced::{
     Background, Border, Color, Element, Event, Gradient, Length, Point, Radians, Rectangle,
-    Renderer, Shadow, Size, Theme, Transformation, Vector, mouse,
+    Renderer, Shadow, Size, Theme, Transformation, Vector, mouse, window,
 };
 use lumify_theme::{MaterialScheme, Rgba};
 
@@ -40,7 +43,7 @@ impl<Message> Program<Message> for SlidingPillProgram {
         } else {
             self.glass_mix.clamp(0.0, 1.0)
         };
-        let fill = self.scheme.primary_container.with_alpha(0.84 - g * 0.34);
+        let fill = self.scheme.primary_container.with_alpha(0.86 - g * 0.34);
         let pill = Path::rounded_rectangle(
             Point::new(0.0, self.pill_y),
             Size::new(bounds.width, self.pill_h),
@@ -48,12 +51,12 @@ impl<Message> Program<Message> for SlidingPillProgram {
         );
         frame.fill(&pill, to_iced(fill));
 
-        let rim_alpha = 0.24 + g * 0.42;
+        let rim_alpha = 0.28 + g * 0.44;
         frame.stroke(
             &pill,
             Stroke {
                 style: canvas::Style::Solid(Color::from_rgba(1.0, 1.0, 1.0, rim_alpha)),
-                width: 1.1,
+                width: 1.15,
                 ..Stroke::default()
             },
         );
@@ -120,7 +123,6 @@ impl<Message> Program<Message> for SpinningLogoProgram {
                 ..Stroke::default()
             },
         );
-        // Cute tiny sakura accent dot next to the L
         let dot = Path::circle(Point::new(7.5, -8.0), 2.5);
         frame.fill(&dot, col);
 
@@ -136,7 +138,7 @@ pub fn spinning_logo<'a, Message: 'a>(angle_rad: f32, color: Rgba) -> Element<'a
 }
 
 // ---------------------------------------------------------------------------
-// 3. Progressive Top & Bottom Edge Fade/Blur Overlay (Non-blocking!)
+// 3. Progressive Rounded Top & Bottom Frosted Edge Blur/Fade Overlay (Zero Sharp Corners!)
 // ---------------------------------------------------------------------------
 
 pub struct ScrollEdgeFade {
@@ -144,15 +146,23 @@ pub struct ScrollEdgeFade {
     bottom_height: f32,
     color: Rgba,
     strength: f32,
+    corner_radius: f32,
 }
 
 impl ScrollEdgeFade {
-    pub fn new(color: Rgba, top_height: f32, bottom_height: f32, strength: f32) -> Self {
+    pub fn new(
+        color: Rgba,
+        top_height: f32,
+        bottom_height: f32,
+        strength: f32,
+        corner_radius: f32,
+    ) -> Self {
         Self {
             top_height,
             bottom_height,
             color,
             strength: strength.clamp(0.0, 1.0),
+            corner_radius: corner_radius.max(0.0),
         }
     }
 }
@@ -182,10 +192,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ScrollEdgeFade {
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        let top_a = (0.90 * self.strength).clamp(0.0, 0.96);
-        let mid_a = (0.42 * self.strength).clamp(0.0, 0.65);
+        let top_a = (0.96 * self.strength).clamp(0.0, 0.98);
+        let mid_a = (0.64 * self.strength).clamp(0.0, 0.80);
+        let soft_a = (0.24 * self.strength).clamp(0.0, 0.42);
 
-        if self.top_height > 1.0 && bounds.height > self.top_height * 1.5 {
+        // Top progressive frosted fade (decreasing top-to-bottom), matching container's top rounded corners!
+        if self.top_height > 1.0 && bounds.height > self.top_height * 1.4 {
+            let r = self.corner_radius.min(self.top_height * 0.95);
             let top_bounds = Rectangle {
                 x: bounds.x,
                 y: bounds.y,
@@ -195,13 +208,23 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ScrollEdgeFade {
             let grad = Gradient::Linear(
                 Linear::new(Radians(std::f32::consts::PI))
                     .add_stop(0.0, to_iced(self.color.with_alpha(top_a)))
-                    .add_stop(0.45, to_iced(self.color.with_alpha(mid_a)))
+                    .add_stop(0.32, to_iced(self.color.with_alpha(mid_a)))
+                    .add_stop(0.68, to_iced(self.color.with_alpha(soft_a)))
                     .add_stop(1.0, to_iced(self.color.with_alpha(0.0))),
             );
             renderer.fill_quad(
                 Quad {
                     bounds: top_bounds,
-                    border: Border::default(),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: Radius {
+                            top_left: r,
+                            top_right: r,
+                            bottom_right: 0.0,
+                            bottom_left: 0.0,
+                        },
+                    },
                     shadow: Shadow::default(),
                     snap: false,
                 },
@@ -209,7 +232,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ScrollEdgeFade {
             );
         }
 
-        if self.bottom_height > 1.0 && bounds.height > self.bottom_height * 1.5 {
+        // Bottom progressive frosted fade (increasing top-to-bottom), matching container's bottom rounded corners!
+        if self.bottom_height > 1.0 && bounds.height > self.bottom_height * 1.4 {
+            let r = self.corner_radius.min(self.bottom_height * 0.95);
             let bot_bounds = Rectangle {
                 x: bounds.x,
                 y: bounds.y + bounds.height - self.bottom_height,
@@ -219,13 +244,23 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ScrollEdgeFade {
             let grad = Gradient::Linear(
                 Linear::new(Radians(std::f32::consts::PI))
                     .add_stop(0.0, to_iced(self.color.with_alpha(0.0)))
-                    .add_stop(0.55, to_iced(self.color.with_alpha(mid_a)))
+                    .add_stop(0.32, to_iced(self.color.with_alpha(soft_a)))
+                    .add_stop(0.68, to_iced(self.color.with_alpha(mid_a)))
                     .add_stop(1.0, to_iced(self.color.with_alpha(top_a))),
             );
             renderer.fill_quad(
                 Quad {
                     bounds: bot_bounds,
-                    border: Border::default(),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: Radius {
+                            top_left: 0.0,
+                            top_right: 0.0,
+                            bottom_right: r,
+                            bottom_left: r,
+                        },
+                    },
                     shadow: Shadow::default(),
                     snap: false,
                 },
@@ -240,8 +275,15 @@ pub fn scroll_edge_fade<'a, Message: 'a>(
     top_height: f32,
     bottom_height: f32,
     strength: f32,
+    corner_radius: f32,
 ) -> Element<'a, Message> {
-    Element::new(ScrollEdgeFade::new(color, top_height, bottom_height, strength))
+    Element::new(ScrollEdgeFade::new(
+        color,
+        top_height,
+        bottom_height,
+        strength,
+        corner_radius,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -338,7 +380,6 @@ impl<Message> Program<Message> for MangaPaperProgram {
         let w = bounds.width;
         let h = bounds.height;
 
-        // Corner screentone halftone dots
         let dot_col = to_iced(self.ink.with_alpha(0.09));
         for gx in 0..14 {
             for gy in 0..9 {
@@ -361,7 +402,6 @@ impl<Message> Program<Message> for MangaPaperProgram {
             }
         }
 
-        // Subtle torn-paper jagged accent strip along top edge
         let tear = Path::new(|b| {
             b.move_to(Point::new(0.0, 4.0));
             let mut x = 0.0;
@@ -392,7 +432,7 @@ pub fn manga_paper_overlay<'a, Message: 'a>(ink: Rgba) -> Element<'a, Message> {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Waterfall ("Şelale") Slide & Offset Wrapper
+// 6. Waterfall ("Şelale") Slide Wrapper — Strictly Clipped to Viewport (NEVER bleeds over left nav!)
 // ---------------------------------------------------------------------------
 
 pub struct WaterfallItem<'a, Message> {
@@ -492,16 +532,19 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for WaterfallItem
                 viewport,
             );
         } else {
-            renderer.with_transformation(Transformation::translate(self.offset_x, 0.0), |r| {
-                self.content.as_widget().draw(
-                    &tree.children[0],
-                    r,
-                    theme,
-                    style,
-                    layout,
-                    cursor,
-                    viewport,
-                );
+            // Strictly clip to the center stage's viewport so sliding items NEVER cross the left nav rail!
+            renderer.with_layer(*viewport, |r| {
+                r.with_transformation(Transformation::translate(self.offset_x, 0.0), |r| {
+                    self.content.as_widget().draw(
+                        &tree.children[0],
+                        r,
+                        theme,
+                        style,
+                        layout,
+                        cursor,
+                        viewport,
+                    );
+                });
             });
         }
     }
@@ -515,12 +558,537 @@ pub fn waterfall_item<'a, Message: 'a>(
 }
 
 // ---------------------------------------------------------------------------
-// 7. Horizontal Wheel-Scrollable Shelf (Mouse Wheel converts smoothly to Left/Right!)
+// 7. True Fade Transition Veil (Smooth Fade for Sub-Tabs, Onboarding & Modals)
+// ---------------------------------------------------------------------------
+
+pub struct FadeVeil<'a, Message> {
+    content: Element<'a, Message>,
+    opacity: f32,
+    veil_color: Rgba,
+    radius: f32,
+}
+
+impl<'a, Message> FadeVeil<'a, Message> {
+    pub fn new(
+        content: impl Into<Element<'a, Message>>,
+        opacity: f32,
+        veil_color: Rgba,
+        radius: f32,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            opacity: opacity.clamp(0.0, 1.0),
+            veil_color,
+            radius,
+        }
+    }
+}
+
+impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for FadeVeil<'a, Message> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        let veil_alpha = (1.0 - self.opacity).clamp(0.0, 0.92);
+        if veil_alpha > 0.015 {
+            renderer.fill_quad(
+                Quad {
+                    bounds: layout.bounds(),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: self.radius.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                },
+                Background::Color(to_iced(self.veil_color.with_alpha(veil_alpha))),
+            );
+        }
+    }
+}
+
+pub fn fade_veil<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    opacity: f32,
+    veil_color: Rgba,
+    radius: f32,
+) -> Element<'a, Message> {
+    Element::new(FadeVeil::new(content, opacity, veil_color, radius))
+}
+
+// ---------------------------------------------------------------------------
+// 8. Optical Multi-Pass Gaussian Blurred Lyric Line (Apple Music style defocus!)
+// ---------------------------------------------------------------------------
+
+pub struct BlurredLyric<'a, Message> {
+    content: Element<'a, Message>,
+    color: Rgba,
+    blur_radius: f32,
+}
+
+impl<'a, Message> BlurredLyric<'a, Message> {
+    pub fn new(content: impl Into<Element<'a, Message>>, color: Rgba, blur_radius: f32) -> Self {
+        Self {
+            content: content.into(),
+            color,
+            blur_radius: blur_radius.clamp(0.0, 3.2),
+        }
+    }
+}
+
+impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for BlurredLyric<'a, Message> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let base_style = renderer::Style {
+            text_color: to_iced(self.color),
+        };
+        if self.blur_radius < 0.20 || is_lite_renderer() {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                &base_style,
+                layout,
+                cursor,
+                viewport,
+            );
+            return;
+        }
+
+        // Smooth sub-pixel circular Gaussian halo (8 soft translucent taps + gentle core)
+        // Requires inner Text widgets NOT to hardcode `.color(...)` so alpha blends smoothly!
+        let r = self.blur_radius;
+        let core_style = renderer::Style {
+            text_color: to_iced(self.color.with_alpha((self.color.a * 0.42).clamp(0.02, 0.50))),
+        };
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            &core_style,
+            layout,
+            cursor,
+            viewport,
+        );
+
+        let halo_style = renderer::Style {
+            text_color: to_iced(self.color.with_alpha((self.color.a * 0.13).clamp(0.015, 0.18))),
+        };
+        for k in 0..8 {
+            let a = (k as f32) * std::f32::consts::FRAC_PI_4;
+            let dx = a.cos() * r;
+            let dy = a.sin() * r;
+            renderer.with_transformation(Transformation::translate(dx, dy), |ren| {
+                self.content.as_widget().draw(
+                    &tree.children[0],
+                    ren,
+                    theme,
+                    &halo_style,
+                    layout,
+                    cursor,
+                    viewport,
+                );
+            });
+        }
+    }
+}
+
+pub fn blurred_lyric<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    color: Rgba,
+    blur_radius: f32,
+) -> Element<'a, Message> {
+    Element::new(BlurredLyric::new(content, color, blur_radius))
+}
+
+// ---------------------------------------------------------------------------
+// 9. True Smooth Momentum Vertical Scroll (ZERO Visible Scrollbars, Silky Inertia!)
+// ---------------------------------------------------------------------------
+
+struct SmoothVScrollState {
+    offset_y: f32,
+    target_y: f32,
+    last_tick: Option<Instant>,
+}
+
+impl Default for SmoothVScrollState {
+    fn default() -> Self {
+        Self {
+            offset_y: 0.0,
+            target_y: 0.0,
+            last_tick: None,
+        }
+    }
+}
+
+pub struct SmoothVerticalScroll<'a, Message> {
+    content: Element<'a, Message>,
+    smooth_enabled: bool,
+}
+
+impl<'a, Message> SmoothVerticalScroll<'a, Message> {
+    pub fn new(content: impl Into<Element<'a, Message>>, smooth_enabled: bool) -> Self {
+        Self {
+            content: content.into(),
+            smooth_enabled,
+        }
+    }
+}
+
+impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer>
+    for SmoothVerticalScroll<'a, Message>
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<SmoothVScrollState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(SmoothVScrollState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let own_size = limits.max();
+        let child_limits = layout::Limits::new(
+            Size::new(limits.min().width, 0.0),
+            Size::new(own_size.width, f32::INFINITY),
+        );
+        let child_node =
+            self.content
+                .as_widget_mut()
+                .layout(&mut tree.children[0], renderer, &child_limits);
+        layout::Node::with_children(own_size, vec![child_node])
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let visible_bounds = bounds.intersection(viewport).unwrap_or(bounds);
+        let child_layout = layout.children().next().unwrap();
+        let max_scroll = (child_layout.bounds().height - bounds.height).max(0.0);
+
+        let state = tree.state.downcast_mut::<SmoothVScrollState>();
+        state.target_y = state.target_y.clamp(0.0, max_scroll);
+        state.offset_y = state.offset_y.clamp(0.0, max_scroll);
+
+        // Pass event to child FIRST so HorizontalWheelRow inside can capture wheel when hovered!
+        let shifted_cursor = if cursor.is_over(visible_bounds) {
+            cursor
+                .position()
+                .map(|p| mouse::Cursor::Available(Point::new(p.x, p.y + state.offset_y)))
+                .unwrap_or(mouse::Cursor::Unavailable)
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        let child_viewport = Rectangle {
+            x: visible_bounds.x,
+            y: visible_bounds.y + state.offset_y,
+            width: visible_bounds.width,
+            height: visible_bounds.height,
+        };
+
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            child_layout,
+            shifted_cursor,
+            renderer,
+            clipboard,
+            shell,
+            &child_viewport,
+        );
+
+        // If child didn't capture the wheel event, apply smooth vertical momentum scroll!
+        if !shell.is_event_captured()
+            && let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
+            && cursor.is_over(visible_bounds)
+            && max_scroll > 1.0
+        {
+            let step = match delta {
+                mouse::ScrollDelta::Lines { y, .. } => -y * 86.0,
+                mouse::ScrollDelta::Pixels { y, .. } => -y,
+            };
+            let next = (state.target_y + step).clamp(0.0, max_scroll);
+            if (next - state.target_y).abs() > 0.1 {
+                state.target_y = next;
+                if !self.smooth_enabled {
+                    state.offset_y = next;
+                }
+                shell.capture_event();
+                shell.request_redraw();
+            }
+        }
+
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            let dt = state
+                .last_tick
+                .map(|prev| (*now - prev).as_secs_f32().clamp(0.001, 0.05))
+                .unwrap_or(1.0 / 60.0);
+            let diff = state.target_y - state.offset_y;
+            if diff.abs() > 0.25 {
+                let factor = 1.0 - (-14.0 * dt).exp();
+                state.offset_y += diff * factor;
+                state.last_tick = Some(*now);
+                shell.request_redraw();
+            } else {
+                state.offset_y = state.target_y;
+                state.last_tick = None;
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        let visible_bounds = match bounds.intersection(viewport) {
+            Some(v) => v,
+            None => return mouse::Interaction::default(),
+        };
+        if !cursor.is_over(visible_bounds) {
+            return mouse::Interaction::default();
+        }
+        let state = tree.state.downcast_ref::<SmoothVScrollState>();
+        let shifted_cursor = cursor
+            .position()
+            .map(|p| mouse::Cursor::Available(Point::new(p.x, p.y + state.offset_y)))
+            .unwrap_or(mouse::Cursor::Unavailable);
+        let child_viewport = Rectangle {
+            x: visible_bounds.x,
+            y: visible_bounds.y + state.offset_y,
+            width: visible_bounds.width,
+            height: visible_bounds.height,
+        };
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout.children().next().unwrap(),
+            shifted_cursor,
+            &child_viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(visible_bounds) = bounds.intersection(viewport) else {
+            return;
+        };
+        let state = tree.state.downcast_ref::<SmoothVScrollState>();
+        let child_layout = layout.children().next().unwrap();
+        let shifted_cursor = if cursor.is_over(visible_bounds) {
+            cursor
+                .position()
+                .map(|p| mouse::Cursor::Available(Point::new(p.x, p.y + state.offset_y)))
+                .unwrap_or(mouse::Cursor::Unavailable)
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        let child_viewport = Rectangle {
+            x: visible_bounds.x,
+            y: visible_bounds.y + state.offset_y,
+            width: visible_bounds.width,
+            height: visible_bounds.height,
+        };
+
+        renderer.with_layer(visible_bounds, |r| {
+            r.with_transformation(Transformation::translate(0.0, -state.offset_y), |r| {
+                self.content.as_widget().draw(
+                    &tree.children[0],
+                    r,
+                    theme,
+                    style,
+                    child_layout,
+                    shifted_cursor,
+                    &child_viewport,
+                );
+            });
+        });
+    }
+}
+
+pub fn smooth_vertical_scroll<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    smooth_enabled: bool,
+) -> Element<'a, Message> {
+    Element::new(SmoothVerticalScroll::new(content, smooth_enabled))
+}
+
+// ---------------------------------------------------------------------------
+// 10. Horizontal Wheel-Scrollable Shelf — Properly Clipped Inside Parent Viewport!
 // ---------------------------------------------------------------------------
 
 struct WheelScrollState {
     offset_x: f32,
     target_x: f32,
+    last_tick: Option<Instant>,
 }
 
 impl Default for WheelScrollState {
@@ -528,6 +1096,7 @@ impl Default for WheelScrollState {
         Self {
             offset_x: 0.0,
             target_x: 0.0,
+            last_tick: None,
         }
     }
 }
@@ -543,11 +1112,6 @@ impl<'a, Message> HorizontalWheelRow<'a, Message> {
             content: content.into(),
             height: Length::Shrink,
         }
-    }
-
-    pub fn height(mut self, h: impl Into<Length>) -> Self {
-        self.height = h.into();
-        self
     }
 }
 
@@ -586,7 +1150,10 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
             self.content
                 .as_widget_mut()
                 .layout(&mut tree.children[0], renderer, &child_limits);
-        let own_w = limits.max().width.min(limits.resolve(Length::Fill, self.height, child_node.size()).width);
+        let own_w = limits
+            .max()
+            .width
+            .min(limits.resolve(Length::Fill, self.height, child_node.size()).width);
         let own_h = child_node.size().height;
         layout::Node::with_children(Size::new(own_w, own_h), vec![child_node])
     }
@@ -603,6 +1170,9 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let Some(clipped) = bounds.intersection(viewport) else {
+            return;
+        };
         let child_layout = layout.children().next().unwrap();
         let max_scroll = (child_layout.bounds().width - bounds.width).max(0.0);
         let state = tree.state.downcast_mut::<WheelScrollState>();
@@ -610,15 +1180,15 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
         state.offset_x = state.offset_x.clamp(0.0, max_scroll);
 
         if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
-            && cursor.is_over(bounds)
+            && cursor.is_over(clipped)
             && max_scroll > 1.0
         {
             let step = match delta {
                 mouse::ScrollDelta::Lines { x, y } => {
                     if x.abs() > 0.01 {
-                        -x * 64.0
+                        -x * 74.0
                     } else {
-                        -y * 64.0
+                        -y * 74.0
                     }
                 }
                 mouse::ScrollDelta::Pixels { x, y } => {
@@ -633,17 +1203,24 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
             }
         }
 
-        if let Event::Window(iced::window::Event::RedrawRequested(_)) = event {
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            let dt = state
+                .last_tick
+                .map(|prev| (*now - prev).as_secs_f32().clamp(0.001, 0.05))
+                .unwrap_or(1.0 / 60.0);
             let diff = state.target_x - state.offset_x;
-            if diff.abs() > 0.35 {
-                state.offset_x += diff * 0.24;
+            if diff.abs() > 0.25 {
+                let factor = 1.0 - (-15.0 * dt).exp();
+                state.offset_x += diff * factor;
+                state.last_tick = Some(*now);
                 shell.request_redraw();
             } else {
                 state.offset_x = state.target_x;
+                state.last_tick = None;
             }
         }
 
-        let shifted_cursor = if cursor.is_over(bounds) {
+        let shifted_cursor = if cursor.is_over(clipped) {
             cursor
                 .position()
                 .map(|p| mouse::Cursor::Available(Point::new(p.x + state.offset_x, p.y)))
@@ -660,7 +1237,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
             renderer,
             clipboard,
             shell,
-            viewport,
+            &clipped,
         );
     }
 
@@ -673,7 +1250,10 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
         let bounds = layout.bounds();
-        if !cursor.is_over(bounds) {
+        let Some(clipped) = bounds.intersection(viewport) else {
+            return mouse::Interaction::default();
+        };
+        if !cursor.is_over(clipped) {
             return mouse::Interaction::default();
         }
         let state = tree.state.downcast_ref::<WheelScrollState>();
@@ -685,7 +1265,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
             &tree.children[0],
             layout.children().next().unwrap(),
             shifted_cursor,
-            viewport,
+            &clipped,
             renderer,
         )
     }
@@ -701,9 +1281,13 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        // CRITICAL FIX: intersect with parent viewport so album covers NEVER escape out the top/bottom of scroll!
+        let Some(clipped) = bounds.intersection(viewport) else {
+            return;
+        };
         let state = tree.state.downcast_ref::<WheelScrollState>();
         let child_layout = layout.children().next().unwrap();
-        let shifted_cursor = if cursor.is_over(bounds) {
+        let shifted_cursor = if cursor.is_over(clipped) {
             cursor
                 .position()
                 .map(|p| mouse::Cursor::Available(Point::new(p.x + state.offset_x, p.y)))
@@ -712,7 +1296,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
             mouse::Cursor::Unavailable
         };
 
-        renderer.with_layer(bounds, |r| {
+        renderer.with_layer(clipped, |r| {
             r.with_transformation(Transformation::translate(-state.offset_x, 0.0), |r| {
                 self.content.as_widget().draw(
                     &tree.children[0],
@@ -721,7 +1305,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
                     style,
                     child_layout,
                     shifted_cursor,
-                    viewport,
+                    &clipped,
                 );
             });
         });

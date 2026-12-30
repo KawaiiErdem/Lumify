@@ -4,6 +4,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Length};
 use lumify_core::{EqPreset, PerformanceMode};
 use lumify_i18n::Language;
+use lumify_providers::SPOTIFY_REDIRECT_URI;
 use lumify_theme::{
     BackgroundSource, BlurLayout, COLOR_PALETTES, ColorMode, FontChoice, Rgba, ThemeStyle,
 };
@@ -14,7 +15,8 @@ use crate::style::{
     to_iced, toggler_style,
 };
 use crate::widgets::{
-    ButtonVariant, expanding_slider, horizontal_wheel_row, motion_button, waterfall_item,
+    ButtonVariant, expanding_slider, fade_veil, horizontal_wheel_row, motion_button,
+    waterfall_item,
 };
 
 fn effective_glass(app: &LumifyApp) -> f32 {
@@ -66,6 +68,10 @@ pub fn view_appearance(app: &LumifyApp) -> Element<'_, Message> {
         StudioTab::Fonts => studio_fonts(app),
     };
 
+    // True smooth Fade transition between Görünüm sub-tabs (NO abrupt snap!)
+    let fade = app.springs.studio_fade.value.clamp(0.0, 1.0);
+    let faded_body = fade_veil(body, fade, scheme.surface_container, cfg.corner_radius);
+
     column![
         waterfall_item(
             row![
@@ -84,7 +90,7 @@ pub fn view_appearance(app: &LumifyApp) -> Element<'_, Message> {
             app.waterfall_offset(0),
         ),
         waterfall_item(tab_row, app.waterfall_offset(1)),
-        waterfall_item(body, app.waterfall_offset(2)),
+        waterfall_item(faded_body, app.waterfall_offset(2)),
     ]
     .spacing(16)
     .width(Fill)
@@ -465,6 +471,9 @@ pub fn view_settings(app: &LumifyApp) -> Element<'_, Message> {
         SettingsTab::Integrations => settings_integrations(app),
     };
 
+    let fade = app.springs.studio_fade.value.clamp(0.0, 1.0);
+    let faded_body = fade_veil(body, fade, scheme.surface_container, cfg.corner_radius);
+
     column![
         waterfall_item(
             text(tr.settings_title)
@@ -474,7 +483,7 @@ pub fn view_settings(app: &LumifyApp) -> Element<'_, Message> {
             app.waterfall_offset(0),
         ),
         waterfall_item(horizontal_wheel_row(tab_row), app.waterfall_offset(1)),
-        waterfall_item(body, app.waterfall_offset(2)),
+        waterfall_item(faded_body, app.waterfall_offset(2)),
     ]
     .spacing(16)
     .width(Fill)
@@ -597,30 +606,89 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
         ),
         section_card(
             app,
-            "Spotify Çalma Listesi Aktarımı",
+            "Spotify OAuth 2.0 PKCE & Çalma Listesi Aktarımı",
             column![
+                text(if app.settings.spotify.connected {
+                    format!(
+                        "Bağlı Spotify Hesabı: {}",
+                        app.settings.spotify.username.as_deref().unwrap_or("Hesap")
+                    )
+                } else {
+                    format!(
+                        "Gerçek Spotify tarayıcı girişi (Redirect URI: {SPOTIFY_REDIRECT_URI})"
+                    )
+                })
+                .size(12)
+                .font(font)
+                .color(to_iced(scheme.on_surface_variant)),
                 row![
-                    text_input("https://open.spotify.com/playlist/...", &app.spotify_import_input)
+                    text_input("Spotify Client ID", &app.spotify_client_id_input)
+                        .on_input(Message::SpotifyClientIdChanged)
+                        .padding(10)
+                        .width(Fill)
+                        .style(move |_, s| input_style(scheme, g, s)),
+                    if app.settings.spotify.connected {
+                        motion_button(text("Bağlantıyı Kes").size(13).font(font), scheme, g)
+                            .variant(ButtonVariant::Surface { selected: false })
+                            .padding([10, 18])
+                            .radius(999.0)
+                            .on_press(Message::DisconnectSpotifyPremium)
+                    } else {
+                        motion_button(
+                            text(if app.spotify_auth_busy {
+                                "Tarayıcı bekleniyor..."
+                            } else {
+                                "Spotify ile Giriş Yap"
+                            })
+                            .size(13)
+                            .font(font_bold),
+                            scheme,
+                            g,
+                        )
+                        .variant(ButtonVariant::Primary)
+                        .padding([10, 20])
+                        .radius(999.0)
+                        .on_press(Message::StartSpotifyOAuth)
+                    }
+                ]
+                .spacing(10),
+                if !app.spotify_user_playlists.is_empty() {
+                    let mut pl_row = Row::new().spacing(8).padding([4, 2]);
+                    for (pid, pname) in &app.spotify_user_playlists {
+                        pl_row = pl_row.push(
+                            motion_button(text(pname).size(12).font(font_bold), scheme, g)
+                                .variant(ButtonVariant::Surface { selected: false })
+                                .padding([7, 13])
+                                .radius(999.0)
+                                .on_press(Message::ImportSpotifyPlaylistById(pid.clone())),
+                        );
+                    }
+                    Element::from(horizontal_wheel_row(pl_row))
+                } else {
+                    Element::from(Space::new().height(Length::Fixed(0.0)))
+                },
+                row![
+                    text_input("Herkese açık playlist linki: https://open.spotify.com/playlist/...", &app.spotify_import_input)
                         .on_input(Message::SpotifyImportInputChanged)
                         .on_submit(Message::ImportSpotifyPlaylist)
                         .padding(10)
                         .width(Fill)
                         .style(move |_, s| input_style(scheme, g, s)),
                     motion_button(
-                        text(if app.importing_spotify { "Aktarılıyor..." } else { "Aktar" })
+                        text(if app.importing_spotify { "Aktarılıyor..." } else { "Linkten Aktar" })
                             .size(13)
                             .font(font_bold),
                         scheme,
                         g,
                     )
                     .variant(ButtonVariant::Primary)
-                    .padding([10, 20])
+                    .padding([10, 18])
                     .radius(999.0)
                     .on_press(Message::ImportSpotifyPlaylist),
                 ]
                 .spacing(10),
             ]
-            .spacing(8),
+            .spacing(10),
         ),
     ]
     .spacing(14)

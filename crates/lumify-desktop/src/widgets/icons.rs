@@ -27,6 +27,8 @@ pub enum IconKind {
     Translate,
     Download(bool),
     Playlist,
+    Expand,
+    Shrink,
     Close,
 }
 
@@ -393,6 +395,34 @@ impl<Message> Program<Message> for VectorIcon {
                 frame.stroke(&p, stroke(1.9));
                 let dot = Path::circle(Point::new(w * 0.72, h * 0.72), 3.0);
                 frame.fill(&dot, col);
+            }
+            IconKind::Expand => {
+                let p = Path::new(|b| {
+                    // Top-right corner arrow
+                    b.move_to(Point::new(w * 0.56, h * 0.22));
+                    b.line_to(Point::new(w * 0.78, h * 0.22));
+                    b.line_to(Point::new(w * 0.78, h * 0.44));
+                    b.move_to(Point::new(w * 0.78, h * 0.22));
+                    b.line_to(Point::new(w * 0.54, h * 0.46));
+                    // Bottom-left corner arrow
+                    b.move_to(Point::new(w * 0.44, h * 0.78));
+                    b.line_to(Point::new(w * 0.22, h * 0.78));
+                    b.line_to(Point::new(w * 0.22, h * 0.56));
+                    b.move_to(Point::new(w * 0.22, h * 0.78));
+                    b.line_to(Point::new(w * 0.46, h * 0.54));
+                });
+                frame.stroke(&p, stroke(1.8));
+            }
+            IconKind::Shrink => {
+                let p = Path::new(|b| {
+                    b.move_to(Point::new(w * 0.54, h * 0.24));
+                    b.line_to(Point::new(w * 0.54, h * 0.46));
+                    b.line_to(Point::new(w * 0.76, h * 0.46));
+                    b.move_to(Point::new(w * 0.46, h * 0.76));
+                    b.line_to(Point::new(w * 0.46, h * 0.54));
+                    b.line_to(Point::new(w * 0.24, h * 0.54));
+                });
+                frame.stroke(&p, stroke(1.8));
             }
             IconKind::Close => {
                 let x = Path::new(|b| {

@@ -45,6 +45,7 @@ pub struct BackdropProgram {
     pub glass_mix: f32,
     pub audio_energy: f32,
     pub blur_layout: BlurLayout,
+    pub fullscreen_split_blur: bool,
     pub anchor: [f32; 2],
     pub blur_spread: f32,
     pub motion_speed: f32,
@@ -318,7 +319,11 @@ impl<Message> Program<Message> for BackdropProgram {
                 glass_mix: self.glass_mix,
                 has_wallpaper: has_wp,
                 audio_energy: self.audio_energy,
-                blur_layout: self.blur_layout.shader_id(),
+                blur_layout: if self.fullscreen_split_blur {
+                    8
+                } else {
+                    self.blur_layout.shader_id()
+                },
                 blur_spread: self.blur_spread,
                 motion_speed: self.motion_speed,
                 music_reactivity: self.music_reactivity,
