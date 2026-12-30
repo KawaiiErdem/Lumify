@@ -104,6 +104,114 @@ impl BlurLayout {
     }
 }
 
+/// Dynamic placement of the persistent Now-Playing album cover card.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub enum CoverPlacement {
+    /// Just right of the left navigation at the top-left of the home canvas (default).
+    #[default]
+    TopLeft,
+    /// Anchored at top-right; header and quick picks flow dynamically on the left.
+    TopRight,
+    /// Tall stage column on the left of the main workspace.
+    LeftStage,
+    /// Tall stage column on the right of the main workspace.
+    RightStage,
+    /// Centered hero showcase above the track list.
+    CenterHero,
+    /// Freely dragged anywhere in the window (normalized 0.0..=1.0 coordinates).
+    FreeFloat { x: f32, y: f32 },
+}
+
+impl CoverPlacement {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "Sol Üst",
+            Self::TopRight => "Sağ Üst",
+            Self::LeftStage => "Sol Sahne",
+            Self::RightStage => "Sağ Sahne",
+            Self::CenterHero => "Orta",
+            Self::FreeFloat { .. } => "Serbest",
+        }
+    }
+
+    /// Approximate normalized screen UV of the cover center so the GPU blur halo tracks it live.
+    pub fn approximate_uv(self) -> [f32; 2] {
+        match self {
+            Self::TopLeft => [0.22, 0.24],
+            Self::TopRight => [0.82, 0.24],
+            Self::LeftStage => [0.24, 0.46],
+            Self::RightStage => [0.78, 0.46],
+            Self::CenterHero => [0.52, 0.30],
+            Self::FreeFloat { x, y } => [x.clamp(0.08, 0.92), y.clamp(0.08, 0.88)],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NavLayout {
+    /// Ultra-clean minimal icon rail (default).
+    #[default]
+    CompactRail,
+    /// Icon + text left sidebar.
+    ExpandedSidebar,
+    /// Top horizontal floating pill bar (no left sidebar).
+    TopBar,
+}
+
+impl NavLayout {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CompactRail => "İkon Çubuğu",
+            Self::ExpandedSidebar => "Sol Menü",
+            Self::TopBar => "Üst Çubuk",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DockLayout {
+    /// Centered floating capsule (Apple Music / One UI style).
+    #[default]
+    FloatingIsland,
+    /// Full-width bottom player bar (Spotify style).
+    FullWidth,
+    /// Compact centered mini player.
+    CompactMini,
+}
+
+impl DockLayout {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FloatingIsland => "Yüzen Ada",
+            Self::FullWidth => "Tam Genişlik",
+            Self::CompactMini => "Kompakt",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LayoutConfig {
+    pub cover_placement: CoverPlacement,
+    /// Logical pixel size of the square album cover card (128..=340).
+    pub cover_size: f32,
+    pub nav_layout: NavLayout,
+    pub dock_layout: DockLayout,
+    /// Scale multiplier for the bottom player dock (0.85..=1.20).
+    pub dock_scale: f32,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            cover_placement: CoverPlacement::TopLeft,
+            cover_size: 184.0,
+            nav_layout: NavLayout::CompactRail,
+            dock_layout: DockLayout::FloatingIsland,
+            dock_scale: 1.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ColorMode {
     #[default]
@@ -204,7 +312,9 @@ pub struct ThemeConfig {
 
     // Surface & Liquid Glass / Custom Optics
     pub glass_refraction: f32,
-    #[serde(default = "default_dispersion")]
+    #[serde(default)]
+    pub prism_border: bool,
+    #[serde(default)]
     pub glass_dispersion: f32,
     #[serde(default = "default_rim_glow")]
     pub glass_rim_glow: f32,
@@ -214,6 +324,8 @@ pub struct ThemeConfig {
     pub corner_radius: f32,
     pub animation_intensity: f32,
     pub font: FontChoice,
+    #[serde(default)]
+    pub layout: LayoutConfig,
 }
 
 fn default_anchor_x() -> f32 {
@@ -230,9 +342,6 @@ fn default_motion_speed() -> f32 {
 }
 fn default_reactivity() -> f32 {
     0.80
-}
-fn default_dispersion() -> f32 {
-    0.55
 }
 fn default_rim_glow() -> f32 {
     0.65
@@ -258,22 +367,24 @@ impl ThemeConfig {
             use_custom_palette: false,
             custom_palette: CustomPalette::default(),
             background: BackgroundSource::DynamicCover,
-            blur_layout: BlurLayout::DualDiagonal,
+            blur_layout: BlurLayout::CoverHalo,
             blur_intensity: 0.48,
             darkness: 0.62,
-            blur_anchor_x: 0.72,
-            blur_anchor_y: 0.42,
+            blur_anchor_x: 0.22,
+            blur_anchor_y: 0.24,
             blur_spread: 0.62,
             blur_motion_speed: 0.85,
-            music_reactivity: 0.80,
+            music_reactivity: 0.85,
             glass_refraction: 0.0,
+            prism_border: false,
             glass_dispersion: 0.0,
-            glass_rim_glow: 0.20,
+            glass_rim_glow: 0.22,
             glass_opacity: 0.92,
             border_width: 1.0,
-            corner_radius: 20.0,
-            animation_intensity: 1.15,
+            corner_radius: 22.0,
+            animation_intensity: 1.20,
             font: FontChoice::Outfit,
+            layout: LayoutConfig::default(),
         }
     }
 
@@ -288,15 +399,18 @@ impl ThemeConfig {
                 self.glass_rim_glow = 0.20;
                 self.glass_opacity = 0.92;
                 self.border_width = 1.0;
-                self.corner_radius = 20.0;
+                self.corner_radius = 22.0;
             }
             ThemeStyle::LiquidGlass => {
-                self.glass_refraction = 0.85;
-                self.glass_dispersion = 0.68;
-                self.glass_rim_glow = 0.82;
-                self.glass_opacity = 0.22;
-                self.border_width = 1.35;
-                self.corner_radius = 24.0;
+                // Pure crystal white/silver Apple-style optical glass by default (no neon rainbow!)
+                self.glass_refraction = 0.88;
+                if !self.prism_border {
+                    self.glass_dispersion = 0.0;
+                }
+                self.glass_rim_glow = 0.86;
+                self.glass_opacity = 0.18;
+                self.border_width = 1.25;
+                self.corner_radius = 26.0;
             }
             ThemeStyle::Frosted => {
                 self.glass_refraction = 0.18;

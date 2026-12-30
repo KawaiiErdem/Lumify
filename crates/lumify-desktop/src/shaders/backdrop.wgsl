@@ -110,15 +110,15 @@ fn evaluate_layout_field(uv: vec2<f32>) -> vec4<f32> {
     let aspect = vec2<f32>(u.resolution.x / max(u.resolution.y, 1.0), 1.0);
 
     if (u.blur_layout == 1u) {
-        // CoverHalo: right cover centerpiece with breathing multi-ring halo
-        let c1 = vec2<f32>(0.74 + sin(t * 0.65) * 0.045, 0.43 + cos(t * 0.52) * 0.045);
-        let c2 = vec2<f32>(0.68 + cos(t * 0.50) * 0.06, 0.52 + sin(t * 0.60) * 0.05);
+        // CoverHalo: dynamically follows the live album cover position (u.anchor)!
+        let c1 = clamp(u.anchor + vec2<f32>(sin(t * 0.65) * 0.038, cos(t * 0.52) * 0.038), vec2<f32>(0.05), vec2<f32>(0.95));
+        let c2 = clamp(u.anchor + vec2<f32>(cos(t * 0.50) * 0.055, sin(t * 0.60) * 0.055), vec2<f32>(0.05), vec2<f32>(0.95));
         let d1 = length((uv - c1) * aspect);
         let d2 = length((uv - c2) * aspect);
-        let w1 = exp(-d1 * d1 / (0.24 * spread));
-        let w2 = exp(-d2 * d2 / (0.34 * spread));
-        let w3 = exp(-d1 * d1 / (0.58 * spread)) * 0.55;
-        return vec4<f32>(w1, w2 * 0.85, w3, clamp(w1 + w2 * 0.6, 0.12, 1.0));
+        let w1 = exp(-d1 * d1 / (0.20 * spread));
+        let w2 = exp(-d2 * d2 / (0.32 * spread));
+        let w3 = exp(-d1 * d1 / (0.52 * spread)) * 0.52;
+        return vec4<f32>(w1, w2 * 0.85, w3, clamp(w1 + w2 * 0.6, 0.10, 1.0));
     }
 
     if (u.blur_layout == 2u) {

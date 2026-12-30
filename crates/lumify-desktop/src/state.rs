@@ -4,13 +4,14 @@ use std::time::Instant;
 
 use lumify_audio::AudioEngine;
 use lumify_core::{
-    AppSettings, LumifyStore, MemorySnapshot, PerformanceMode, PlaybackStatus, ProviderKind,
-    RepeatMode, SyncedLyricLine, Track, current_process_memory,
+    AppSettings, LumifyStore, PerformanceMode, PlaybackStatus, ProviderKind, RepeatMode,
+    SyncedLyricLine, Track,
 };
 use lumify_discord::{DiscordPresenceManager, PresenceSnapshot};
 use lumify_i18n::{Language, Strings, strings};
 use lumify_theme::{
-    BlurLayout, FontChoice, MaterialScheme, Spring, SpringConfig, ThemeConfig, ThemeStyle,
+    BlurLayout, CoverPlacement, DockLayout, FontChoice, MaterialScheme, NavLayout, Spring,
+    SpringConfig, ThemeConfig, ThemeStyle,
 };
 use lumify_updater::ReleaseInfo;
 
@@ -18,6 +19,7 @@ use crate::shaders::WallpaperTexture;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
+    Home,
     Library,
     NowPlaying,
     Appearance,
@@ -73,6 +75,11 @@ impl OnboardingStep {
 pub enum Message {
     FrameTick(Instant),
     SlowTick,
+    WindowEvent {
+        cursor: Option<(f32, f32)>,
+        released: bool,
+        resized: Option<(f32, f32)>,
+    },
 
     // Navigation & Language & Onboarding
     SelectTab(NavTab),
@@ -83,6 +90,16 @@ pub enum Message {
     CompleteOnboarding,
     ReopenOnboarding,
 
+    // Interactive Layout Editor
+    ToggleEditLayout,
+    SetCoverPlacement(CoverPlacement),
+    SetCoverSize(f32),
+    BeginCoverDrag,
+    SetNavLayout(NavLayout),
+    SetDockLayout(DockLayout),
+    SetDockScale(f32),
+    ResetLayout,
+
     // Audio & Queue
     PlayTrackByIndex(usize),
     PlayDemoSoundcheck,
@@ -91,6 +108,7 @@ pub enum Message {
     PrevTrack,
     SeekToRatio(f32),
     SetVolume(f32),
+    ToggleMute,
     ToggleShuffle,
     CycleRepeat,
 
@@ -107,6 +125,7 @@ pub enum Message {
     // Surface Theme & Glass / Custom Controls
     SetThemeStyle(ThemeStyle),
     ToggleColorMode,
+    TogglePrismBorder(bool),
     SetGlassRefraction(f32),
     SetGlassDispersion(f32),
     SetGlassRimGlow(f32),
@@ -149,7 +168,6 @@ pub enum Message {
     RelaunchForRenderer,
     ToggleDiscordEnabled(bool),
     ToggleDiscordLyrics(bool),
-    ToggleRamTelemetry(bool),
     CheckForUpdates,
     UpdateCheckFinished(Result<Option<ReleaseInfo>, String>),
     ClearNotice,
@@ -161,16 +179,26 @@ pub struct SpringBank {
     pub press_pulse: Spring,
     pub step_progress: Spring,
     pub audio_energy: Spring,
+    pub cover_size: Spring,
+    pub cover_x: Spring,
+    pub cover_y: Spring,
+    pub dock_scale: Spring,
+    pub edit_bar: Spring,
 }
 
 impl SpringBank {
-    pub fn new(initial_glass: f32) -> Self {
+    pub fn new(initial_glass: f32, cover_size: f32, cover_uv: [f32; 2], dock_scale: f32) -> Self {
         Self {
             glass_mix: Spring::new(initial_glass, SpringConfig::FLUID),
             play_morph: Spring::new(0.0, SpringConfig::BOUNCY),
             press_pulse: Spring::new(0.0, SpringConfig::SNAPPY),
             step_progress: Spring::new(0.0, SpringConfig::FLUID),
             audio_energy: Spring::new(0.0, SpringConfig::GENTLE),
+            cover_size: Spring::new(cover_size, SpringConfig::BOUNCY),
+            cover_x: Spring::new(cover_uv[0], SpringConfig::FLUID),
+            cover_y: Spring::new(cover_uv[1], SpringConfig::FLUID),
+            dock_scale: Spring::new(dock_scale, SpringConfig::FLUID),
+            edit_bar: Spring::new(0.0, SpringConfig::SNAPPY),
         }
     }
 
@@ -180,6 +208,11 @@ impl SpringBank {
             || !self.press_pulse.is_settled()
             || !self.step_progress.is_settled()
             || !self.audio_energy.is_settled()
+            || !self.cover_size.is_settled()
+            || !self.cover_x.is_settled()
+            || !self.cover_y.is_settled()
+            || !self.dock_scale.is_settled()
+            || !self.edit_bar.is_settled()
     }
 
     pub fn step(&mut self, dt: f32, intensity: f32) {
@@ -188,6 +221,11 @@ impl SpringBank {
         self.press_pulse.step(dt, intensity);
         self.step_progress.step(dt, intensity);
         self.audio_energy.step(dt, intensity);
+        self.cover_size.step(dt, intensity);
+        self.cover_x.step(dt, intensity);
+        self.cover_y.step(dt, intensity);
+        self.dock_scale.step(dt, intensity);
+        self.edit_bar.step(dt, intensity);
     }
 }
 
@@ -207,12 +245,17 @@ pub struct LumifyApp {
     pub onboarding_active: bool,
     pub onboarding_step: OnboardingStep,
 
+    pub edit_layout_mode: bool,
+    pub dragging_cover: bool,
+    pub window_size: (f32, f32),
+
     pub audio: AudioEngine,
     pub tracks: Vec<Track>,
     pub current_track_index: Option<usize>,
     pub playback_status: PlaybackStatus,
     pub position_ms: u64,
     pub duration_ms: u64,
+    pub pre_mute_volume: f32,
     pub shuffle: bool,
     pub repeat: RepeatMode,
 
@@ -230,7 +273,6 @@ pub struct LumifyApp {
     pub notice: Option<String>,
     pub latest_release: Option<ReleaseInfo>,
     pub checking_updates: bool,
-    pub memory: MemorySnapshot,
 
     pub last_frame: Instant,
     pub shader_time: f32,
@@ -283,10 +325,6 @@ impl LumifyApp {
                 let _ = store.save_kv("theme_config_toml", &toml_str);
             }
         }
-    }
-
-    pub fn refresh_memory(&mut self) {
-        self.memory = current_process_memory();
     }
 }
 
