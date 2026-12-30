@@ -1,0 +1,24 @@
+[package]
+name = "lumify-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+dirs.workspace = true
+image.workspace = true
+rfd.workspace = true
+iced.workspace = true
+bytemuck = { version = "1.21", features = ["derive"] }
+lumify-core.workspace = true
+lumify-theme.workspace = true
+lumify-audio.workspace = true
+lumify-providers.workspace = true
+lumify-lyrics.workspace = true
+lumify-discord.workspace = true
+lumify-updater.workspace = true

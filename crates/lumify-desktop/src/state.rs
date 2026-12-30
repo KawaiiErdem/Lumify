@@ -1,0 +1,275 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use lumify_audio::AudioEngine;
+use lumify_core::{
+    AppSettings, LumifyStore, MemorySnapshot, PerformanceMode, PlaybackStatus, ProviderKind,
+    RepeatMode, SyncedLyricLine, Track, current_process_memory,
+};
+use lumify_discord::{DiscordPresenceManager, PresenceSnapshot};
+use lumify_theme::{FontChoice, MaterialScheme, Spring, SpringConfig, ThemeConfig, ThemeStyle};
+use lumify_updater::ReleaseInfo;
+
+use crate::shaders::WallpaperTexture;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavTab {
+    Library,
+    NowPlaying,
+    ThemeStudio,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnboardingStep {
+    Welcome,
+    Sources,
+    ThemeLab,
+    Tour,
+}
+
+impl OnboardingStep {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Welcome => 0,
+            Self::Sources => 1,
+            Self::ThemeLab => 2,
+            Self::Tour => 3,
+        }
+    }
+
+    pub fn next(self) -> Option<Self> {
+        match self {
+            Self::Welcome => Some(Self::Sources),
+            Self::Sources => Some(Self::ThemeLab),
+            Self::ThemeLab => Some(Self::Tour),
+            Self::Tour => None,
+        }
+    }
+
+    pub fn prev(self) -> Option<Self> {
+        match self {
+            Self::Welcome => None,
+            Self::Sources => Some(Self::Welcome),
+            Self::ThemeLab => Some(Self::Sources),
+            Self::Tour => Some(Self::ThemeLab),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    // Tick & Telemetry
+    FrameTick(Instant),
+    SlowTick,
+
+    // Navigation & Onboarding
+    SelectTab(NavTab),
+    OnboardingNext,
+    OnboardingPrev,
+    OnboardingJump(OnboardingStep),
+    CompleteOnboarding,
+    ReopenOnboarding,
+
+    // Audio & Queue
+    PlayTrackByIndex(usize),
+    PlayDemoSoundcheck,
+    TogglePlayPause,
+    NextTrack,
+    PrevTrack,
+    SeekToRatio(f32),
+    SetVolume(f32),
+    ToggleShuffle,
+    CycleRepeat,
+
+    // Library & Sources
+    SearchChanged(String),
+    FilterProvider(Option<ProviderKind>),
+    PickMusicFolder,
+    MusicFolderPicked(Option<String>),
+    RescanLibrary,
+    SpotifyUsernameChanged(String),
+    ConnectSpotifyPremium,
+    DisconnectSpotifyPremium,
+
+    // Theme & Visual Studio
+    ApplyPreset(usize),
+    SetThemeStyle(ThemeStyle),
+    ToggleColorMode,
+    SetSeedHex(String),
+    SetBlur(f32),
+    SetDarkness(f32),
+    SetGlassRefraction(f32),
+    SetGlassOpacity(f32),
+    SetCornerRadius(f32),
+    SetAnimationIntensity(f32),
+    PickBackgroundImage,
+    BackgroundImagePicked(Option<String>),
+    ClearBackgroundImage,
+    SelectFont(FontChoice),
+    PickCustomFont,
+    CustomFontPicked(Option<String>),
+    FontLoaded(Result<(), iced::font::Error>),
+    ExportThemeToml,
+
+    // Integrations, Performance & Updater
+    SetPerformanceMode(PerformanceMode),
+    RelaunchForRenderer,
+    ToggleDiscordEnabled(bool),
+    ToggleDiscordLyrics(bool),
+    ToggleRamTelemetry(bool),
+    CheckForUpdates,
+    UpdateCheckFinished(Result<Option<ReleaseInfo>, String>),
+    ClearNotice,
+}
+
+pub struct SpringBank {
+    pub glass_mix: Spring,
+    pub play_morph: Spring,
+    pub press_pulse: Spring,
+    pub step_progress: Spring,
+    pub audio_energy: Spring,
+}
+
+impl SpringBank {
+    pub fn new(initial_glass: f32) -> Self {
+        Self {
+            glass_mix: Spring::new(initial_glass, SpringConfig::FLUID),
+            play_morph: Spring::new(0.0, SpringConfig::BOUNCY),
+            press_pulse: Spring::new(0.0, SpringConfig::SNAPPY),
+            step_progress: Spring::new(0.0, SpringConfig::FLUID),
+            audio_energy: Spring::new(0.0, SpringConfig::GENTLE),
+        }
+    }
+
+    pub fn any_active(&self) -> bool {
+        !self.glass_mix.is_settled()
+            || !self.play_morph.is_settled()
+            || !self.press_pulse.is_settled()
+            || !self.step_progress.is_settled()
+            || !self.audio_energy.is_settled()
+    }
+
+    pub fn step(&mut self, dt: f32, intensity: f32) {
+        self.glass_mix.step(dt, intensity);
+        self.play_morph.step(dt, intensity);
+        self.press_pulse.step(dt, intensity);
+        self.step_progress.step(dt, intensity);
+        self.audio_energy.step(dt, intensity);
+    }
+}
+
+pub struct LumifyApp {
+    pub store: Option<LumifyStore>,
+    pub settings: AppSettings,
+    pub theme_cfg: ThemeConfig,
+    pub presets: Vec<ThemeConfig>,
+    pub active_scheme: MaterialScheme,
+    pub target_scheme: MaterialScheme,
+    pub springs: SpringBank,
+
+    pub is_lite_runtime: bool,
+    pub pending_restart_for_mode: bool,
+    pub active_tab: NavTab,
+    pub onboarding_active: bool,
+    pub onboarding_step: OnboardingStep,
+
+    pub audio: AudioEngine,
+    pub tracks: Vec<Track>,
+    pub current_track_index: Option<usize>,
+    pub playback_status: PlaybackStatus,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+
+    pub search_query: String,
+    pub provider_filter: Option<ProviderKind>,
+    pub spotify_username_input: String,
+
+    pub lyrics: Vec<SyncedLyricLine>,
+    pub active_lyric_index: Option<usize>,
+    pub discord: DiscordPresenceManager,
+    pub discord_preview: Option<PresenceSnapshot>,
+
+    pub wallpaper: Option<WallpaperTexture>,
+    pub wallpaper_version: u64,
+    pub seed_hex_input: String,
+    pub notice: Option<String>,
+    pub latest_release: Option<ReleaseInfo>,
+    pub checking_updates: bool,
+    pub memory: MemorySnapshot,
+
+    pub last_frame: Instant,
+    pub shader_time: f32,
+}
+
+impl LumifyApp {
+    pub fn is_lite_effective(&self) -> bool {
+        self.is_lite_runtime || self.settings.performance_mode.is_lite()
+    }
+
+    pub fn current_track(&self) -> Option<&Track> {
+        self.current_track_index.and_then(|i| self.tracks.get(i))
+    }
+
+    pub fn filtered_tracks(&self) -> Vec<(usize, &Track)> {
+        let q = self.search_query.trim().to_lowercase();
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                if let Some(pf) = self.provider_filter
+                    && t.provider != pf
+                {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                t.title.to_lowercase().contains(&q)
+                    || t.artist.to_lowercase().contains(&q)
+                    || t.album.to_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    pub fn active_lyric_text(&self) -> Option<&str> {
+        self.active_lyric_index
+            .and_then(|i| self.lyrics.get(i))
+            .map(|l| l.text.as_str())
+    }
+
+    pub fn persist_all(&self) {
+        if let Some(store) = &self.store {
+            let _ = store.save_settings(&self.settings);
+            if let Ok(toml_str) = self.theme_cfg.to_toml() {
+                let _ = store.save_kv("theme_config_toml", &toml_str);
+            }
+        }
+    }
+
+    pub fn refresh_memory(&mut self) {
+        self.memory = current_process_memory();
+    }
+}
+
+/// Loads and downscales a user wallpaper to max 1280px longest edge so VRAM stays low (~3-4 MB).
+pub fn load_wallpaper_texture(path: &Path, version: u64) -> Result<WallpaperTexture, String> {
+    let img = image::open(path).map_err(|e| format!("Gorsel acilamadi: {e}"))?;
+    let max_dim = 1280u32;
+    let resized = if img.width() > max_dim || img.height() > max_dim {
+        img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgba = resized.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(WallpaperTexture {
+        version,
+        width,
+        height,
+        rgba: Arc::new(rgba.into_raw()),
+    })
+}

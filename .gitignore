@@ -1,0 +1,10 @@
+/target
+Cargo.lock
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+lumify.db
+lumify.db-wal
+lumify.db-shm
+.env

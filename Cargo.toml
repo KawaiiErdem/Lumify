@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lumify-core",
+    "crates/lumify-theme",
+    "crates/lumify-audio",
+    "crates/lumify-providers",
+    "crates/lumify-lyrics",
+    "crates/lumify-discord",
+    "crates/lumify-updater",
+    "crates/lumify-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+thiserror = "2.0.27"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+dirs = "7.0.0"
+reqwest = { version = "0.13.6", features = ["json"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+walkdir = "2.5"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+lofty = "0.26.0"
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
+discord-rich-presence = "1.2.0"
+rfd = "0.18.0"
+iced = { version = "0.14.0", features = ["wgpu", "tiny-skia", "tokio", "image", "svg", "canvas", "advanced", "crisp", "fira-sans"] }
+
+lumify-core = { path = "crates/lumify-core" }
+lumify-theme = { path = "crates/lumify-theme" }
+lumify-audio = { path = "crates/lumify-audio" }
+lumify-providers = { path = "crates/lumify-providers" }
+lumify-lyrics = { path = "crates/lumify-lyrics" }
+lumify-discord = { path = "crates/lumify-discord" }
+lumify-updater = { path = "crates/lumify-updater" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
