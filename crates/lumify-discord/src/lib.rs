@@ -19,6 +19,7 @@ const PLACEHOLDER_CLIENT_ID: &str = "1324567890123456789";
 pub struct PresenceSnapshot {
     pub details: String,
     pub state: String,
+    pub cover_url: Option<String>,
 }
 
 pub fn format_presence_payload(
@@ -36,7 +37,11 @@ pub fn format_presence_payload(
     } else {
         truncate_discord(&format!("{} | Lumify", track.album), 120)
     };
-    PresenceSnapshot { details, state }
+    PresenceSnapshot {
+        details,
+        state,
+        cover_url: track.cover_url.clone(),
+    }
 }
 
 fn truncate_discord(s: &str, max_chars: usize) -> String {
@@ -96,6 +101,10 @@ impl DiscordPresenceManager {
 
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Relaxed)
+    }
+
+    pub fn has_valid_client_id(&self) -> bool {
+        is_valid_client_id(&self.config.client_id)
     }
 
     pub fn disconnect(&mut self) {
@@ -229,9 +238,15 @@ fn run_discord_worker(
         }
 
         if let Some(c) = client.as_mut() {
-            let act = activity::Activity::new()
+            let mut act = activity::Activity::new()
+                .activity_type(activity::ActivityType::Listening)
                 .details(&target.details)
                 .state(&target.state);
+            if let Some(url) = target.cover_url.as_deref()
+                && url.starts_with("http")
+            {
+                act = act.assets(activity::Assets::new().large_image(url).large_text("Lumify"));
+            }
             match c.set_activity(act) {
                 Ok(()) => {
                     last_sent = Some(Instant::now());

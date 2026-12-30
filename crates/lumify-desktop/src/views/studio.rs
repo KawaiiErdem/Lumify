@@ -606,27 +606,28 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
         ),
         section_card(
             app,
-            "Spotify OAuth 2.0 PKCE & Çalma Listesi Aktarımı",
+            "Spotify Hesabı & Çalma Listesi Aktarımı",
             column![
-                text(if app.settings.spotify.connected {
-                    format!(
-                        "Bağlı Spotify Hesabı: {}",
-                        app.settings.spotify.username.as_deref().unwrap_or("Hesap")
-                    )
-                } else {
-                    format!(
-                        "Gerçek Spotify tarayıcı girişi (Redirect URI: {SPOTIFY_REDIRECT_URI})"
-                    )
-                })
-                .size(12)
-                .font(font)
-                .color(to_iced(scheme.on_surface_variant)),
                 row![
-                    text_input("Spotify Client ID", &app.spotify_client_id_input)
-                        .on_input(Message::SpotifyClientIdChanged)
-                        .padding(10)
-                        .width(Fill)
-                        .style(move |_, s| input_style(scheme, g, s)),
+                    column![
+                        text(if app.settings.spotify.connected {
+                            format!(
+                                "Bağlı Spotify Hesabı: {}",
+                                app.settings.spotify.username.as_deref().unwrap_or("Hesap")
+                            )
+                        } else {
+                            "Spotify Hesabı Bağla".to_string()
+                        })
+                        .size(14)
+                        .font(font_bold)
+                        .color(to_iced(scheme.on_surface)),
+                        text("Tarayıcıdan gerçek Spotify hesabınla oturum açıp tüm çalma listelerini gör.")
+                            .size(12)
+                            .font(font)
+                            .color(to_iced(scheme.on_surface_variant)),
+                    ]
+                    .spacing(3)
+                    .width(Fill),
                     if app.settings.spotify.connected {
                         motion_button(text("Bağlantıyı Kes").size(13).font(font), scheme, g)
                             .variant(ButtonVariant::Surface { selected: false })
@@ -648,10 +649,46 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
                         .variant(ButtonVariant::Primary)
                         .padding([10, 20])
                         .radius(999.0)
-                        .on_press(Message::StartSpotifyOAuth)
+                        .on_press(Message::OpenSpotifyLogin)
                     }
                 ]
-                .spacing(10),
+                .spacing(10)
+                .align_y(Alignment::Center),
+                if app.spotify_guide_open && !app.settings.spotify.connected {
+                    Element::from(
+                        column![
+                            text("1. Tarayıcıda açılan Spotify Developer sayfasında 'Create app' tıkla.")
+                                .size(12)
+                                .font(font)
+                                .color(to_iced(scheme.on_surface_variant)),
+                            text(format!("2. Redirect URI kısmına şunu ekle: {SPOTIFY_REDIRECT_URI}"))
+                                .size(12)
+                                .font(font)
+                                .color(to_iced(scheme.primary)),
+                            text("3. Uygulamanın Client ID'sini aşağıya yapıştır ve 'Girişi Başlat'a tıkla:")
+                                .size(12)
+                                .font(font)
+                                .color(to_iced(scheme.on_surface_variant)),
+                            row![
+                                text_input("Client ID yapıştır...", &app.spotify_client_id_input)
+                                    .on_input(Message::SpotifyClientIdChanged)
+                                    .on_submit(Message::StartSpotifyOAuth)
+                                    .padding(10)
+                                    .width(Fill)
+                                    .style(move |_, s| input_style(scheme, g, s)),
+                                motion_button(text("Girişi Başlat").size(12).font(font_bold), scheme, g)
+                                    .variant(ButtonVariant::Primary)
+                                    .padding([10, 18])
+                                    .radius(999.0)
+                                    .on_press(Message::StartSpotifyOAuth),
+                            ]
+                            .spacing(8),
+                        ]
+                        .spacing(6),
+                    )
+                } else {
+                    Element::from(Space::new().height(Length::Fixed(0.0)))
+                },
                 if !app.spotify_user_playlists.is_empty() {
                     let mut pl_row = Row::new().spacing(8).padding([4, 2]);
                     for (pid, pname) in &app.spotify_user_playlists {
@@ -859,14 +896,49 @@ fn settings_integrations(app: &LumifyApp) -> Element<'_, Message> {
             app,
             tr.discord_section,
             column![
-                toggler(app.settings.discord.enabled)
-                    .label(tr.discord_enable)
-                    .style(move |_, s| toggler_style(scheme, s))
-                    .on_toggle(Message::ToggleDiscordEnabled),
+                row![
+                    toggler(app.settings.discord.enabled)
+                        .label(tr.discord_enable)
+                        .style(move |_, s| toggler_style(scheme, s))
+                        .on_toggle(Message::ToggleDiscordEnabled),
+                    Space::new().width(Fill),
+                    text(if app.discord.is_connected() {
+                        "Discord Bağlı ✓"
+                    } else if app.discord.has_valid_client_id() {
+                        "Şarkı çalınca bağlanır"
+                    } else {
+                        "Discord App ID gerekli"
+                    })
+                    .size(12)
+                    .font(font_bold)
+                    .color(to_iced(if app.discord.is_connected() {
+                        scheme.primary
+                    } else {
+                        scheme.on_surface_variant
+                    })),
+                ]
+                .align_y(Alignment::Center),
                 toggler(app.settings.discord.show_live_lyrics)
                     .label(tr.discord_live_lyrics)
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleDiscordLyrics),
+                text("Discord'da 'Lumify dinliyor' ve canlı şarkı sözlerinin görünmesi için kendi ücretsiz Discord App ID'ni gir (10 sn):")
+                    .size(12)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+                row![
+                    text_input("Discord Application ID (18-19 haneli)", &app.discord_client_id_input)
+                        .on_input(Message::DiscordClientIdChanged)
+                        .padding(9)
+                        .width(Fill)
+                        .style(move |_, s| input_style(scheme, g, s)),
+                    motion_button(text("Discord Portalı Aç").size(12).font(font_bold), scheme, g)
+                        .variant(ButtonVariant::Surface { selected: false })
+                        .padding([9, 14])
+                        .radius(999.0)
+                        .on_press(Message::OpenDiscordDevPortal),
+                ]
+                .spacing(8),
             ]
             .spacing(10),
         ),

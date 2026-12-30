@@ -2,7 +2,7 @@ use iced::widget::{
     Column, Row, Space, column, container, image, row, text, text_input,
 };
 use iced::{Alignment, Background, Border, ContentFit, Element, Fill, Length};
-use lumify_core::{PlaybackStatus, ProviderKind, Track, format_duration_ms};
+use lumify_core::{PlaybackStatus, Track, format_duration_ms};
 use lumify_providers::{CURATED_MIXES, DISCOVER_CATEGORIES};
 use lumify_theme::Rgba;
 
@@ -42,12 +42,11 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
     let mut sections = Column::new().spacing(22).width(Fill);
     let mut wf_idx = 0usize;
 
-    // 1. Spotify-style top filter pills
+    // 1. Clean Spotify-style top filter pills (NO AI Mix button on Home — AI Mix lives in Shuffle!)
     let filters = [
         ("Tümü", HomeFilter::All),
         ("Müzik", HomeFilter::Music),
         ("Keşfet", HomeFilter::Discover),
-        ("AI Karışım", HomeFilter::AiMix),
     ];
     let mut pill_row = Row::new().spacing(8).align_y(Alignment::Center);
     for (label, f) in filters {
@@ -62,42 +61,6 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
                 .on_press(Message::SelectHomeFilter(f)),
         );
     }
-    pill_row = pill_row.push(Space::new().width(Fill));
-    pill_row = pill_row.push(
-        motion_button(
-            row![
-                icon_canvas(
-                    IconKind::Sparkles,
-                    14.0,
-                    if app.settings.ai_smart_mix {
-                        scheme.on_primary
-                    } else {
-                        scheme.primary
-                    }
-                ),
-                text(if app.settings.ai_smart_mix {
-                    "AI Mix: Açık"
-                } else {
-                    "AI Mix"
-                })
-                .size(12)
-                .font(font_bold)
-                .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            scheme,
-            g,
-        )
-        .variant(if app.settings.ai_smart_mix {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Surface { selected: false }
-        })
-        .padding([7, 14])
-        .radius(999.0)
-        .on_press(Message::ToggleAiSmartMix(!app.settings.ai_smart_mix)),
-    );
     sections = sections.push(waterfall_item(pill_row, app.waterfall_offset(wf_idx)));
     wf_idx += 1;
 
@@ -302,7 +265,7 @@ pub fn view_discover(app: &LumifyApp) -> Element<'_, Message> {
                 .size(28)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface)),
-            text("YouTube Music ve SoundCloud üzerinden ruh haline göre yeni parçalar keşfet.")
+            text("YouTube Music üzerinden ruh haline göre yeni resmi şarkılar keşfet.")
                 .size(13)
                 .font(font)
                 .color(to_iced(scheme.on_surface_variant)),
@@ -439,25 +402,11 @@ fn view_search_results(app: &LumifyApp) -> Element<'_, Message> {
 
     col = col.push(
         row![
-            text(format!("Arama: \"{}\"", app.search_query))
+            text(format!("YouTube Music Arama: \"{}\"", app.search_query))
                 .size(20)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface))
                 .width(Fill),
-            motion_button(text("YouTube Music").size(12).font(font), scheme, g)
-                .variant(ButtonVariant::Surface {
-                    selected: app.provider_filter != Some(ProviderKind::SoundCloud),
-                })
-                .padding([6, 12])
-                .radius(999.0)
-                .on_press(Message::FilterProvider(Some(ProviderKind::YouTubeMusic))),
-            motion_button(text("SoundCloud").size(12).font(font), scheme, g)
-                .variant(ButtonVariant::Surface {
-                    selected: app.provider_filter == Some(ProviderKind::SoundCloud),
-                })
-                .padding([6, 12])
-                .radius(999.0)
-                .on_press(Message::FilterProvider(Some(ProviderKind::SoundCloud))),
             motion_button(text("Ara").size(12).font(font_bold), scheme, g)
                 .variant(ButtonVariant::Primary)
                 .padding([6, 16])
@@ -512,17 +461,40 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
         app.waterfall_offset(0),
     ));
 
-    // Spotify Playlist Importer card right in Library!
+    // Custom Playlist Creator + Spotify Importer side-by-side!
+    let create_pl_card = container(
+        column![
+            text("Yeni Çalma Listesi Oluştur")
+                .size(15)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface)),
+            row![
+                text_input("Çalma listesi adı...", &app.new_playlist_name)
+                    .on_input(Message::NewPlaylistNameChanged)
+                    .on_submit(Message::CreatePlaylist)
+                    .padding(10)
+                    .width(Fill)
+                    .style(move |_, status| input_style(scheme, g, status)),
+                motion_button(text("Oluştur").size(13).font(font_bold), scheme, g)
+                    .variant(ButtonVariant::Primary)
+                    .padding([10, 18])
+                    .radius(999.0)
+                    .on_press(Message::CreatePlaylist),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8),
+    )
+    .padding(16)
+    .width(Fill)
+    .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective()));
+
     let import_card = container(
         column![
             text("Spotify'dan Çalma Listesi Aktar")
-                .size(16)
+                .size(15)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface)),
-            text("Spotify çalma listesi bağlantısını yapıştır; tüm şarkılar Lumify kütüphanene aktarılsın.")
-                .size(12)
-                .font(font)
-                .color(to_iced(scheme.on_surface_variant)),
             row![
                 text_input(
                     "https://open.spotify.com/playlist/...",
@@ -537,7 +509,7 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                     text(if app.importing_spotify {
                         "Aktarılıyor..."
                     } else {
-                        "Listeyi Aktar"
+                        "Aktar"
                     })
                     .size(13)
                     .font(font_bold),
@@ -545,11 +517,11 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                     g,
                 )
                 .variant(ButtonVariant::Primary)
-                .padding([10, 20])
+                .padding([10, 18])
                 .radius(999.0)
                 .on_press(Message::ImportSpotifyPlaylist),
             ]
-            .spacing(10),
+            .spacing(8),
         ]
         .spacing(8),
     )
@@ -557,7 +529,10 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
     .width(Fill)
     .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective()));
 
-    col = col.push(waterfall_item(import_card, app.waterfall_offset(1)));
+    col = col.push(waterfall_item(
+        row![create_pl_card, import_card].spacing(12).width(Fill),
+        app.waterfall_offset(1),
+    ));
 
     // Playlist pills (All, Liked, Downloaded, + Imported/Custom Playlists)
     let mut pl_row = Row::new().spacing(8).padding([4, 4]);
@@ -610,10 +585,21 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
             .on_press(Message::SelectPlaylist(Some(pl.id.clone()))),
         );
     }
-    col = col.push(waterfall_item(
-        horizontal_wheel_row(pl_row),
-        app.waterfall_offset(2),
-    ));
+    let mut pl_header_row = Row::new().spacing(8).align_y(Alignment::Center);
+    pl_header_row = pl_header_row.push(horizontal_wheel_row(pl_row));
+    if let Some(pid) = &app.selected_playlist_id
+        && pid != "__liked__"
+        && pid != "__downloaded__"
+    {
+        pl_header_row = pl_header_row.push(
+            motion_button(text("Listeyi Sil").size(12).font(font), scheme, g)
+                .variant(ButtonVariant::Ghost { selected: false })
+                .padding([7, 12])
+                .radius(999.0)
+                .on_press(Message::DeletePlaylist(pid.clone())),
+        );
+    }
+    col = col.push(waterfall_item(pl_header_row, app.waterfall_offset(2)));
 
     // Filtered tracks for selected playlist
     let shown: Vec<&Track> = match app.selected_playlist_id.as_deref() {
@@ -867,6 +853,16 @@ pub fn track_row<'a>(app: &'a LumifyApp, number: usize, track: &'a Track) -> Ele
     .radius(10.0)
     .on_press(Message::PlayTrack(track.clone()));
 
+    let add_pl_btn = motion_button(
+        icon_canvas(IconKind::Plus, 15.0, scheme.on_surface_variant),
+        scheme,
+        g,
+    )
+    .variant(ButtonVariant::Ghost { selected: false })
+    .padding(8)
+    .radius(999.0)
+    .on_press(Message::AddTrackToPlaylist(track.id.clone()));
+
     let like_btn = motion_button(
         icon_canvas(
             IconKind::Heart(liked),
@@ -903,8 +899,8 @@ pub fn track_row<'a>(app: &'a LumifyApp, number: usize, track: &'a Track) -> Ele
     .radius(999.0)
     .on_press(Message::DownloadTrackOffline(track.clone()));
 
-    row![main_btn, like_btn, dl_btn]
-        .spacing(4)
+    row![main_btn, add_pl_btn, like_btn, dl_btn]
+        .spacing(2)
         .align_y(Alignment::Center)
         .width(Fill)
         .into()

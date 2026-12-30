@@ -5,7 +5,7 @@ use std::time::Instant;
 use lumify_audio::AudioEngine;
 use lumify_core::{
     AppSettings, EqPreset, LumifyStore, PerformanceMode, PlaybackStatus, Playlist, ProviderKind,
-    RepeatMode, SyncedLyricLine, Track,
+    RepeatMode, ShuffleMode, SyncedLyricLine, Track,
 };
 use lumify_discord::{DiscordPresenceManager, PresenceSnapshot};
 use lumify_i18n::{Language, Strings, strings};
@@ -59,7 +59,6 @@ pub enum HomeFilter {
     All,
     Music,
     Discover,
-    AiMix,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,10 +133,12 @@ pub enum Message {
     ToggleLike(String),
     DownloadTrackOffline(Track),
     TrackAudioResolved {
+        request_seq: u64,
         track: Track,
         local_path: Result<String, String>,
         offline_save: bool,
     },
+    PreFetchDone,
     CoverDownloaded {
         track_id: String,
         cover_path: String,
@@ -168,10 +169,15 @@ pub enum Message {
     ImportSpotifyPlaylistById(String),
     SpotifyImportCompleted(Result<(String, Vec<Track>), String>),
     SpotifyClientIdChanged(String),
+    OpenSpotifyLogin,
     StartSpotifyOAuth,
     SpotifyOAuthCompleted(Result<lumify_providers::SpotifyAuthSession, String>),
     DisconnectSpotifyPremium,
     SelectPlaylist(Option<String>),
+    NewPlaylistNameChanged(String),
+    CreatePlaylist,
+    DeletePlaylist(String),
+    AddTrackToPlaylist(String),
     ClearListeningHistory,
 
     // Synced Lyrics Side Panel, Fullscreen Lyrics & Translation
@@ -244,6 +250,8 @@ pub enum Message {
     RelaunchForRenderer,
     ToggleDiscordEnabled(bool),
     ToggleDiscordLyrics(bool),
+    DiscordClientIdChanged(String),
+    OpenDiscordDevPortal,
     CheckForUpdates,
     UpdateCheckFinished(Result<Option<ReleaseInfo>, String>),
     ClearNotice,
@@ -375,20 +383,24 @@ pub struct LumifyApp {
     pub selected_playlist_id: Option<String>,
 
     pub current_track_index: Option<usize>,
+    pub play_request_seq: u64,
     pub playback_status: PlaybackStatus,
     pub position_ms: u64,
     pub duration_ms: u64,
     pub pre_mute_volume: f32,
-    pub shuffle: bool,
+    pub shuffle_mode: ShuffleMode,
     pub repeat: RepeatMode,
 
     pub search_query: String,
     pub provider_filter: Option<ProviderKind>,
     pub spotify_client_id_input: String,
+    pub spotify_guide_open: bool,
     pub spotify_auth_busy: bool,
     pub spotify_user_playlists: Vec<(String, String)>,
     pub spotify_import_input: String,
     pub importing_spotify: bool,
+    pub new_playlist_name: String,
+    pub discord_client_id_input: String,
 
     // Fullscreen Lyrics Mode + Cover Size Editor + Live Cover Backdrop Texture
     pub fullscreen_lyrics: bool,

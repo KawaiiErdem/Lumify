@@ -77,6 +77,26 @@ pub enum RepeatMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ShuffleMode {
+    #[default]
+    Off,
+    /// Standard random shuffle.
+    Normal,
+    /// Spotify-style Smart Shuffle (weaves AI-recommended similar songs into the queue).
+    SmartAi,
+}
+
+impl ShuffleMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Normal,
+            Self::Normal => Self::SmartAi,
+            Self::SmartAi => Self::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PerformanceMode {
     /// Full GPU mode (wgpu shaders, Liquid Glass, Dual-Kawase blur, video backgrounds, <= 250 MB RAM).
     #[default]

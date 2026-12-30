@@ -185,6 +185,10 @@ pub async fn authenticate_spotify_pkce(client_id: &str) -> Result<SpotifyAuthSes
     })
 }
 
+pub fn open_url_in_browser(url: &str) -> Result<()> {
+    open_system_browser(url)
+}
+
 fn open_system_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
     let status = std::process::Command::new("xdg-open").arg(url).spawn();

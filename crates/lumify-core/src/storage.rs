@@ -351,6 +351,24 @@ impl LumifyStore {
         }
         Ok(playlists)
     }
+
+    pub fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+        )?;
+        self.conn
+            .execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])?;
+        Ok(())
+    }
+
+    pub fn update_track_cover(&self, track_id: &str, cover_path: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET cover_path = ?2 WHERE id = ?1",
+            params![track_id, cover_path],
+        )?;
+        Ok(())
+    }
 }
 
 fn map_track_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {

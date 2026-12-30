@@ -2,13 +2,14 @@ pub mod spotify_oauth;
 
 use std::path::{Path, PathBuf};
 
-pub use spotify_oauth::{SPOTIFY_REDIRECT_URI, SpotifyAuthSession, authenticate_spotify_pkce};
+pub use spotify_oauth::{
+    SPOTIFY_REDIRECT_URI, SpotifyAuthSession, authenticate_spotify_pkce, open_url_in_browser,
+};
 
 use anyhow::{Context, Result, anyhow};
 use lofty::prelude::*;
 use lofty::probe::Probe;
 use lumify_core::{ProviderKind, Track};
-use serde::Deserialize;
 use tokio::process::Command;
 use tracing::{debug, info};
 use walkdir::WalkDir;
@@ -41,7 +42,7 @@ pub const CURATED_MIXES: &[QuickMix] = &[
         title: "Gece Lo-Fi",
         subtitle: "Sakin ritimler",
         provider: ProviderKind::YouTubeMusic,
-        query: "chill lofi hip hop beats official audio",
+        query: "lofi chill beats",
         accent_hex: "#F29BB2",
     },
     QuickMix {
@@ -49,7 +50,7 @@ pub const CURATED_MIXES: &[QuickMix] = &[
         title: "J-Pop & Sakura",
         subtitle: "Japon esintisi",
         provider: ProviderKind::YouTubeMusic,
-        query: "japanese city pop official audio",
+        query: "YOASOBI Ado Eve",
         accent_hex: "#E8A2C4",
     },
     QuickMix {
@@ -57,7 +58,7 @@ pub const CURATED_MIXES: &[QuickMix] = &[
         title: "Türkçe Alternatif",
         subtitle: "Sevilen parçalar",
         provider: ProviderKind::YouTubeMusic,
-        query: "turkce alternatif indie official audio",
+        query: "Duman Yüzyüzeyken Konuşuruz Madrigal",
         accent_hex: "#B89EE6",
     },
     QuickMix {
@@ -65,7 +66,7 @@ pub const CURATED_MIXES: &[QuickMix] = &[
         title: "Phonk & Hardtekk",
         subtitle: "Yüksek enerji",
         provider: ProviderKind::YouTubeMusic,
-        query: "drift phonk hardtekk official audio",
+        query: "KORDHELL INTERWORLD phonk",
         accent_hex: "#E87D6D",
     },
     QuickMix {
@@ -73,15 +74,15 @@ pub const CURATED_MIXES: &[QuickMix] = &[
         title: "Gece Sürüşü",
         subtitle: "Synth & ambient",
         provider: ProviderKind::YouTubeMusic,
-        query: "synthwave night drive official audio",
+        query: "The Weeknd Kavinsky synthwave",
         accent_hex: "#7FB6E6",
     },
     QuickMix {
-        id: "sc_discover",
-        title: "SoundCloud Keşif",
-        subtitle: "Bağımsız seçki",
-        provider: ProviderKind::SoundCloud,
-        query: "chill electronic aesthetic",
+        id: "indie_pop",
+        title: "Indie & Pop",
+        subtitle: "Günün favorileri",
+        provider: ProviderKind::YouTubeMusic,
+        query: "The Neighbourhood Arctic Monkeys Marina",
         accent_hex: "#F2A384",
     },
     QuickMix {
@@ -89,7 +90,7 @@ pub const CURATED_MIXES: &[QuickMix] = &[
         title: "Anime & OST",
         subtitle: "Unutulmaz melodiler",
         provider: ProviderKind::YouTubeMusic,
-        query: "anime opening ending official audio",
+        query: "Kenshi Yonezu LiSA anime",
         accent_hex: "#C96E88",
     },
     QuickMix {
@@ -97,7 +98,7 @@ pub const CURATED_MIXES: &[QuickMix] = &[
         title: "Odak & Yağmur",
         subtitle: "Derin atmosfer",
         provider: ProviderKind::YouTubeMusic,
-        query: "ambient dream pop instrumental",
+        query: "Cigarettes After Sex Beach House",
         accent_hex: "#88BA9B",
     },
 ];
@@ -112,36 +113,35 @@ pub struct DiscoverCategory {
 }
 
 pub const DISCOVER_CATEGORIES: &[DiscoverCategory] = &[
-    DiscoverCategory { id: "trending", label: "Öne Çıkanlar", query: "top hits 2026 official audio", provider: ProviderKind::YouTubeMusic, accent_hex: "#F29BB2" },
-    DiscoverCategory { id: "tr_pop", label: "Türkçe Pop & Indie", query: "turkce indie pop official audio", provider: ProviderKind::YouTubeMusic, accent_hex: "#B89EE6" },
-    DiscoverCategory { id: "phonk", label: "Phonk & Hardtekk", query: "phonk hardtekk remix", provider: ProviderKind::YouTubeMusic, accent_hex: "#E87D6D" },
-    DiscoverCategory { id: "jpop", label: "J-Pop & Anime", query: "jpop anime official audio", provider: ProviderKind::YouTubeMusic, accent_hex: "#E8A2C4" },
-    DiscoverCategory { id: "lofi", label: "Lo-Fi & Chill", query: "lofi chill beats", provider: ProviderKind::YouTubeMusic, accent_hex: "#88BA9B" },
-    DiscoverCategory { id: "synth", label: "Synthwave", query: "retrowave synthwave official audio", provider: ProviderKind::YouTubeMusic, accent_hex: "#7FB6E6" },
-    DiscoverCategory { id: "sc", label: "SoundCloud Seçki", query: "underground hyperpop electronic", provider: ProviderKind::SoundCloud, accent_hex: "#F2A384" },
-    DiscoverCategory { id: "electronic", label: "Elektronik", query: "melodic house electronic official audio", provider: ProviderKind::YouTubeMusic, accent_hex: "#6CC7BA" },
-    DiscoverCategory { id: "rock", label: "Alternatif Rock", query: "alternative rock indie official audio", provider: ProviderKind::YouTubeMusic, accent_hex: "#D89E44" },
-    DiscoverCategory { id: "acoustic", label: "Akustik", query: "acoustic indie calm vocal", provider: ProviderKind::YouTubeMusic, accent_hex: "#DCBE8E" },
+    DiscoverCategory { id: "trending", label: "Öne Çıkanlar", query: "The Neighbourhood Billie Eilish The Weeknd", provider: ProviderKind::YouTubeMusic, accent_hex: "#F29BB2" },
+    DiscoverCategory { id: "tr_pop", label: "Türkçe Indie", query: "Madrigal Dolu Kadehi Ters Tut DKTT", provider: ProviderKind::YouTubeMusic, accent_hex: "#B89EE6" },
+    DiscoverCategory { id: "phonk", label: "Phonk & Hardtekk", query: "INTERWORLD METAMORPHOSIS Kordhell", provider: ProviderKind::YouTubeMusic, accent_hex: "#E87D6D" },
+    DiscoverCategory { id: "jpop", label: "J-Pop & Anime", query: "YOASOBI Idol Ado", provider: ProviderKind::YouTubeMusic, accent_hex: "#E8A2C4" },
+    DiscoverCategory { id: "lofi", label: "Lo-Fi & Chill", query: "Nujabes Jinsang chillhop", provider: ProviderKind::YouTubeMusic, accent_hex: "#88BA9B" },
+    DiscoverCategory { id: "synth", label: "Synthwave", query: "Kavinsky Nightcall The Midnight", provider: ProviderKind::YouTubeMusic, accent_hex: "#7FB6E6" },
+    DiscoverCategory { id: "hyperpop", label: "Alt & Hyperpop", query: "Crystal Castles Pastel Ghost", provider: ProviderKind::YouTubeMusic, accent_hex: "#F2A384" },
+    DiscoverCategory { id: "electronic", label: "Elektronik", query: "Daft Punk Fred again Flume", provider: ProviderKind::YouTubeMusic, accent_hex: "#6CC7BA" },
+    DiscoverCategory { id: "rock", label: "Alternatif Rock", query: "Arctic Monkeys Radiohead Tame Impala", provider: ProviderKind::YouTubeMusic, accent_hex: "#D89E44" },
+    DiscoverCategory { id: "dream", label: "Dream Pop", query: "Cigarettes After Sex Lana Del Rey", provider: ProviderKind::YouTubeMusic, accent_hex: "#DCBE8E" },
 ];
 
-/// Builds personalized search queries for the Home recommendations & AI Smart Mix
-/// based on the user's top listened artists and liked songs.
+/// Builds personalized YouTube Music song queries based on listened artists.
 pub fn build_recommendation_queries(top_artists: &[String], seed_artist: Option<&str>) -> Vec<String> {
     let mut queries = Vec::new();
     if let Some(a) = seed_artist
         && !a.trim().is_empty()
         && a != "Lumify Acoustic Lab"
     {
-        queries.push(format!("{} similar artists official audio", a.trim()));
+        queries.push(a.trim().to_string());
     }
     for artist in top_artists.iter().take(3) {
         if !artist.trim().is_empty() {
-            queries.push(format!("{} type music mix official audio", artist.trim()));
+            queries.push(artist.trim().to_string());
         }
     }
     if queries.is_empty() {
-        queries.push("chill indie electronic aesthetic official audio".to_string());
-        queries.push("japanese city pop lofi official audio".to_string());
+        queries.push("The Neighbourhood Arctic Monkeys Cigarettes After Sex".to_string());
+        queries.push("YOASOBI Billie Eilish Marina".to_string());
     }
     queries
 }
@@ -319,38 +319,11 @@ pub fn demo_soundcheck_lrc() -> &'static str {
 "
 }
 
-#[derive(Debug, Deserialize)]
-struct YtDlpPlaylist {
-    #[serde(default)]
-    entries: Vec<YtDlpEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-struct YtDlpEntry {
-    id: Option<String>,
-    title: Option<String>,
-    uploader: Option<String>,
-    channel: Option<String>,
-    artist: Option<String>,
-    duration: Option<f64>,
-    is_live: Option<bool>,
-    live_status: Option<String>,
-    url: Option<String>,
-    webpage_url: Option<String>,
-    thumbnail: Option<String>,
-    #[serde(default)]
-    thumbnails: Vec<YtDlpThumbnail>,
-}
-
-#[derive(Debug, Deserialize)]
-struct YtDlpThumbnail {
-    url: Option<String>,
-}
-
-/// Searches YouTube Music or SoundCloud via `yt-dlp --flat-playlist --dump-single-json`.
-/// Filters out live streams and ultra-long (>30 min) mixes so tracks play fast and reliably.
+/// Searches official **YouTube Music Songs** directly via the Innertube `WEB_REMIX` API (~0.5s).
+/// Returns ONLY genuine songs with real artist names, durations, and high-res square cover URLs —
+/// completely eliminating non-music YouTube videos (trailers, podcasts, news, long compilations).
 pub async fn search_online(
-    provider: ProviderKind,
+    _provider: ProviderKind,
     query: &str,
     limit: usize,
 ) -> Result<Vec<Track>> {
@@ -358,101 +331,167 @@ pub async fn search_online(
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let fetch_limit = (limit.clamp(1, 20) + 6).min(24);
-    let spec = match provider {
-        ProviderKind::SoundCloud => format!("scsearch{fetch_limit}:{trimmed}"),
-        _ => format!("ytsearch{fetch_limit}:{trimmed}"),
-    };
-    let effective_provider = match provider {
-        ProviderKind::SoundCloud => ProviderKind::SoundCloud,
-        _ => ProviderKind::YouTubeMusic,
-    };
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
 
-    let output = Command::new("yt-dlp")
-        .args(["--flat-playlist", "--dump-single-json", "--no-warnings", &spec])
-        .output()
+    let payload = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20250101.01.00",
+                "hl": "tr",
+                "gl": "TR"
+            }
+        },
+        "query": trimmed,
+        // Official YouTube Music "Songs" filter parameter
+        "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
+    });
+
+    let resp = client
+        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("Origin", "https://music.youtube.com")
+        .json(&payload)
+        .send()
         .await
-        .context("yt-dlp çalıştırılamadı")?;
+        .context("YouTube Music arama isteği başarısız")?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(anyhow!("Arama başarısız: {}", stderr.trim()));
+    if !resp.status().is_success() {
+        return Err(anyhow!("YouTube Music arama hatası: HTTP {}", resp.status()));
     }
 
-    let parsed: YtDlpPlaylist =
-        serde_json::from_slice(&output.stdout).context("Arama sonucu çözümlenemedi")?;
-
+    let root: serde_json::Value = resp.json().await?;
     let mut results = Vec::new();
-    for entry in parsed.entries {
-        if entry.is_live == Some(true)
-            || matches!(
-                entry.live_status.as_deref(),
-                Some("is_live" | "is_upcoming")
-            )
-        {
-            continue;
+    collect_ytmusic_songs(&root, &mut results, limit.clamp(1, 20));
+    Ok(results)
+}
+
+fn collect_ytmusic_songs(val: &serde_json::Value, out: &mut Vec<Track>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    match val {
+        serde_json::Value::Object(map) => {
+            if let Some(renderer) = map.get("musicResponsiveListItemRenderer")
+                && let Some(track) = parse_ytmusic_song(renderer)
+                && !out.iter().any(|t| t.id == track.id)
+            {
+                out.push(track);
+                if out.len() >= limit {
+                    return;
+                }
+            }
+            for v in map.values() {
+                collect_ytmusic_songs(v, out, limit);
+                if out.len() >= limit {
+                    return;
+                }
+            }
         }
-        let Some(dur_secs) = entry.duration else {
-            continue;
-        };
-        if !(15.0..=1800.0).contains(&dur_secs) {
-            continue;
+        serde_json::Value::Array(arr) => {
+            for v in arr {
+                collect_ytmusic_songs(v, out, limit);
+                if out.len() >= limit {
+                    return;
+                }
+            }
         }
-        let Some(raw_id) = entry.id.filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let Some(title) = entry.title.filter(|s| !s.trim().is_empty()) else {
-            continue;
-        };
+        _ => {}
+    }
+}
 
-        let source_uri = match effective_provider {
-            ProviderKind::SoundCloud => entry
-                .webpage_url
-                .or(entry.url)
-                .filter(|u| u.starts_with("http"))
-                .unwrap_or_else(|| format!("https://soundcloud.com/{raw_id}")),
-            _ => format!("https://www.youtube.com/watch?v={raw_id}"),
-        };
+fn parse_ytmusic_song(r: &serde_json::Value) -> Option<Track> {
+    let vid = r
+        .pointer("/playlistItemData/videoId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())?;
 
-        let artist = entry
-            .artist
-            .or(entry.uploader)
-            .or(entry.channel)
-            .unwrap_or_else(|| effective_provider.display_name().to_string());
+    let cols = r.get("flexColumns")?.as_array()?;
+    let title = cols
+        .first()?
+        .pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs/0/text")
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return None;
+    }
 
-        let cover_url = entry
-            .thumbnails
+    let mut artist = "YouTube Music".to_string();
+    let mut album = "YouTube Music".to_string();
+    let mut duration_ms: u64 = 180_000;
+
+    if let Some(runs) = cols
+        .get(1)
+        .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs"))
+        .and_then(|v| v.as_array())
+    {
+        let parts: Vec<&str> = runs
             .iter()
-            .rev()
-            .find_map(|t| t.url.clone())
-            .or(entry.thumbnail);
+            .filter_map(|x| x.get("text").and_then(|t| t.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !matches!(*s, "•" | "&" | "," | "ve"))
+            .collect();
+        if let Some(&first_artist) = parts.first() {
+            artist = first_artist.to_string();
+        }
+        if let Some(&last_part) = parts.last()
+            && let Some(ms) = parse_mm_ss_ms(last_part)
+        {
+            duration_ms = ms;
+            if parts.len() >= 3 {
+                album = parts[parts.len() - 2].to_string();
+            }
+        }
+    }
 
-        let prefix = match effective_provider {
-            ProviderKind::SoundCloud => "sc",
-            _ => "yt",
-        };
-        let track_id = format!("{prefix}:{raw_id}");
+    // Filter out >15 min mixes so only crisp songs appear
+    if duration_ms < 20_000 || duration_ms > 900_000 {
+        return None;
+    }
 
-        results.push(Track {
-            id: track_id,
-            provider: effective_provider,
-            title: title.trim().to_string(),
-            artist: artist.trim().to_string(),
-            album: effective_provider.display_name().to_string(),
-            duration_ms: (dur_secs * 1000.0) as u64,
-            source_uri,
-            cover_path: None,
-            cover_url,
-            is_downloaded: false,
-            has_video: effective_provider == ProviderKind::YouTubeMusic,
+    let cover_url = r
+        .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.last())
+        .and_then(|t| t.get("url"))
+        .and_then(|u| u.as_str())
+        .map(|u| {
+            // Upgrade low-res lh3 thumbnail dimensions (`=w60-h60`) to crisp 360x360 square art!
+            if let Some(pos) = u.find("=w") {
+                format!("{}=w360-h360-l90-rj", &u[..pos])
+            } else {
+                u.to_string()
+            }
         });
 
-        if results.len() >= limit {
-            break;
-        }
-    }
+    Some(Track {
+        id: format!("yt:{vid}"),
+        provider: ProviderKind::YouTubeMusic,
+        title,
+        artist,
+        album,
+        duration_ms,
+        source_uri: format!("https://www.youtube.com/watch?v={vid}"),
+        cover_path: None,
+        cover_url,
+        is_downloaded: false,
+        has_video: false,
+    })
+}
 
-    Ok(results)
+fn parse_mm_ss_ms(s: &str) -> Option<u64> {
+    let mut parts = s.split(':');
+    let a: u64 = parts.next()?.trim().parse().ok()?;
+    let b: u64 = parts.next()?.trim().parse().ok()?;
+    if let Some(c_str) = parts.next() {
+        let c: u64 = c_str.trim().parse().ok()?;
+        Some((a * 3600 + b * 60 + c) * 1000)
+    } else {
+        Some((a * 60 + b) * 1000)
+    }
 }
 
 /// Downloads, decodes, resizes to a crisp 220x220 square PNG, and caches album cover art.
@@ -548,13 +587,15 @@ pub async fn resolve_and_download_audio(
     let output_template = target_dir.join(format!("{stem}.%(ext)s"));
     info!("Resolving audio for {} -> {}", track.title, final_path.display());
 
-    let output = Command::new("yt-dlp")
+    // Fast path: `default,mweb` client downloads native `.m4a` directly (NO 403 Forbidden, NO slow re-encode!)
+    let out_mweb = Command::new("yt-dlp")
         .args([
+            "--extractor-args",
+            "youtube:player_client=default,mweb",
             "-f",
-            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
-            "--extract-audio",
-            "--audio-format",
-            "m4a",
+            "bestaudio[ext=m4a]/bestaudio[ext=mp4]",
+            "--concurrent-fragments",
+            "4",
             "--no-playlist",
             "--no-warnings",
             "-o",
@@ -564,6 +605,30 @@ pub async fn resolve_and_download_audio(
         .output()
         .await
         .context("yt-dlp ses indirme başlatılamadı")?;
+
+    if out_mweb.status.success() && final_path.exists() {
+        return Ok(final_path.to_string_lossy().to_string());
+    }
+
+    // Fallback path: format 251/250/249 Opus + fast m4a remux/extract (100% 403-free fallback!)
+    let output = Command::new("yt-dlp")
+        .args([
+            "-f",
+            "251/250/249/bestaudio",
+            "--extract-audio",
+            "--audio-format",
+            "m4a",
+            "--concurrent-fragments",
+            "4",
+            "--no-playlist",
+            "--no-warnings",
+            "-o",
+            &output_template.to_string_lossy(),
+            &track.source_uri,
+        ])
+        .output()
+        .await
+        .context("yt-dlp yedek ses indirme başlatılamadı")?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

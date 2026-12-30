@@ -2,7 +2,7 @@ use iced::widget::{
     Column, Row, Space, column, container, image, mouse_area, row, shader, stack, text, text_input,
 };
 use iced::{Alignment, Background, Border, ContentFit, Element, Fill, Length};
-use lumify_core::{RepeatMode, format_duration_ms};
+use lumify_core::{RepeatMode, ShuffleMode, format_duration_ms};
 use lumify_theme::{ColorMode, Rgba, ThemeStyle};
 
 use crate::shaders::LiquidGlassProgram;
@@ -16,7 +16,7 @@ use crate::views::studio::{view_appearance, view_settings};
 use crate::widgets::{
     ButtonVariant, IconKind, blurred_lyric, expanding_slider, fade_veil, icon_canvas,
     manga_paper_overlay, motion_button, sakura_petals_overlay, scroll_edge_fade, sliding_nav_pill,
-    smooth_vertical_scroll, spinning_logo,
+    smooth_lyrics_viewport, smooth_vertical_scroll, spinning_logo,
 };
 
 fn effective_glass(app: &LumifyApp) -> f32 {
@@ -145,7 +145,7 @@ fn view_top_bar(app: &LumifyApp) -> Element<'_, Message> {
     let search_bar = container(
         row![
             icon_canvas(IconKind::Search, 17.0, scheme.on_surface_variant),
-            text_input("Ne çalmak istiyorsun? (YouTube Music & SoundCloud)", &app.search_query)
+            text_input("Ne çalmak istiyorsun? (YouTube Music)", &app.search_query)
                 .on_input(Message::SearchChanged)
                 .on_submit(Message::SubmitOnlineSearch)
                 .padding([8, 6])
@@ -315,8 +315,19 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
     .width(Fill)
     .height(Length::Fixed(total_nav_h));
 
-    // Quick playlist icons at bottom of rail
+    // Quick playlist icons + Create Playlist (+) at bottom of rail
     let mut pl_col = Column::new().spacing(6).align_x(Alignment::Center);
+    pl_col = pl_col.push(
+        motion_button(
+            icon_canvas(IconKind::Plus, 18.0, scheme.on_surface_variant),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Ghost { selected: false })
+        .padding(10)
+        .radius(14.0)
+        .on_press(Message::SelectTab(NavTab::Library)),
+    );
     pl_col = pl_col.push(
         motion_button(
             icon_canvas(
@@ -629,9 +640,9 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Alignment::Center);
 
-    // Synced Lyrics viewport: crisp active line + optically Gaussian-blurred past/upcoming lines!
+    // Render ALL lyric lines inside `SmoothLyricsViewport` so transitions glide smoothly upward like silk!
     let active_idx = app.active_lyric_index.unwrap_or(0);
-    let mut lyrics_col = Column::new().spacing(11).width(Fill).padding([22, 8]);
+    let mut lyrics_col = Column::new().spacing(11).width(Fill).padding([72, 8]);
 
     if app.lyrics.is_empty() {
         lyrics_col = lyrics_col.push(
@@ -641,10 +652,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 .color(to_iced(scheme.on_surface_variant)),
         );
     } else {
-        let start = active_idx.saturating_sub(3);
-        let end = (active_idx + 8).min(app.lyrics.len());
-        for i in start..end {
-            let line = &app.lyrics[i];
+        for (i, line) in app.lyrics.iter().enumerate() {
             let dist = (i as isize - active_idx as isize).unsigned_abs();
             let is_active = app.active_lyric_index == Some(i);
 
@@ -661,7 +669,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
             };
 
             let sz = if is_active {
-                19
+                18
             } else if dist == 1 {
                 15
             } else {
@@ -719,7 +727,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     };
     let lyrics_box = container(
         stack![
-            smooth_vertical_scroll(lyrics_col, cfg.smooth_scrolling),
+            smooth_lyrics_viewport(lyrics_col, app.active_lyric_index),
             scroll_edge_fade(
                 lyrics_fade_col,
                 28.0,
@@ -868,13 +876,13 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .width(Length::Fixed(290.0));
 
-    // Center transport controls (pure icons, NO text labels!)
+    // Center transport controls (pure icons — Shuffle cycles Off -> Normal -> Smart AI just like Spotify!)
     let transport = row![
         motion_button(
             icon_canvas(
-                IconKind::Sparkles,
-                16.0,
-                if app.settings.ai_smart_mix {
+                IconKind::Shuffle(app.shuffle_mode),
+                17.0,
+                if app.shuffle_mode != ShuffleMode::Off {
                     scheme.primary
                 } else {
                     scheme.on_surface_variant
@@ -884,26 +892,7 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
             g,
         )
         .variant(ButtonVariant::Ghost {
-            selected: app.settings.ai_smart_mix,
-        })
-        .padding(8)
-        .radius(999.0)
-        .on_press(Message::ToggleAiSmartMix(!app.settings.ai_smart_mix)),
-        motion_button(
-            icon_canvas(
-                IconKind::Shuffle,
-                16.0,
-                if app.shuffle {
-                    scheme.primary
-                } else {
-                    scheme.on_surface_variant
-                },
-            ),
-            scheme,
-            g,
-        )
-        .variant(ButtonVariant::Ghost {
-            selected: app.shuffle,
+            selected: app.shuffle_mode != ShuffleMode::Off,
         })
         .padding(8)
         .radius(999.0)
@@ -1294,12 +1283,12 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         .center_x(Length::Fixed(left_col_w))
         .center_y(Fill);
 
-    // Right column: centered optically Gaussian-blurred synced lyrics!
+    // Right column: ALL synced lyrics smoothly gliding upward with optical Gaussian blur!
     let active_idx = app.active_lyric_index.unwrap_or(0);
     let mut fs_lyrics_col = Column::new()
         .spacing(18)
         .width(Fill)
-        .padding([48, 32])
+        .padding([120, 32])
         .align_x(Alignment::Start);
 
     if app.lyrics.is_empty() {
@@ -1310,10 +1299,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
                 .color(to_iced(scheme.on_surface_variant)),
         );
     } else {
-        let start = active_idx.saturating_sub(4);
-        let end = (active_idx + 10).min(app.lyrics.len());
-        for i in start..end {
-            let line = &app.lyrics[i];
+        for (i, line) in app.lyrics.iter().enumerate() {
             let dist = (i as isize - active_idx as isize).unsigned_abs();
             let is_active = app.active_lyric_index == Some(i);
 
@@ -1330,9 +1316,9 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
             };
 
             let sz = if is_active {
-                28
+                26
             } else if dist == 1 {
-                21
+                20
             } else {
                 18
             };
@@ -1379,7 +1365,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         }
     }
 
-    let right_pane = container(smooth_vertical_scroll(fs_lyrics_col, cfg.smooth_scrolling))
+    let right_pane = container(smooth_lyrics_viewport(fs_lyrics_col, app.active_lyric_index))
         .width(Fill)
         .height(Fill)
         .center_y(Fill);

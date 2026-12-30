@@ -11,8 +11,8 @@ use iced::widget::{container, shader, stack};
 use iced::{Element, Event, Fill, Subscription, Task, Theme, event, window};
 use lumify_audio::{AudioEngine, DEMO_SOUNDCHECK_URI};
 use lumify_core::{
-    LumifyStore, PerformanceMode, PlaybackStatus, Playlist, ProviderKind, RepeatMode, Track,
-    current_process_memory,
+    LumifyStore, PerformanceMode, PlaybackStatus, Playlist, ProviderKind, RepeatMode, ShuffleMode,
+    Track, current_process_memory,
 };
 use lumify_discord::DiscordPresenceManager;
 use lumify_i18n::Language;
@@ -20,7 +20,7 @@ use lumify_lyrics::{active_line_at, fetch_lrclib, parse_lrc, translate_lyrics};
 use lumify_providers::{
     CURATED_MIXES, DISCOVER_CATEGORIES, authenticate_spotify_pkce, build_recommendation_queries,
     demo_soundcheck_lrc, demo_soundcheck_track, fetch_and_cache_cover, import_spotify_playlist,
-    resolve_and_download_audio, search_online,
+    open_url_in_browser, resolve_and_download_audio, search_online,
 };
 use lumify_theme::{
     BackgroundSource, BlurLayout, ColorMode, FontChoice, ThemeConfig, ThemeStyle,
@@ -155,8 +155,8 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         .as_ref()
         .and_then(|s| s.list_tracks().ok())
         .unwrap_or_default();
-    // Streaming-only library: keep online tracks & built-in soundcheck (remove legacy local folder files)
-    tracks.retain(|t| t.provider != ProviderKind::Local || t.source_uri == DEMO_SOUNDCHECK_URI);
+    // Streaming-only YouTube Music library: keep YouTube Music tracks & built-in soundcheck
+    tracks.retain(|t| t.provider == ProviderKind::YouTubeMusic || t.source_uri == DEMO_SOUNDCHECK_URI);
     // Drop legacy `.img` covers so tiny-skia never tries to decode non-PNG cached bytes
     for t in &mut tracks {
         if let Some(p) = &t.cover_path {
@@ -205,6 +205,16 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         DEV_ALWAYS_OPEN_ONBOARDING || !settings.onboarding_completed
     };
     let spotify_client_id_input = settings.spotify.client_id.clone().unwrap_or_default();
+    let discord_client_id_input = if settings.discord.client_id == "1324567890123456789" {
+        String::new()
+    } else {
+        settings.discord.client_id.clone()
+    };
+    let shuffle_mode = if settings.ai_smart_mix {
+        ShuffleMode::SmartAi
+    } else {
+        ShuffleMode::Off
+    };
     let pre_mute_volume = settings.volume.max(0.5);
 
     let mut startup_tasks = Vec::new();
@@ -213,6 +223,9 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
     {
         startup_tasks.push(iced::font::load(bytes).map(Message::FontLoaded));
     }
+
+    // Fetch ALL missing cover art for tracks already in SQLite so every single row has its real cover!
+    startup_tasks.push(spawn_cover_fetches(&tracks));
 
     // Automatically populate Home Recommendations & Discover feed asynchronously on boot!
     let rec_queries = build_recommendation_queries(&top_artists, None);
@@ -291,19 +304,23 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         playlists,
         selected_playlist_id: None,
         current_track_index: Some(0),
+        play_request_seq: 0,
         playback_status: PlaybackStatus::Stopped,
         position_ms: 0,
         duration_ms: 28_000,
         pre_mute_volume,
-        shuffle: false,
+        shuffle_mode,
         repeat: RepeatMode::Off,
         search_query: String::new(),
         provider_filter: None,
         spotify_client_id_input,
+        spotify_guide_open: false,
         spotify_auth_busy: false,
         spotify_user_playlists: Vec::new(),
         spotify_import_input: String::new(),
         importing_spotify: false,
+        new_playlist_name: String::new(),
+        discord_client_id_input,
         fullscreen_lyrics: false,
         fullscreen_editor_open: false,
         fullscreen_cover_size: 320.0,
@@ -426,10 +443,6 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             if f == HomeFilter::Discover {
                 return update(app, Message::SelectTab(NavTab::Discover));
             }
-            if f == HomeFilter::AiMix {
-                app.settings.ai_smart_mix = true;
-                return spawn_ai_mix_task(app);
-            }
             Task::none()
         }
         Message::SelectLanguage(lang) => {
@@ -528,7 +541,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::NextTrack => {
             if !app.tracks.is_empty() {
-                let next = if app.shuffle && app.tracks.len() > 1 {
+                let next = if app.shuffle_mode != ShuffleMode::Off && app.tracks.len() > 1 {
                     let cur = app.current_track_index.unwrap_or(0);
                     (cur + 3) % app.tracks.len()
                 } else {
@@ -583,8 +596,22 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleShuffle => {
-            app.shuffle = !app.shuffle;
-            app.springs.press_pulse.impulse(5.0);
+            app.shuffle_mode = app.shuffle_mode.next();
+            app.settings.ai_smart_mix = app.shuffle_mode == ShuffleMode::SmartAi;
+            app.springs.press_pulse.impulse(5.5);
+            app.mark_dirty();
+            match app.shuffle_mode {
+                ShuffleMode::Off => {
+                    app.notice = Some("Karıştırma kapatıldı.".to_string());
+                }
+                ShuffleMode::Normal => {
+                    app.notice = Some("Karıştırma açıldı.".to_string());
+                }
+                ShuffleMode::SmartAi => {
+                    app.notice = Some("AI Akıllı Karıştırma aktif — zevkine uygun yeni şarkılar eklenecek.".to_string());
+                    return spawn_ai_mix_task(app);
+                }
+            }
             Task::none()
         }
         Message::CycleRepeat => {
@@ -598,6 +625,11 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::ToggleAiSmartMix(v) => {
             app.settings.ai_smart_mix = v;
+            app.shuffle_mode = if v {
+                ShuffleMode::SmartAi
+            } else {
+                ShuffleMode::Off
+            };
             app.mark_dirty();
             if v {
                 return spawn_ai_mix_task(app);
@@ -646,6 +678,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     (t_clone, res)
                 },
                 |(track, local_path)| Message::TrackAudioResolved {
+                    request_seq: 0,
                     track,
                     local_path,
                     offline_save: true,
@@ -653,6 +686,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             )
         }
         Message::TrackAudioResolved {
+            request_seq,
             mut track,
             local_path,
             offline_save,
@@ -660,6 +694,10 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             if offline_save {
                 app.downloading_track_id = None;
             } else {
+                // Ignore stale downloads if user already clicked a newer song!
+                if request_seq != app.play_request_seq {
+                    return Task::none();
+                }
                 app.resolving_track_id = None;
             }
             match local_path {
@@ -684,6 +722,8 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                         app.audio.play_uri(path, track.duration_ms);
                         app.playback_status = PlaybackStatus::Playing;
                         app.springs.play_morph.set_target(1.0);
+                        // Background pre-fetch the NEXT track in queue so pressing Next is INSTANT!
+                        return spawn_prefetch_next(app);
                     }
                 }
                 Err(err) => {
@@ -692,10 +732,14 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::PreFetchDone => Task::none(),
         Message::CoverDownloaded {
             track_id,
             cover_path,
         } => {
+            if let Some(st) = &app.store {
+                let _ = st.update_track_cover(&track_id, &cover_path);
+            }
             for list in [
                 &mut app.tracks,
                 &mut app.recommended_tracks,
@@ -960,6 +1004,15 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.mark_dirty();
             Task::none()
         }
+        Message::OpenSpotifyLogin => {
+            if app.spotify_client_id_input.trim().len() >= 16 {
+                return update(app, Message::StartSpotifyOAuth);
+            }
+            app.spotify_guide_open = true;
+            let _ = open_url_in_browser("https://developer.spotify.com/dashboard");
+            app.notice = Some("Tarayıcıda Spotify Developer Dashboard açıldı — talimatları takip et.".to_string());
+            Task::none()
+        }
         Message::StartSpotifyOAuth => {
             if app.spotify_auth_busy {
                 return Task::none();
@@ -1007,6 +1060,79 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.selected_playlist_id = pid;
             if app.active_tab != NavTab::Library {
                 return update(app, Message::SelectTab(NavTab::Library));
+            }
+            Task::none()
+        }
+        Message::NewPlaylistNameChanged(v) => {
+            app.new_playlist_name = v;
+            Task::none()
+        }
+        Message::CreatePlaylist => {
+            let name = app.new_playlist_name.trim().to_string();
+            if name.is_empty() {
+                return Task::none();
+            }
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let pl = Playlist {
+                id: format!("pl:{now_ms}"),
+                name: name.clone(),
+                description: "Özel çalma listesi".to_string(),
+                track_ids: Vec::new(),
+            };
+            if let Some(st) = app.store.as_mut() {
+                let _ = st.upsert_playlist(&pl);
+            }
+            app.selected_playlist_id = Some(pl.id.clone());
+            app.playlists.insert(0, pl);
+            app.new_playlist_name.clear();
+            app.notice = Some(format!("\"{name}\" çalma listesi oluşturuldu!"));
+            Task::none()
+        }
+        Message::DeletePlaylist(pid) => {
+            if let Some(st) = &app.store {
+                let _ = st.delete_playlist(&pid);
+            }
+            app.playlists.retain(|p| p.id != pid);
+            if app.selected_playlist_id.as_deref() == Some(pid.as_str()) {
+                app.selected_playlist_id = None;
+            }
+            app.notice = Some("Çalma listesi silindi.".to_string());
+            Task::none()
+        }
+        Message::AddTrackToPlaylist(track_id) => {
+            if app.playlists.is_empty() {
+                let pl = Playlist {
+                    id: "pl:favoriler".to_string(),
+                    name: "Favori Listem".to_string(),
+                    description: "Lumify çalma listesi".to_string(),
+                    track_ids: vec![track_id.clone()],
+                };
+                if let Some(st) = app.store.as_mut() {
+                    let _ = st.upsert_playlist(&pl);
+                }
+                app.playlists.push(pl);
+                app.notice = Some("Şarkı \"Favori Listem\" çalma listesine eklendi!".to_string());
+                return Task::none();
+            }
+            let target_idx = app
+                .selected_playlist_id
+                .as_deref()
+                .and_then(|pid| app.playlists.iter().position(|p| p.id == pid))
+                .unwrap_or(0);
+            if let Some(pl) = app.playlists.get_mut(target_idx) {
+                if !pl.track_ids.contains(&track_id) {
+                    pl.track_ids.push(track_id);
+                    let cloned = pl.clone();
+                    if let Some(st) = app.store.as_mut() {
+                        let _ = st.upsert_playlist(&cloned);
+                    }
+                    app.notice = Some(format!("Şarkı \"{}\" listesine eklendi!", cloned.name));
+                } else {
+                    app.notice = Some(format!("Bu şarkı zaten \"{}\" listesinde.", pl.name));
+                }
             }
             Task::none()
         }
@@ -1417,6 +1543,19 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.mark_dirty();
             Task::none()
         }
+        Message::DiscordClientIdChanged(v) => {
+            app.discord_client_id_input = v.clone();
+            app.settings.discord.client_id = v.trim().to_string();
+            app.discord.update_config(app.settings.discord.clone());
+            app.last_discord_key = (None, None, false);
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::OpenDiscordDevPortal => {
+            let _ = open_url_in_browser("https://discord.com/developers/applications");
+            app.notice = Some("Tarayıcıda Discord Developer Portal açıldı — 'New Application' ile 'Lumify' oluşturup Application ID'yi yapıştır.".to_string());
+            Task::none()
+        }
         Message::CheckForUpdates => {
             app.checking_updates = true;
             let repo = app.settings.updater.github_repo.clone();
@@ -1664,6 +1803,11 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
         app.tracks.len() - 1
     };
 
+    // IMMEDIATELY silence the previous track & bump request sequence so switching feels instant!
+    app.play_request_seq = app.play_request_seq.wrapping_add(1);
+    let seq = app.play_request_seq;
+    app.audio.stop();
+
     app.current_track_index = Some(idx);
     app.duration_ms = track.duration_ms;
     app.position_ms = 0;
@@ -1736,19 +1880,46 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
                     .map_err(|e| format!("{e}"));
             (t_clone, res)
         },
-        |(track, local_path)| Message::TrackAudioResolved {
+        move |(track, local_path)| Message::TrackAudioResolved {
+            request_seq: seq,
             track,
             local_path,
             offline_save: false,
         },
     ));
 
-    // If AI Smart Mix is enabled and queue is running low, weave in fresh taste-matched tracks!
-    if app.settings.ai_smart_mix && idx + 2 >= app.tracks.len() {
+    // If AI Smart Shuffle is enabled and queue is running low, weave in fresh taste-matched tracks!
+    if app.shuffle_mode == ShuffleMode::SmartAi && idx + 2 >= app.tracks.len() {
         tasks.push(spawn_ai_mix_task(app));
     }
 
     Task::batch(tasks)
+}
+
+/// Silently pre-fetches the next track in the queue into stream cache so Next is INSTANT!
+fn spawn_prefetch_next(app: &LumifyApp) -> Task<Message> {
+    let Some(cur) = app.current_track_index else {
+        return Task::none();
+    };
+    if app.tracks.len() <= 1 {
+        return Task::none();
+    }
+    let next_idx = (cur + 1) % app.tracks.len();
+    let Some(next_track) = app.tracks.get(next_idx).cloned() else {
+        return Task::none();
+    };
+    if next_track.source_uri == DEMO_SOUNDCHECK_URI {
+        return Task::none();
+    }
+    let cache_dir = LumifyStore::default_data_dir().join("cache");
+    let dl_dir = app.settings.downloads_dir.as_ref().map(PathBuf::from);
+    Task::perform(
+        async move {
+            let _ =
+                resolve_and_download_audio(&next_track, &cache_dir, dl_dir.as_deref(), false).await;
+        },
+        |_| Message::PreFetchDone,
+    )
 }
 
 fn spawn_ai_mix_task(app: &LumifyApp) -> Task<Message> {
@@ -1779,7 +1950,7 @@ fn spawn_ai_mix_task(app: &LumifyApp) -> Task<Message> {
 fn spawn_cover_fetches(tracks: &[Track]) -> Task<Message> {
     let cover_dir = LumifyStore::default_data_dir().join("covers");
     let mut tasks = Vec::new();
-    for t in tracks.iter().take(12) {
+    for t in tracks.iter().take(36) {
         if t.cover_path.is_none()
             && let Some(url) = t.cover_url.clone()
         {

@@ -532,19 +532,18 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for WaterfallItem
                 viewport,
             );
         } else {
-            // Strictly clip to the center stage's viewport so sliding items NEVER cross the left nav rail!
-            renderer.with_layer(*viewport, |r| {
-                r.with_transformation(Transformation::translate(self.offset_x, 0.0), |r| {
-                    self.content.as_widget().draw(
-                        &tree.children[0],
-                        r,
-                        theme,
-                        style,
-                        layout,
-                        cursor,
-                        viewport,
-                    );
-                });
+            // Do NOT push a nested `with_layer(*viewport)` here — parent SmoothVerticalScroll
+            // ALREADY holds the exact screen-space clip layer for the center card!
+            renderer.with_transformation(Transformation::translate(self.offset_x, 0.0), |r| {
+                self.content.as_widget().draw(
+                    &tree.children[0],
+                    r,
+                    theme,
+                    style,
+                    layout,
+                    cursor,
+                    viewport,
+                );
             });
         }
     }
@@ -1082,20 +1081,28 @@ pub fn smooth_vertical_scroll<'a, Message: 'a>(
 }
 
 // ---------------------------------------------------------------------------
-// 10. Horizontal Wheel-Scrollable Shelf — Properly Clipped Inside Parent Viewport!
+// 10. Horizontal Left-Click Drag Shelf (NO Wheel Hijack, ZERO Empty Right Space!)
 // ---------------------------------------------------------------------------
 
-struct WheelScrollState {
+struct DragScrollState {
     offset_x: f32,
     target_x: f32,
+    dragging: bool,
+    did_drag: bool,
+    press_x: f32,
+    start_offset_x: f32,
     last_tick: Option<Instant>,
 }
 
-impl Default for WheelScrollState {
+impl Default for DragScrollState {
     fn default() -> Self {
         Self {
             offset_x: 0.0,
             target_x: 0.0,
+            dragging: false,
+            did_drag: false,
+            press_x: 0.0,
+            start_offset_x: 0.0,
             last_tick: None,
         }
     }
@@ -1104,6 +1111,7 @@ impl Default for WheelScrollState {
 pub struct HorizontalWheelRow<'a, Message> {
     content: Element<'a, Message>,
     height: Length,
+    allow_wheel: bool,
 }
 
 impl<'a, Message> HorizontalWheelRow<'a, Message> {
@@ -1111,17 +1119,23 @@ impl<'a, Message> HorizontalWheelRow<'a, Message> {
         Self {
             content: content.into(),
             height: Length::Shrink,
+            allow_wheel: false,
         }
+    }
+
+    pub fn allow_wheel(mut self, allow: bool) -> Self {
+        self.allow_wheel = allow;
+        self
     }
 }
 
 impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWheelRow<'a, Message> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<WheelScrollState>()
+        tree::Tag::of::<DragScrollState>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(WheelScrollState::default())
+        tree::State::new(DragScrollState::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -1174,53 +1188,91 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
             return;
         };
         let child_layout = layout.children().next().unwrap();
+        // Exact clamp against actual rendered child width — ZERO empty trailing void!
         let max_scroll = (child_layout.bounds().width - bounds.width).max(0.0);
-        let state = tree.state.downcast_mut::<WheelScrollState>();
+        let state = tree.state.downcast_mut::<DragScrollState>();
         state.target_x = state.target_x.clamp(0.0, max_scroll);
         state.offset_x = state.offset_x.clamp(0.0, max_scroll);
 
-        if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
-            && cursor.is_over(clipped)
-            && max_scroll > 1.0
-        {
-            let step = match delta {
-                mouse::ScrollDelta::Lines { x, y } => {
-                    if x.abs() > 0.01 {
-                        -x * 74.0
-                    } else {
-                        -y * 74.0
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(pos) = cursor.position_over(clipped)
+                    && max_scroll > 1.0
+                {
+                    state.dragging = true;
+                    state.did_drag = false;
+                    state.press_x = pos.x;
+                    state.start_offset_x = state.offset_x;
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if state.dragging
+                    && let Some(pos) = cursor.position()
+                {
+                    let delta_x = pos.x - state.press_x;
+                    if delta_x.abs() > 6.0 {
+                        state.did_drag = true;
+                    }
+                    if state.did_drag {
+                        let next = (state.start_offset_x - delta_x).clamp(0.0, max_scroll);
+                        state.target_x = next;
+                        state.offset_x = next;
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
                     }
                 }
-                mouse::ScrollDelta::Pixels { x, y } => {
-                    if x.abs() > 0.5 { -x } else { -y }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.dragging {
+                    let was_drag = state.did_drag;
+                    state.dragging = false;
+                    state.did_drag = false;
+                    if was_drag {
+                        // Swallow release so dragging a shelf does NOT accidentally click/play a card!
+                        shell.capture_event();
+                        return;
+                    }
                 }
-            };
-            let next = (state.target_x + step).clamp(0.0, max_scroll);
-            if (next - state.target_x).abs() > 0.1 {
-                state.target_x = next;
-                shell.capture_event();
-                shell.request_redraw();
             }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if self.allow_wheel && cursor.is_over(clipped) && max_scroll > 1.0 {
+                    let step = match delta {
+                        mouse::ScrollDelta::Lines { x, y } => {
+                            if x.abs() > 0.01 { -x * 74.0 } else { -y * 74.0 }
+                        }
+                        mouse::ScrollDelta::Pixels { x, y } => {
+                            if x.abs() > 0.5 { -x } else { -y }
+                        }
+                    };
+                    let next = (state.target_x + step).clamp(0.0, max_scroll);
+                    if (next - state.target_x).abs() > 0.1 {
+                        state.target_x = next;
+                        shell.capture_event();
+                        shell.request_redraw();
+                    }
+                }
+            }
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                let dt = state
+                    .last_tick
+                    .map(|prev| (*now - prev).as_secs_f32().clamp(0.001, 0.05))
+                    .unwrap_or(1.0 / 60.0);
+                let diff = state.target_x - state.offset_x;
+                if diff.abs() > 0.25 {
+                    let factor = 1.0 - (-15.0 * dt).exp();
+                    state.offset_x += diff * factor;
+                    state.last_tick = Some(*now);
+                    shell.request_redraw();
+                } else {
+                    state.offset_x = state.target_x;
+                    state.last_tick = None;
+                }
+            }
+            _ => {}
         }
 
-        if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            let dt = state
-                .last_tick
-                .map(|prev| (*now - prev).as_secs_f32().clamp(0.001, 0.05))
-                .unwrap_or(1.0 / 60.0);
-            let diff = state.target_x - state.offset_x;
-            if diff.abs() > 0.25 {
-                let factor = 1.0 - (-15.0 * dt).exp();
-                state.offset_x += diff * factor;
-                state.last_tick = Some(*now);
-                shell.request_redraw();
-            } else {
-                state.offset_x = state.target_x;
-                state.last_tick = None;
-            }
-        }
-
-        let shifted_cursor = if cursor.is_over(clipped) {
+        let shifted_cursor = if cursor.is_over(clipped) && !state.did_drag {
             cursor
                 .position()
                 .map(|p| mouse::Cursor::Available(Point::new(p.x + state.offset_x, p.y)))
@@ -1256,7 +1308,10 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
         if !cursor.is_over(clipped) {
             return mouse::Interaction::default();
         }
-        let state = tree.state.downcast_ref::<WheelScrollState>();
+        let state = tree.state.downcast_ref::<DragScrollState>();
+        if state.did_drag {
+            return mouse::Interaction::Grabbing;
+        }
         let shifted_cursor = cursor
             .position()
             .map(|p| mouse::Cursor::Available(Point::new(p.x + state.offset_x, p.y)))
@@ -1281,13 +1336,12 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        // CRITICAL FIX: intersect with parent viewport so album covers NEVER escape out the top/bottom of scroll!
         let Some(clipped) = bounds.intersection(viewport) else {
             return;
         };
-        let state = tree.state.downcast_ref::<WheelScrollState>();
+        let state = tree.state.downcast_ref::<DragScrollState>();
         let child_layout = layout.children().next().unwrap();
-        let shifted_cursor = if cursor.is_over(clipped) {
+        let shifted_cursor = if cursor.is_over(clipped) && !state.did_drag {
             cursor
                 .position()
                 .map(|p| mouse::Cursor::Available(Point::new(p.x + state.offset_x, p.y)))
@@ -1296,6 +1350,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
             mouse::Cursor::Unavailable
         };
 
+        // Always clip strictly within parent viewport bounds so shelves NEVER escape upward!
         renderer.with_layer(clipped, |r| {
             r.with_transformation(Transformation::translate(-state.offset_x, 0.0), |r| {
                 self.content.as_widget().draw(
@@ -1322,4 +1377,268 @@ impl<'a, Message: 'a> From<HorizontalWheelRow<'a, Message>> for Element<'a, Mess
     fn from(w: HorizontalWheelRow<'a, Message>) -> Self {
         Element::new(w)
     }
+}
+
+// ---------------------------------------------------------------------------
+// 11. Silky Upward-Gliding Synced Lyrics Viewport (Apple Music style smooth scroll!)
+// ---------------------------------------------------------------------------
+
+struct LyricsScrollState {
+    offset_y: f32,
+    target_y: f32,
+    last_active: Option<usize>,
+    manual_until: Option<Instant>,
+    last_tick: Option<Instant>,
+}
+
+impl Default for LyricsScrollState {
+    fn default() -> Self {
+        Self {
+            offset_y: 0.0,
+            target_y: 0.0,
+            last_active: None,
+            manual_until: None,
+            last_tick: None,
+        }
+    }
+}
+
+pub struct SmoothLyricsViewport<'a, Message> {
+    content: Element<'a, Message>,
+    active_index: Option<usize>,
+}
+
+impl<'a, Message> SmoothLyricsViewport<'a, Message> {
+    pub fn new(content: impl Into<Element<'a, Message>>, active_index: Option<usize>) -> Self {
+        Self {
+            content: content.into(),
+            active_index,
+        }
+    }
+}
+
+impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer>
+    for SmoothLyricsViewport<'a, Message>
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<LyricsScrollState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(LyricsScrollState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let own_size = limits.max();
+        let child_limits = layout::Limits::new(
+            Size::new(limits.min().width, 0.0),
+            Size::new(own_size.width, f32::INFINITY),
+        );
+        let child_node =
+            self.content
+                .as_widget_mut()
+                .layout(&mut tree.children[0], renderer, &child_limits);
+        layout::Node::with_children(own_size, vec![child_node])
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let visible_bounds = bounds.intersection(viewport).unwrap_or(bounds);
+        let child_layout = layout.children().next().unwrap();
+        let max_scroll = (child_layout.bounds().height - bounds.height).max(0.0);
+
+        let state = tree.state.downcast_mut::<LyricsScrollState>();
+
+        // When active lyric line advances (or user isn't manually scrolling), glide smoothly upward!
+        let manual_active = state
+            .manual_until
+            .is_some_and(|t| t > Instant::now());
+        if self.active_index != state.last_active || !manual_active {
+            if self.active_index != state.last_active {
+                state.last_active = self.active_index;
+                state.manual_until = None;
+            }
+            if let Some(idx) = self.active_index
+                && let Some(active_node) = child_layout.children().nth(idx)
+            {
+                let rel_center_y = active_node.bounds().center_y() - child_layout.bounds().y;
+                let desired = (rel_center_y - bounds.height * 0.40).clamp(0.0, max_scroll);
+                if (desired - state.target_y).abs() > 0.5 {
+                    state.target_y = desired;
+                    shell.request_redraw();
+                }
+            }
+        }
+
+        if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
+            && cursor.is_over(visible_bounds)
+            && max_scroll > 1.0
+        {
+            let step = match delta {
+                mouse::ScrollDelta::Lines { y, .. } => -y * 64.0,
+                mouse::ScrollDelta::Pixels { y, .. } => -y,
+            };
+            state.target_y = (state.target_y + step).clamp(0.0, max_scroll);
+            state.manual_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+            shell.capture_event();
+            shell.request_redraw();
+        }
+
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            let dt = state
+                .last_tick
+                .map(|prev| (*now - prev).as_secs_f32().clamp(0.001, 0.05))
+                .unwrap_or(1.0 / 60.0);
+            let diff = state.target_y - state.offset_y;
+            if diff.abs() > 0.25 {
+                // Smooth Apple-Music-style upward glide (silky exponential ease)
+                let factor = 1.0 - (-7.5 * dt).exp();
+                state.offset_y += diff * factor;
+                state.last_tick = Some(*now);
+                shell.request_redraw();
+            } else {
+                state.offset_y = state.target_y;
+                state.last_tick = None;
+            }
+        }
+
+        let shifted_cursor = if cursor.is_over(visible_bounds) {
+            cursor
+                .position()
+                .map(|p| mouse::Cursor::Available(Point::new(p.x, p.y + state.offset_y)))
+                .unwrap_or(mouse::Cursor::Unavailable)
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        let child_viewport = Rectangle {
+            x: visible_bounds.x,
+            y: visible_bounds.y + state.offset_y,
+            width: visible_bounds.width,
+            height: visible_bounds.height,
+        };
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            child_layout,
+            shifted_cursor,
+            renderer,
+            clipboard,
+            shell,
+            &child_viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        let Some(visible_bounds) = bounds.intersection(viewport) else {
+            return mouse::Interaction::default();
+        };
+        if !cursor.is_over(visible_bounds) {
+            return mouse::Interaction::default();
+        }
+        let state = tree.state.downcast_ref::<LyricsScrollState>();
+        let shifted_cursor = cursor
+            .position()
+            .map(|p| mouse::Cursor::Available(Point::new(p.x, p.y + state.offset_y)))
+            .unwrap_or(mouse::Cursor::Unavailable);
+        let child_viewport = Rectangle {
+            x: visible_bounds.x,
+            y: visible_bounds.y + state.offset_y,
+            width: visible_bounds.width,
+            height: visible_bounds.height,
+        };
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout.children().next().unwrap(),
+            shifted_cursor,
+            &child_viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(visible_bounds) = bounds.intersection(viewport) else {
+            return;
+        };
+        let state = tree.state.downcast_ref::<LyricsScrollState>();
+        let child_layout = layout.children().next().unwrap();
+        let shifted_cursor = if cursor.is_over(visible_bounds) {
+            cursor
+                .position()
+                .map(|p| mouse::Cursor::Available(Point::new(p.x, p.y + state.offset_y)))
+                .unwrap_or(mouse::Cursor::Unavailable)
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        let child_viewport = Rectangle {
+            x: visible_bounds.x,
+            y: visible_bounds.y + state.offset_y,
+            width: visible_bounds.width,
+            height: visible_bounds.height,
+        };
+        renderer.with_layer(visible_bounds, |r| {
+            r.with_transformation(Transformation::translate(0.0, -state.offset_y), |r| {
+                self.content.as_widget().draw(
+                    &tree.children[0],
+                    r,
+                    theme,
+                    style,
+                    child_layout,
+                    shifted_cursor,
+                    &child_viewport,
+                );
+            });
+        });
+    }
+}
+
+pub fn smooth_lyrics_viewport<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    active_index: Option<usize>,
+) -> Element<'a, Message> {
+    Element::new(SmoothLyricsViewport::new(content, active_index))
 }

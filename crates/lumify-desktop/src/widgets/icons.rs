@@ -1,6 +1,6 @@
 use iced::widget::canvas::{self, Canvas, Geometry, LineCap, LineJoin, Path, Program, Stroke};
 use iced::{Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
-use lumify_core::RepeatMode;
+use lumify_core::{RepeatMode, ShuffleMode};
 use lumify_theme::Rgba;
 
 use crate::style::to_iced;
@@ -11,7 +11,7 @@ pub enum IconKind {
     /// Smoothly morphs between rounded Play triangle (0.0) and twin Pause bars (1.0).
     PlayPause(f32),
     Next,
-    Shuffle,
+    Shuffle(ShuffleMode),
     Repeat(RepeatMode),
     Volume(f32),
     Home,
@@ -27,6 +27,7 @@ pub enum IconKind {
     Translate,
     Download(bool),
     Playlist,
+    Plus,
     Expand,
     Shrink,
     Close,
@@ -128,28 +129,43 @@ impl<Message> Program<Message> for VectorIcon {
                     frame.fill(&right, col);
                 }
             }
-            IconKind::Shuffle => {
+            IconKind::Shuffle(mode) => {
                 let p = Path::new(|b| {
-                    b.move_to(Point::new(w * 0.18, h * 0.32));
-                    b.line_to(Point::new(w * 0.38, h * 0.32));
-                    b.line_to(Point::new(w * 0.64, h * 0.68));
-                    b.line_to(Point::new(w * 0.82, h * 0.68));
+                    b.move_to(Point::new(w * 0.16, h * 0.34));
+                    b.line_to(Point::new(w * 0.36, h * 0.34));
+                    b.line_to(Point::new(w * 0.62, h * 0.70));
+                    b.line_to(Point::new(w * 0.80, h * 0.70));
 
-                    b.move_to(Point::new(w * 0.18, h * 0.68));
-                    b.line_to(Point::new(w * 0.38, h * 0.68));
-                    b.line_to(Point::new(w * 0.64, h * 0.32));
-                    b.line_to(Point::new(w * 0.82, h * 0.32));
+                    b.move_to(Point::new(w * 0.16, h * 0.70));
+                    b.line_to(Point::new(w * 0.36, h * 0.70));
+                    b.line_to(Point::new(w * 0.62, h * 0.34));
+                    b.line_to(Point::new(w * 0.80, h * 0.34));
 
                     // Arrow heads
-                    b.move_to(Point::new(w * 0.72, h * 0.22));
-                    b.line_to(Point::new(w * 0.83, h * 0.32));
-                    b.line_to(Point::new(w * 0.72, h * 0.42));
+                    b.move_to(Point::new(w * 0.70, h * 0.24));
+                    b.line_to(Point::new(w * 0.81, h * 0.34));
+                    b.line_to(Point::new(w * 0.70, h * 0.44));
 
-                    b.move_to(Point::new(w * 0.72, h * 0.58));
-                    b.line_to(Point::new(w * 0.83, h * 0.68));
-                    b.line_to(Point::new(w * 0.72, h * 0.78));
+                    b.move_to(Point::new(w * 0.70, h * 0.60));
+                    b.line_to(Point::new(w * 0.81, h * 0.70));
+                    b.line_to(Point::new(w * 0.70, h * 0.80));
                 });
                 frame.stroke(&p, stroke(1.7));
+                if mode == ShuffleMode::SmartAi {
+                    // Spotify-style Smart Shuffle 4-point AI star badge on top-left/corner
+                    let sx = w * 0.24;
+                    let sy = h * 0.18;
+                    let sr = w * 0.13;
+                    let star = Path::new(|b| {
+                        b.move_to(Point::new(sx, sy - sr));
+                        b.quadratic_curve_to(Point::new(sx, sy), Point::new(sx + sr, sy));
+                        b.quadratic_curve_to(Point::new(sx, sy), Point::new(sx, sy + sr));
+                        b.quadratic_curve_to(Point::new(sx, sy), Point::new(sx - sr, sy));
+                        b.quadratic_curve_to(Point::new(sx, sy), Point::new(sx, sy - sr));
+                        b.close();
+                    });
+                    frame.fill(&star, col);
+                }
             }
             IconKind::Repeat(mode) => {
                 let p = Path::new(|b| {
@@ -395,6 +411,15 @@ impl<Message> Program<Message> for VectorIcon {
                 frame.stroke(&p, stroke(1.9));
                 let dot = Path::circle(Point::new(w * 0.72, h * 0.72), 3.0);
                 frame.fill(&dot, col);
+            }
+            IconKind::Plus => {
+                let p = Path::new(|b| {
+                    b.move_to(Point::new(cx, h * 0.22));
+                    b.line_to(Point::new(cx, h * 0.78));
+                    b.move_to(Point::new(w * 0.22, cy));
+                    b.line_to(Point::new(w * 0.78, cy));
+                });
+                frame.stroke(&p, stroke(2.0));
             }
             IconKind::Expand => {
                 let p = Path::new(|b| {
