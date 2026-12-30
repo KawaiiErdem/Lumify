@@ -51,6 +51,9 @@ fn sd_rounded_box(p: vec2<f32>, half_extents: vec2<f32>, radius: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    if (g.glass_mix < 0.005) {
+        discard;
+    }
     let half_size = g.size * 0.5;
     let local_px = (in.uv - vec2<f32>(0.5)) * g.size;
     let radius = min(g.corner_radius, min(half_size.x, half_size.y));

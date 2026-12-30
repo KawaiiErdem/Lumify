@@ -12,7 +12,7 @@ use iced::{
 };
 use lumify_theme::{MaterialScheme, Rgba, Spring, SpringConfig};
 
-use crate::style::to_iced;
+use crate::style::{is_lite_renderer, to_iced};
 
 /// Samsung One UI / Apple Music inspired expanding capsule slider.
 /// Thin sleek pill at rest (4.5px, no clunky knob); smoothly expands vertically on hover (12px)
@@ -273,7 +273,12 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for ExpandingSlid
             height: thickness,
         };
         let radius = thickness * 0.5;
-        let g = self.glass_mix.clamp(0.0, 1.0);
+        let lite = is_lite_renderer();
+        let g = if lite {
+            0.0
+        } else {
+            self.glass_mix.clamp(0.0, 1.0)
+        };
 
         // 1. Background capsule track
         let rail_bg = self
@@ -332,7 +337,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for ExpandingSlid
                         width: if e > 0.15 { 1.0 } else { 0.0 },
                         radius: radius.into(),
                     },
-                    shadow: if e > 0.12 {
+                    shadow: if !lite && e > 0.12 {
                         Shadow {
                             color: to_iced(self.scheme.primary.with_alpha(0.28 * e.clamp(0.0, 1.0))),
                             offset: Vector::new(0.0, 2.0),

@@ -511,15 +511,23 @@ impl<Message> Program<Message> for LiquidGlassProgram {
     ) -> Option<Action<Message>> {
         if let Event::Mouse(mouse::Event::CursorMoved { .. }) = event {
             if let Some(pos) = cursor.position_in(bounds) {
-                state.pointer_uv = [
+                let next_uv = [
                     (pos.x / bounds.width.max(1.0)).clamp(0.0, 1.0),
                     (pos.y / bounds.height.max(1.0)).clamp(0.0, 1.0),
                 ];
+                let moved = (next_uv[0] - state.pointer_uv[0]).abs() > 0.015
+                    || (next_uv[1] - state.pointer_uv[1]).abs() > 0.015;
+                let entered = !state.hovered;
+                state.pointer_uv = next_uv;
                 state.hovered = true;
-                return Some(Action::request_redraw());
+                if self.glass_mix > 0.01 && (entered || moved) {
+                    return Some(Action::request_redraw());
+                }
             } else if state.hovered {
                 state.hovered = false;
-                return Some(Action::request_redraw());
+                if self.glass_mix > 0.01 {
+                    return Some(Action::request_redraw());
+                }
             }
         }
         None

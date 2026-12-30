@@ -2,30 +2,36 @@ mod shaders;
 mod state;
 mod style;
 mod views;
-mod visualizer;
 mod widgets;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use iced::widget::{container, shader, stack};
-use iced::{Element, Event, Fill, Subscription, Task, Theme, event, mouse, window};
+use iced::{Element, Event, Fill, Subscription, Task, Theme, event, window};
 use lumify_audio::{AudioEngine, DEMO_SOUNDCHECK_URI};
-use lumify_core::{LumifyStore, PerformanceMode, PlaybackStatus, RepeatMode};
+use lumify_core::{
+    LumifyStore, PerformanceMode, PlaybackStatus, Playlist, ProviderKind, RepeatMode, Track,
+    current_process_memory,
+};
 use lumify_discord::DiscordPresenceManager;
 use lumify_i18n::Language;
-use lumify_lyrics::{active_line_at, parse_lrc};
-use lumify_providers::{demo_soundcheck_lrc, demo_soundcheck_track, scan_local_folders};
+use lumify_lyrics::{active_line_at, fetch_lrclib, parse_lrc, translate_lyrics};
+use lumify_providers::{
+    CURATED_MIXES, DISCOVER_CATEGORIES, build_recommendation_queries, demo_soundcheck_lrc,
+    demo_soundcheck_track, fetch_and_cache_cover, import_spotify_playlist,
+    resolve_and_download_audio, search_online,
+};
 use lumify_theme::{
-    BackgroundSource, BlurLayout, ColorMode, CoverPlacement, FontChoice, LayoutConfig,
-    ThemeConfig, ThemeStyle,
+    BackgroundSource, BlurLayout, ColorMode, FontChoice, ThemeConfig, ThemeStyle,
 };
 
 use crate::shaders::BackdropProgram;
 use crate::state::{
-    LumifyApp, Message, NavTab, OnboardingStep, SpringBank, StudioTab, load_wallpaper_texture,
+    HomeFilter, LumifyApp, Message, NavTab, OnboardingStep, SearchTarget, SettingsTab, SpringBank,
+    StudioTab, VerifySuiteState, load_wallpaper_texture,
 };
-use crate::style::{resolve_font, to_iced};
+use crate::style::{extract_dominant_color_hex, resolve_font, set_lite_renderer, to_iced};
 use crate::views::{onboarding::view_onboarding, shell::view_shell};
 
 const FONT_FREDOKA_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Fredoka-SemiBold.ttf");
@@ -34,6 +40,23 @@ const FONT_MPLUS_ROUNDED_MEDIUM: &[u8] =
 const FONT_OUTFIT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Outfit-Regular.ttf");
 const FONT_OUTFIT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Outfit-Medium.ttf");
 const FONT_OUTFIT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Outfit-SemiBold.ttf");
+
+/// Development preference: keep opening at Onboarding on every launch until the user asks to stop.
+const DEV_ALWAYS_OPEN_ONBOARDING: bool = true;
+
+fn parse_verify_suite_dir() -> Option<PathBuf> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--verify-suite" {
+            return Some(
+                args.next()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/tmp/lumify-verify")),
+            );
+        }
+    }
+    None
+}
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -44,54 +67,77 @@ fn main() -> iced::Result {
         .init();
 
     let cli_lite = std::env::args().any(|a| a == "--lite" || a == "--ultra-lite");
+    let cli_full = std::env::args().any(|a| a == "--full");
+    let verify_dir = parse_verify_suite_dir();
+
     let persisted_lite = LumifyStore::open_default()
         .ok()
         .and_then(|s| s.load_settings().ok())
         .is_some_and(|cfg| cfg.performance_mode.is_lite());
 
-    let use_lite_backend = cli_lite || persisted_lite;
-    if use_lite_backend && std::env::var_os("ICED_BACKEND").is_none() {
+    let use_lite_backend = if cli_full {
+        false
+    } else if cli_lite {
+        true
+    } else {
+        persisted_lite
+    };
+
+    // Crucial fix: cleanly manage ICED_BACKEND so switching Lite -> Full NEVER stays stuck on tiny-skia!
+    if use_lite_backend {
         unsafe {
             std::env::set_var("ICED_BACKEND", "tiny-skia");
         }
-    } else if !use_lite_backend && std::env::var_os("WGPU_POWER_PREFERENCE").is_none() {
-        unsafe {
-            std::env::set_var("WGPU_POWER_PREFERENCE", "low");
+    } else {
+        if std::env::var("ICED_BACKEND").ok().as_deref() == Some("tiny-skia") {
+            unsafe {
+                std::env::remove_var("ICED_BACKEND");
+            }
+        }
+        // Prefer low-power integrated GPU on hybrid laptops to keep RAM well under 250 MB while running 60-144 FPS.
+        if std::env::var_os("WGPU_POWER_PREFERENCE").is_none() {
+            unsafe {
+                std::env::set_var("WGPU_POWER_PREFERENCE", "low");
+            }
         }
     }
 
-    iced::application(move || boot(use_lite_backend), update, view)
-        .title(|app: &LumifyApp| {
-            if let Some(t) = app.current_track() {
-                format!("Lumify — {} - {}", t.title, t.artist)
-            } else {
-                "Lumify".to_string()
-            }
-        })
-        .font(FONT_FREDOKA_SEMIBOLD)
-        .font(FONT_MPLUS_ROUNDED_MEDIUM)
-        .font(FONT_OUTFIT_REGULAR)
-        .font(FONT_OUTFIT_MEDIUM)
-        .font(FONT_OUTFIT_SEMIBOLD)
-        .default_font(resolve_font(&FontChoice::Outfit))
-        .subscription(subscription)
-        .theme(theme)
-        .window_size((1260.0, 810.0))
-        .centered()
-        .antialiasing(false)
-        .run()
+    let actual_lite =
+        use_lite_backend || std::env::var("ICED_BACKEND").ok().as_deref() == Some("tiny-skia");
+    set_lite_renderer(actual_lite);
+
+    iced::application(
+        move || boot(actual_lite, verify_dir.clone()),
+        update,
+        view,
+    )
+    .title(|_app: &LumifyApp| "Lumify".to_string())
+    .font(FONT_FREDOKA_SEMIBOLD)
+    .font(FONT_MPLUS_ROUNDED_MEDIUM)
+    .font(FONT_OUTFIT_REGULAR)
+    .font(FONT_OUTFIT_MEDIUM)
+    .font(FONT_OUTFIT_SEMIBOLD)
+    .default_font(resolve_font(&FontChoice::Outfit))
+    .subscription(subscription)
+    .theme(theme)
+    .window_size((1340.0, 840.0))
+    .centered()
+    .antialiasing(false)
+    .run()
 }
 
-fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
-    let mut store = LumifyStore::open_default().ok();
+fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<Message>) {
+    let store = LumifyStore::open_default().ok();
     let mut settings = store
         .as_ref()
         .and_then(|s| s.load_settings().ok())
         .unwrap_or_default();
 
-    if is_lite_runtime {
-        settings.performance_mode = PerformanceMode::UltraLite;
-    }
+    settings.performance_mode = if is_lite_runtime {
+        PerformanceMode::UltraLite
+    } else {
+        PerformanceMode::Full
+    };
 
     let language = Language::from_code(&settings.language);
 
@@ -101,31 +147,41 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
         .and_then(|raw| ThemeConfig::from_toml(&raw).ok())
         .unwrap_or_else(ThemeConfig::material3_sakura);
 
-    // Ensure rainbow prism border is never unexpectedly on unless explicitly toggled
     if !theme_cfg.prism_border {
         theme_cfg.glass_dispersion = 0.0;
     }
 
-    let cover_dir = LumifyStore::default_data_dir().join("covers");
     let mut tracks = store
         .as_ref()
         .and_then(|s| s.list_tracks().ok())
         .unwrap_or_default();
-
-    if tracks.is_empty()
-        && !settings.music_folders.is_empty()
-        && let Ok(scanned) = scan_local_folders(&settings.music_folders, &cover_dir)
-        && !scanned.is_empty()
-    {
-        if let Some(st) = store.as_mut() {
-            let _ = st.upsert_tracks(&scanned);
+    // Streaming-only library: keep online tracks & built-in soundcheck (remove legacy local folder files)
+    tracks.retain(|t| t.provider != ProviderKind::Local || t.source_uri == DEMO_SOUNDCHECK_URI);
+    // Drop legacy `.img` covers so tiny-skia never tries to decode non-PNG cached bytes
+    for t in &mut tracks {
+        if let Some(p) = &t.cover_path {
+            let valid_png = p.ends_with(".png") && PathBuf::from(p).exists();
+            if !valid_png {
+                t.cover_path = None;
+            }
         }
-        tracks = scanned;
     }
-
     if !tracks.iter().any(|t| t.source_uri == DEMO_SOUNDCHECK_URI) {
         tracks.insert(0, demo_soundcheck_track());
     }
+
+    let liked_ids = store
+        .as_ref()
+        .and_then(|s| s.list_liked_ids().ok())
+        .unwrap_or_default();
+    let playlists = store
+        .as_ref()
+        .and_then(|s| s.list_playlists().ok())
+        .unwrap_or_default();
+    let top_artists = store
+        .as_ref()
+        .and_then(|s| s.top_artists(4).ok())
+        .unwrap_or_default();
 
     let wallpaper = match &theme_cfg.background {
         BackgroundSource::CustomImage(path) if !is_lite_runtime => {
@@ -139,17 +195,15 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
     } else {
         theme_cfg.target_glass_mix()
     };
-    let cover_uv = theme_cfg.layout.cover_placement.approximate_uv();
-    let springs = SpringBank::new(
-        initial_glass,
-        theme_cfg.layout.cover_size,
-        cover_uv,
-        theme_cfg.layout.dock_scale,
-    );
+    let springs = SpringBank::new(initial_glass);
     let scheme = theme_cfg.scheme();
-    let audio = AudioEngine::spawn(settings.volume);
+    let audio = AudioEngine::spawn_with_eq(settings.volume, settings.eq.clone());
     let discord = DiscordPresenceManager::new(settings.discord.clone());
-    let onboarding_active = !settings.onboarding_completed;
+    let onboarding_active = if verify_dir.is_some() {
+        true
+    } else {
+        DEV_ALWAYS_OPEN_ONBOARDING || !settings.onboarding_completed
+    };
     let spotify_username_input = settings.spotify.username.clone().unwrap_or_default();
     let pre_mute_volume = settings.volume.max(0.5);
 
@@ -160,6 +214,47 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
         startup_tasks.push(iced::font::load(bytes).map(Message::FontLoaded));
     }
 
+    // Automatically populate Home Recommendations & Discover feed asynchronously on boot!
+    let rec_queries = build_recommendation_queries(&top_artists, None);
+    let first_rec_q = rec_queries
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "chill indie aesthetic official audio".to_string());
+    startup_tasks.push(Task::perform(
+        async move {
+            search_online(ProviderKind::YouTubeMusic, &first_rec_q, 10)
+                .await
+                .map_err(|e| format!("{e}"))
+        },
+        |results| Message::OnlineSearchCompleted {
+            target: SearchTarget::HomeRecommendations,
+            results,
+        },
+    ));
+
+    let disc_cat = DISCOVER_CATEGORIES[0];
+    startup_tasks.push(Task::perform(
+        async move {
+            search_online(disc_cat.provider, disc_cat.query, 10)
+                .await
+                .map_err(|e| format!("{e}"))
+        },
+        |results| Message::OnlineSearchCompleted {
+            target: SearchTarget::Discover,
+            results,
+        },
+    ));
+
+    let verify_suite = verify_dir.map(|out_dir| {
+        let _ = std::fs::create_dir_all(&out_dir);
+        VerifySuiteState {
+            out_dir,
+            stage: 0,
+            frame_deltas_ms: Vec::with_capacity(240),
+            awaiting_capture: false,
+        }
+    });
+
     let app = LumifyApp {
         store,
         settings,
@@ -167,18 +262,34 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
         theme_cfg,
         active_scheme: scheme,
         target_scheme: scheme,
+        dynamic_seed_hex: None,
         springs,
         is_lite_runtime,
         pending_restart_for_mode: false,
         active_tab: NavTab::Home,
+        prev_tab: None,
+        tab_transition: 1.0,
         studio_tab: StudioTab::Surface,
+        settings_tab: SettingsTab::AudioEq,
+        home_filter: HomeFilter::All,
         onboarding_active,
         onboarding_step: OnboardingStep::Welcome,
-        edit_layout_mode: false,
-        dragging_cover: false,
-        window_size: (1260.0, 810.0),
+        logo_clicks: 0,
+        last_logo_click: None,
+        easter_egg_open: false,
+        window_size: (1340.0, 840.0),
         audio,
         tracks,
+        recommended_tracks: Vec::new(),
+        discover_tracks: Vec::new(),
+        discover_category_idx: 0,
+        search_results: Vec::new(),
+        searching_online: true,
+        resolving_track_id: None,
+        downloading_track_id: None,
+        liked_ids,
+        playlists,
+        selected_playlist_id: None,
         current_track_index: Some(0),
         playback_status: PlaybackStatus::Stopped,
         position_ms: 0,
@@ -189,17 +300,24 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
         search_query: String::new(),
         provider_filter: None,
         spotify_username_input,
+        spotify_import_input: String::new(),
+        importing_spotify: false,
         lyrics: parse_lrc(demo_soundcheck_lrc()),
+        translated_lyrics: Vec::new(),
+        translating_lyrics: false,
         active_lyric_index: None,
         discord,
         discord_preview: None,
+        last_discord_key: (None, None, false),
         wallpaper,
         wallpaper_version: 1,
         notice: None,
         latest_release: None,
         checking_updates: false,
+        dirty_since: None,
         last_frame: Instant::now(),
         shader_time: 0.0,
+        verify_suite,
     };
 
     (app, Task::batch(startup_tasks))
@@ -208,70 +326,114 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
 fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
     match message {
         Message::FrameTick(now) => {
+            let raw_dt_ms = (now - app.last_frame).as_secs_f32() * 1000.0;
             let dt = (now - app.last_frame).as_secs_f32().clamp(0.001, 0.05);
             app.last_frame = now;
+
+            if let Some(vs) = app.verify_suite.as_mut()
+                && raw_dt_ms > 0.1
+                && raw_dt_ms < 500.0
+            {
+                vs.frame_deltas_ms.push(raw_dt_ms);
+            }
 
             if !app.is_lite_effective() {
                 app.shader_time += dt;
             }
             app.springs.step(dt, app.theme_cfg.animation_intensity);
 
+            // Advance Waterfall ("Şelale") tab transition smoothly
+            if app.prev_tab.is_some() {
+                app.tab_transition += dt * (2.35 * app.theme_cfg.animation_intensity.clamp(0.6, 1.5));
+                if app.tab_transition >= 1.0 {
+                    app.tab_transition = 1.0;
+                    app.prev_tab = None;
+                }
+            }
+
             let color_t = (dt * 9.0).clamp(0.0, 1.0);
             app.active_scheme = app.active_scheme.lerp(app.target_scheme, color_t);
 
-            sync_audio_telemetry(app);
+            // Non-blocking audio snapshot on FrameTick!
+            if let Some(snap) = app.audio.try_snapshot() {
+                return apply_audio_snapshot(app, snap);
+            }
             Task::none()
         }
         Message::SlowTick => {
-            sync_audio_telemetry(app);
+            app.flush_dirty(false);
+            if let Some(snap) = app.audio.try_snapshot() {
+                return apply_audio_snapshot(app, snap);
+            }
             Task::none()
         }
-        Message::WindowEvent {
-            cursor,
-            released,
-            resized,
-        } => {
-            if let Some(sz) = resized {
-                app.window_size = (sz.0.max(640.0), sz.1.max(480.0));
-            }
-            if app.dragging_cover {
-                if let Some((cx, cy)) = cursor {
-                    let nx = (cx / app.window_size.0.max(1.0)).clamp(0.06, 0.94);
-                    let ny = (cy / app.window_size.1.max(1.0)).clamp(0.08, 0.85);
-                    app.theme_cfg.layout.cover_placement =
-                        CoverPlacement::FreeFloat { x: nx, y: ny };
-                    app.springs.cover_x.set_target(nx);
-                    app.springs.cover_y.set_target(ny);
-                }
-                if released {
-                    app.dragging_cover = false;
-                    app.persist_all();
-                }
-            }
+        Message::WindowResized(w, h) => {
+            app.window_size = (w.max(760.0), h.max(520.0));
             Task::none()
         }
         Message::SelectTab(tab) => {
-            app.active_tab = tab;
-            app.springs.press_pulse.impulse(6.5);
+            if app.active_tab != tab {
+                if app.theme_cfg.waterfall_transitions && !app.is_lite_effective() {
+                    app.prev_tab = Some(app.active_tab);
+                    app.tab_transition = 0.0;
+                }
+                app.active_tab = tab;
+                app.springs.nav_pill_y.set_target(tab.index() as f32 * 54.0);
+                app.springs.press_pulse.impulse(6.0);
+            }
+            if tab == NavTab::Home {
+                app.search_query.clear();
+            }
             Task::none()
         }
         Message::SelectStudioTab(tab) => {
             app.studio_tab = tab;
+            app.springs.studio_fade.value = 0.35;
+            app.springs.studio_fade.set_target(1.0);
             app.springs.press_pulse.impulse(5.0);
+            Task::none()
+        }
+        Message::SelectSettingsTab(tab) => {
+            if app.active_tab != NavTab::Settings {
+                if app.theme_cfg.waterfall_transitions && !app.is_lite_effective() {
+                    app.prev_tab = Some(app.active_tab);
+                    app.tab_transition = 0.0;
+                }
+                app.active_tab = NavTab::Settings;
+                app.springs
+                    .nav_pill_y
+                    .set_target(NavTab::Settings.index() as f32 * 54.0);
+            }
+            app.settings_tab = tab;
+            app.springs.press_pulse.impulse(5.0);
+            Task::none()
+        }
+        Message::SelectHomeFilter(f) => {
+            app.home_filter = f;
+            app.springs.press_pulse.impulse(4.5);
+            if f == HomeFilter::Discover {
+                return update(app, Message::SelectTab(NavTab::Discover));
+            }
+            if f == HomeFilter::AiMix {
+                app.settings.ai_smart_mix = true;
+                return spawn_ai_mix_task(app);
+            }
             Task::none()
         }
         Message::SelectLanguage(lang) => {
             app.language = lang;
             app.settings.language = lang.code().to_string();
             app.springs.press_pulse.impulse(5.0);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::OnboardingNext => {
             if let Some(next) = app.onboarding_step.next() {
                 app.onboarding_step = next;
                 app.springs.step_progress.set_target(next.index() as f32);
-                app.springs.press_pulse.impulse(7.0);
+                app.springs.onboarding_fade.value = 0.25;
+                app.springs.onboarding_fade.set_target(1.0);
+                app.springs.press_pulse.impulse(6.5);
             }
             Task::none()
         }
@@ -279,6 +441,8 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             if let Some(prev) = app.onboarding_step.prev() {
                 app.onboarding_step = prev;
                 app.springs.step_progress.set_target(prev.index() as f32);
+                app.springs.onboarding_fade.value = 0.25;
+                app.springs.onboarding_fade.set_target(1.0);
                 app.springs.press_pulse.impulse(5.0);
             }
             Task::none()
@@ -286,6 +450,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::CompleteOnboarding => {
             app.onboarding_active = false;
             app.settings.onboarding_completed = true;
+            app.flush_dirty(true);
             app.persist_all();
             Task::none()
         }
@@ -293,107 +458,76 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.onboarding_active = true;
             app.onboarding_step = OnboardingStep::Welcome;
             app.springs.step_progress.set_target(0.0);
+            app.springs.onboarding_fade.value = 0.25;
+            app.springs.onboarding_fade.set_target(1.0);
             Task::none()
         }
-        Message::ToggleEditLayout => {
-            app.edit_layout_mode = !app.edit_layout_mode;
-            app.dragging_cover = false;
-            app.springs
-                .edit_bar
-                .set_target(if app.edit_layout_mode { 1.0 } else { 0.0 });
-            app.springs.press_pulse.impulse(7.0);
-            Task::none()
-        }
-        Message::SetCoverPlacement(placement) => {
-            app.theme_cfg.layout.cover_placement = placement;
-            let uv = placement.approximate_uv();
-            app.springs.cover_x.set_target(uv[0]);
-            app.springs.cover_y.set_target(uv[1]);
-            app.springs.cover_size.impulse(8.0);
-            app.persist_all();
-            Task::none()
-        }
-        Message::SetCoverSize(sz) => {
-            let clamped = sz.clamp(120.0, 340.0);
-            app.theme_cfg.layout.cover_size = clamped;
-            app.springs.cover_size.set_target(clamped);
-            app.persist_all();
-            Task::none()
-        }
-        Message::BeginCoverDrag => {
-            if app.edit_layout_mode {
-                let uv = app.theme_cfg.layout.cover_placement.approximate_uv();
-                app.theme_cfg.layout.cover_placement =
-                    CoverPlacement::FreeFloat { x: uv[0], y: uv[1] };
-                app.dragging_cover = true;
-                app.springs.cover_size.impulse(6.0);
+        Message::LogoClicked => {
+            // Smooth spin on every tap!
+            let next_angle = app.springs.logo_angle.target + std::f32::consts::TAU;
+            app.springs.logo_angle.set_target(next_angle);
+            app.springs.logo_angle.impulse(8.0);
+
+            let now = Instant::now();
+            if let Some(prev) = app.last_logo_click
+                && now.duration_since(prev) <= Duration::from_secs(3)
+            {
+                app.logo_clicks = app.logo_clicks.saturating_add(1);
+            } else {
+                app.logo_clicks = 1;
+            }
+            app.last_logo_click = Some(now);
+
+            if app.logo_clicks >= 5 {
+                app.logo_clicks = 0;
+                app.easter_egg_open = true;
+                app.springs.easter_fade.set_target(1.0);
             }
             Task::none()
         }
-        Message::SetNavLayout(nl) => {
-            app.theme_cfg.layout.nav_layout = nl;
-            app.springs.press_pulse.impulse(6.0);
-            app.persist_all();
+        Message::CloseEasterEgg => {
+            app.easter_egg_open = false;
+            app.springs.easter_fade.set_target(0.0);
             Task::none()
         }
-        Message::SetDockLayout(dl) => {
-            app.theme_cfg.layout.dock_layout = dl;
-            app.springs.press_pulse.impulse(6.0);
-            app.persist_all();
-            Task::none()
-        }
-        Message::SetDockScale(sc) => {
-            let c = sc.clamp(0.85, 1.25);
-            app.theme_cfg.layout.dock_scale = c;
-            app.springs.dock_scale.set_target(c);
-            app.persist_all();
-            Task::none()
-        }
-        Message::ResetLayout => {
-            let def = LayoutConfig::default();
-            app.theme_cfg.layout = def;
-            let uv = def.cover_placement.approximate_uv();
-            app.springs.cover_size.set_target(def.cover_size);
-            app.springs.cover_x.set_target(uv[0]);
-            app.springs.cover_y.set_target(uv[1]);
-            app.springs.dock_scale.set_target(def.dock_scale);
-            app.persist_all();
-            Task::none()
-        }
-        Message::PlayTrackByIndex(idx) => {
-            start_track(app, idx);
-            Task::none()
-        }
+        Message::PlayTrack(track) => play_track_async(app, track),
         Message::PlayDemoSoundcheck => {
-            if let Some(idx) = app
+            if let Some(t) = app
                 .tracks
                 .iter()
-                .position(|t| t.source_uri == DEMO_SOUNDCHECK_URI)
+                .find(|t| t.source_uri == DEMO_SOUNDCHECK_URI)
+                .cloned()
             {
-                start_track(app, idx);
+                return play_track_async(app, t);
             }
             Task::none()
         }
         Message::TogglePlayPause => {
-            app.springs.press_pulse.impulse(8.5);
+            app.springs.press_pulse.impulse(8.0);
             if app.playback_status == PlaybackStatus::Stopped {
                 let idx = app.current_track_index.unwrap_or(0);
-                if !app.tracks.is_empty() {
-                    start_track(app, idx.min(app.tracks.len() - 1));
+                if let Some(t) = app.tracks.get(idx).cloned() {
+                    return play_track_async(app, t);
                 }
             } else {
                 app.audio.toggle_pause();
-                sync_audio_telemetry(app);
             }
             Task::none()
         }
         Message::NextTrack => {
             if !app.tracks.is_empty() {
-                let next = match app.current_track_index {
-                    Some(i) => (i + 1) % app.tracks.len(),
-                    None => 0,
+                let next = if app.shuffle && app.tracks.len() > 1 {
+                    let cur = app.current_track_index.unwrap_or(0);
+                    (cur + 3) % app.tracks.len()
+                } else {
+                    match app.current_track_index {
+                        Some(i) => (i + 1) % app.tracks.len(),
+                        None => 0,
+                    }
                 };
-                start_track(app, next);
+                if let Some(t) = app.tracks.get(next).cloned() {
+                    return play_track_async(app, t);
+                }
             }
             Task::none()
         }
@@ -403,7 +537,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     Some(0) | None => app.tracks.len() - 1,
                     Some(i) => i - 1,
                 };
-                start_track(app, prev);
+                if let Some(t) = app.tracks.get(prev).cloned() {
+                    return play_track_async(app, t);
+                }
             }
             Task::none()
         }
@@ -420,7 +556,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             app.settings.volume = v;
             app.audio.set_volume(v);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::ToggleMute => {
@@ -431,7 +567,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 app.settings.volume = app.pre_mute_volume.max(0.4);
             }
             app.audio.set_volume(app.settings.volume);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::ToggleShuffle => {
@@ -448,35 +584,352 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.springs.press_pulse.impulse(5.0);
             Task::none()
         }
+        Message::ToggleAiSmartMix(v) => {
+            app.settings.ai_smart_mix = v;
+            app.mark_dirty();
+            if v {
+                return spawn_ai_mix_task(app);
+            }
+            Task::none()
+        }
+        Message::ToggleAutoPlaySimilar(v) => {
+            app.settings.auto_play_similar = v;
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::ToggleLike(track_id) => {
+            if let Some(store) = &app.store
+                && let Ok(now_liked) = store.toggle_like(&track_id)
+            {
+                if now_liked {
+                    if !app.liked_ids.contains(&track_id) {
+                        app.liked_ids.insert(0, track_id);
+                    }
+                } else {
+                    app.liked_ids.retain(|id| id != &track_id);
+                }
+            }
+            app.springs.press_pulse.impulse(5.0);
+            Task::none()
+        }
+        Message::DownloadTrackOffline(track) => {
+            if track.source_uri == DEMO_SOUNDCHECK_URI {
+                return Task::none();
+            }
+            app.downloading_track_id = Some(track.id.clone());
+            app.notice = Some(format!("Çevrimdışı indiriliyor: {}...", track.title));
+            let cache_dir = LumifyStore::default_data_dir().join("cache");
+            let dl_dir = app.settings.downloads_dir.as_ref().map(PathBuf::from);
+            let t_clone = track.clone();
+            Task::perform(
+                async move {
+                    let res = resolve_and_download_audio(
+                        &t_clone,
+                        &cache_dir,
+                        dl_dir.as_deref(),
+                        true,
+                    )
+                    .await
+                    .map_err(|e| format!("{e}"));
+                    (t_clone, res)
+                },
+                |(track, local_path)| Message::TrackAudioResolved {
+                    track,
+                    local_path,
+                    offline_save: true,
+                },
+            )
+        }
+        Message::TrackAudioResolved {
+            mut track,
+            local_path,
+            offline_save,
+        } => {
+            if offline_save {
+                app.downloading_track_id = None;
+            } else {
+                app.resolving_track_id = None;
+            }
+            match local_path {
+                Ok(path) => {
+                    if offline_save {
+                        track.is_downloaded = true;
+                        for list in [
+                            &mut app.tracks,
+                            &mut app.recommended_tracks,
+                            &mut app.discover_tracks,
+                            &mut app.search_results,
+                        ] {
+                            if let Some(existing) = list.iter_mut().find(|x| x.id == track.id) {
+                                existing.is_downloaded = true;
+                            }
+                        }
+                        if let Some(st) = app.store.as_mut() {
+                            let _ = st.upsert_tracks(&[track.clone()]);
+                        }
+                        app.notice = Some(format!("İndirildi: {}", track.title));
+                    } else {
+                        app.audio.play_uri(path, track.duration_ms);
+                        app.playback_status = PlaybackStatus::Playing;
+                        app.springs.play_morph.set_target(1.0);
+                    }
+                }
+                Err(err) => {
+                    app.notice = Some(err);
+                }
+            }
+            Task::none()
+        }
+        Message::CoverDownloaded {
+            track_id,
+            cover_path,
+        } => {
+            for list in [
+                &mut app.tracks,
+                &mut app.recommended_tracks,
+                &mut app.discover_tracks,
+                &mut app.search_results,
+            ] {
+                if let Some(t) = list.iter_mut().find(|x| x.id == track_id) {
+                    t.cover_path = Some(cover_path.clone());
+                }
+            }
+            if app.current_track().is_some_and(|c| c.id == track_id)
+                && app.theme_cfg.dynamic_color_mode
+                && let Some(hex) = extract_dominant_color_hex(PathBuf::from(&cover_path).as_path())
+            {
+                app.dynamic_seed_hex = Some(hex);
+                apply_theme_targets(app);
+            }
+            Task::none()
+        }
+        // Equalizer DSP
+        Message::ToggleEqEnabled(en) => {
+            app.settings.eq.enabled = en;
+            app.audio.set_eq(app.settings.eq.clone());
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::SelectEqPreset(preset) => {
+            app.settings.eq.apply_preset(preset);
+            app.audio.set_eq(app.settings.eq.clone());
+            app.springs.press_pulse.impulse(5.5);
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::SetEqBand(band_idx, db) => {
+            if band_idx < 5 {
+                app.settings.eq.bands_db[band_idx] = db.clamp(-12.0, 12.0);
+                app.settings.eq.preset = lumify_core::EqPreset::Custom;
+                app.settings.eq.enabled = true;
+                app.audio.set_eq(app.settings.eq.clone());
+                app.mark_dirty();
+            }
+            Task::none()
+        }
+        Message::SetBassBoost(db) => {
+            app.settings.eq.bass_boost_db = db.clamp(0.0, 10.0);
+            app.audio.set_eq(app.settings.eq.clone());
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::SetPreamp(db) => {
+            app.settings.eq.preamp_db = db.clamp(-6.0, 6.0);
+            app.audio.set_eq(app.settings.eq.clone());
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::ToggleNormalizeVolume(v) => {
+            app.settings.normalize_volume = v;
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::SetCrossfade(secs) => {
+            app.settings.crossfade_secs = secs.clamp(0.0, 12.0);
+            app.mark_dirty();
+            Task::none()
+        }
+        // Search, Discover & Recommendations
         Message::SearchChanged(q) => {
             app.search_query = q;
             Task::none()
         }
+        Message::SubmitOnlineSearch => {
+            let q = app.search_query.trim().to_string();
+            if q.is_empty() {
+                return Task::none();
+            }
+            app.searching_online = true;
+            let prov = app.provider_filter.unwrap_or(ProviderKind::YouTubeMusic);
+            Task::perform(
+                async move {
+                    search_online(prov, &q, 14)
+                        .await
+                        .map_err(|e| format!("{e}"))
+                },
+                |results| Message::OnlineSearchCompleted {
+                    target: SearchTarget::Search,
+                    results,
+                },
+            )
+        }
         Message::FilterProvider(kind) => {
             app.provider_filter = kind;
-            Task::none()
-        }
-        Message::PickMusicFolder => Task::perform(
-            async {
-                rfd::AsyncFileDialog::new()
-                    .set_title("Müzik Klasörü Seç")
-                    .pick_folder()
-                    .await
-                    .map(|h| h.path().to_string_lossy().to_string())
-            },
-            Message::MusicFolderPicked,
-        ),
-        Message::MusicFolderPicked(Some(folder)) => {
-            if !app.settings.music_folders.contains(&folder) {
-                app.settings.music_folders.push(folder);
-                app.persist_all();
+            if !app.search_query.trim().is_empty() {
+                return update(app, Message::SubmitOnlineSearch);
             }
-            rescan_local_library(app);
             Task::none()
         }
-        Message::MusicFolderPicked(None) => Task::none(),
-        Message::RescanLibrary => {
-            rescan_local_library(app);
+        Message::SelectDiscoverCategory(idx) => {
+            let idx = idx.min(DISCOVER_CATEGORIES.len() - 1);
+            app.discover_category_idx = idx;
+            app.searching_online = true;
+            let cat = DISCOVER_CATEGORIES[idx];
+            Task::perform(
+                async move {
+                    search_online(cat.provider, cat.query, 12)
+                        .await
+                        .map_err(|e| format!("{e}"))
+                },
+                |results| Message::OnlineSearchCompleted {
+                    target: SearchTarget::Discover,
+                    results,
+                },
+            )
+        }
+        Message::LoadQuickMix(mix_idx) => {
+            let Some(mix) = CURATED_MIXES.get(mix_idx) else {
+                return Task::none();
+            };
+            app.searching_online = true;
+            app.notice = Some(format!("{} yükleniyor...", mix.title));
+            let prov = mix.provider;
+            let q = mix.query.to_string();
+            Task::perform(
+                async move {
+                    search_online(prov, &q, 10)
+                        .await
+                        .map_err(|e| format!("{e}"))
+                },
+                |results| Message::OnlineSearchCompleted {
+                    target: SearchTarget::HomeRecommendations,
+                    results,
+                },
+            )
+        }
+        Message::RefreshRecommendations => {
+            app.searching_online = true;
+            let top = app
+                .store
+                .as_ref()
+                .and_then(|s| s.top_artists(4).ok())
+                .unwrap_or_default();
+            let seed = app.current_track().map(|t| t.artist.as_str());
+            let q = build_recommendation_queries(&top, seed)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "chill indie aesthetic official audio".to_string());
+            Task::perform(
+                async move {
+                    search_online(ProviderKind::YouTubeMusic, &q, 12)
+                        .await
+                        .map_err(|e| format!("{e}"))
+                },
+                |results| Message::OnlineSearchCompleted {
+                    target: SearchTarget::HomeRecommendations,
+                    results,
+                },
+            )
+        }
+        Message::OnlineSearchCompleted { target, results } => {
+            app.searching_online = false;
+            match results {
+                Ok(found) => {
+                    if let Some(st) = app.store.as_mut() {
+                        let _ = st.upsert_tracks(&found);
+                    }
+                    // Merge into main queue without duplicates
+                    for t in &found {
+                        if !app.tracks.iter().any(|x| x.id == t.id) {
+                            app.tracks.push(t.clone());
+                        }
+                    }
+                    match target {
+                        SearchTarget::Search => app.search_results = found.clone(),
+                        SearchTarget::HomeRecommendations => app.recommended_tracks = found.clone(),
+                        SearchTarget::Discover => app.discover_tracks = found.clone(),
+                        SearchTarget::AiMixAppend => {
+                            app.notice = Some(format!(
+                                "AI Akıllı Karışım sıraya {} yeni parça ekledi",
+                                found.len()
+                            ));
+                        }
+                    }
+                    // Fetch cover thumbnails asynchronously in background
+                    return spawn_cover_fetches(&found);
+                }
+                Err(err) => {
+                    if target == SearchTarget::Search {
+                        app.notice = Some(err);
+                    }
+                }
+            }
+            Task::none()
+        }
+        Message::SpotifyImportInputChanged(v) => {
+            app.spotify_import_input = v;
+            Task::none()
+        }
+        Message::ImportSpotifyPlaylist => {
+            let input = app.spotify_import_input.trim().to_string();
+            if input.is_empty() || app.importing_spotify {
+                return Task::none();
+            }
+            app.importing_spotify = true;
+            app.notice = Some("Spotify çalma listesi okunuyor ve eşleştiriliyor...".to_string());
+            Task::perform(
+                async move {
+                    import_spotify_playlist(&input, 15)
+                        .await
+                        .map_err(|e| format!("{e}"))
+                },
+                Message::SpotifyImportCompleted,
+            )
+        }
+        Message::SpotifyImportCompleted(res) => {
+            app.importing_spotify = false;
+            match res {
+                Ok((name, tracks)) => {
+                    let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+                    let pl = Playlist {
+                        id: format!("sp:{}", ids.first().cloned().unwrap_or_else(|| name.clone())),
+                        name: name.clone(),
+                        description: "Spotify'dan aktarıldı".to_string(),
+                        track_ids: ids,
+                    };
+                    if let Some(st) = app.store.as_mut() {
+                        let _ = st.upsert_tracks(&tracks);
+                        let _ = st.upsert_playlist(&pl);
+                    }
+                    for t in &tracks {
+                        if !app.tracks.iter().any(|x| x.id == t.id) {
+                            app.tracks.push(t.clone());
+                        }
+                    }
+                    app.playlists.retain(|p| p.id != pl.id);
+                    app.playlists.insert(0, pl.clone());
+                    app.selected_playlist_id = Some(pl.id);
+                    app.spotify_import_input.clear();
+                    app.notice = Some(format!(
+                        "\"{name}\" çalma listesi {} parça ile aktarıldı!",
+                        tracks.len()
+                    ));
+                    return spawn_cover_fetches(&tracks);
+                }
+                Err(err) => {
+                    app.notice = Some(err);
+                }
+            }
             Task::none()
         }
         Message::SpotifyUsernameChanged(v) => {
@@ -488,21 +941,108 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             if !trimmed.is_empty() {
                 app.settings.spotify.connected = true;
                 app.settings.spotify.username = Some(trimmed.to_string());
-                app.persist_all();
+                app.mark_dirty();
             }
             Task::none()
         }
         Message::DisconnectSpotifyPremium => {
             app.settings.spotify.connected = false;
             app.settings.spotify.username = None;
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
+        Message::SelectPlaylist(pid) => {
+            app.selected_playlist_id = pid;
+            if app.active_tab != NavTab::Library {
+                return update(app, Message::SelectTab(NavTab::Library));
+            }
+            Task::none()
+        }
+        Message::ClearListeningHistory => {
+            if let Some(st) = &app.store {
+                let _ = st.clear_history();
+            }
+            app.notice = Some("Dinleme geçmişi temizlendi.".to_string());
+            Task::none()
+        }
+        // Lyrics Side Panel, Translation & Independent Font
+        Message::ToggleLyricsPanel => {
+            app.settings.lyrics_panel_open = !app.settings.lyrics_panel_open;
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::LyricsFetched { track_id, lines } => {
+            if app.current_track().is_some_and(|t| t.id == track_id) {
+                app.lyrics = lines;
+                app.translated_lyrics.clear();
+                app.active_lyric_index = None;
+                if app.settings.lyrics_translate_enabled && !app.lyrics.is_empty() {
+                    return spawn_lyrics_translation(app);
+                }
+            }
+            Task::none()
+        }
+        Message::ToggleLyricsTranslate => {
+            app.settings.lyrics_translate_enabled = !app.settings.lyrics_translate_enabled;
+            app.mark_dirty();
+            if app.settings.lyrics_translate_enabled {
+                return spawn_lyrics_translation(app);
+            }
+            Task::none()
+        }
+        Message::SelectLyricsTranslateLang(lang) => {
+            app.settings.lyrics_translate_lang = lang.code().to_string();
+            app.settings.lyrics_translate_enabled = true;
+            app.translated_lyrics.clear();
+            app.mark_dirty();
+            spawn_lyrics_translation(app)
+        }
+        Message::LyricsTranslated {
+            track_id,
+            lang,
+            translated,
+        } => {
+            app.translating_lyrics = false;
+            if app.current_track().is_some_and(|t| t.id == track_id)
+                && app.settings.lyrics_translate_lang == lang
+                && let Ok(lines) = translated
+            {
+                app.translated_lyrics = lines;
+            }
+            Task::none()
+        }
+        Message::SelectLyricsFont(choice) => {
+            app.theme_cfg.lyrics_font = choice;
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::CycleLyricsFont => {
+            app.theme_cfg.lyrics_font = match app.theme_cfg.lyrics_font {
+                FontChoice::Outfit => FontChoice::Fredoka,
+                FontChoice::Fredoka => FontChoice::RoundedMplus,
+                FontChoice::RoundedMplus => FontChoice::SerifEditorial,
+                FontChoice::SerifEditorial => FontChoice::MonoTechnical,
+                _ => FontChoice::Outfit,
+            };
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::ToggleLyricsBlur(v) => {
+            app.settings.lyrics_blur_inactive = v;
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::SetLyricsOffset(ms) => {
+            app.settings.lyrics_offset_ms = ms.clamp(-2000, 2000);
+            app.mark_dirty();
+            Task::none()
+        }
+        // Theme, Dynamic Color & Custom Optics
         Message::SetThemeStyle(style) => {
             app.theme_cfg.apply_surface_style(style);
             app.springs.press_pulse.impulse(8.0);
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::ToggleColorMode => {
@@ -511,13 +1051,39 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 ColorMode::Light => ColorMode::Dark,
             };
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::ToggleDynamicColor(enabled) => {
+            app.theme_cfg.dynamic_color_mode = enabled;
+            if enabled
+                && let Some(path) = app.current_track().and_then(|t| t.cover_path.as_ref())
+            {
+                app.dynamic_seed_hex = extract_dominant_color_hex(PathBuf::from(path).as_path());
+            }
+            apply_theme_targets(app);
+            app.mark_dirty();
             Task::none()
         }
         Message::TogglePrismBorder(enabled) => {
             app.theme_cfg.prism_border = enabled;
             app.theme_cfg.glass_dispersion = if enabled { 0.65 } else { 0.0 };
-            app.persist_all();
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::ToggleSakuraPetals(v) => {
+            app.theme_cfg.sakura_petals = v;
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::ToggleWaterfall(v) => {
+            app.theme_cfg.waterfall_transitions = v;
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::ToggleSmoothScroll(v) => {
+            app.theme_cfg.smooth_scrolling = v;
+            app.mark_dirty();
             Task::none()
         }
         Message::SetGlassRefraction(v) => {
@@ -526,131 +1092,130 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 app.theme_cfg.style = ThemeStyle::Custom;
             }
             apply_theme_targets(app);
-            app.persist_all();
-            Task::none()
-        }
-        Message::SetGlassDispersion(v) => {
-            app.theme_cfg.glass_dispersion = v.clamp(0.0, 1.0);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetGlassRimGlow(v) => {
             app.theme_cfg.glass_rim_glow = v.clamp(0.0, 1.0);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetGlassOpacity(v) => {
             app.theme_cfg.glass_opacity = v.clamp(0.10, 0.96);
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetBorderWidth(v) => {
             app.theme_cfg.border_width = v.clamp(0.0, 2.5);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetCornerRadius(v) => {
-            app.theme_cfg.corner_radius = v.clamp(8.0, 30.0);
-            app.persist_all();
+            app.theme_cfg.corner_radius = v.clamp(4.0, 30.0);
+            app.mark_dirty();
             Task::none()
         }
         Message::SetAnimationIntensity(v) => {
             app.theme_cfg.animation_intensity = v.clamp(0.4, 1.6);
             app.springs.press_pulse.impulse(6.0);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SelectPalette(idx) => {
             app.theme_cfg.palette_index = idx;
             app.theme_cfg.use_custom_palette = false;
+            app.theme_cfg.dynamic_color_mode = false;
             app.springs.press_pulse.impulse(6.0);
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::ToggleCustomPalette(enabled) => {
             app.theme_cfg.use_custom_palette = enabled;
+            if enabled {
+                app.theme_cfg.dynamic_color_mode = false;
+            }
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::CustomPrimaryChanged(hex) => {
             app.theme_cfg.custom_palette.primary_hex = hex;
             app.theme_cfg.use_custom_palette = true;
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::CustomSecondaryChanged(hex) => {
             app.theme_cfg.custom_palette.secondary_hex = hex;
             app.theme_cfg.use_custom_palette = true;
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::CustomTertiaryChanged(hex) => {
             app.theme_cfg.custom_palette.tertiary_hex = hex;
             app.theme_cfg.use_custom_palette = true;
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::CustomBackgroundChanged(hex) => {
             app.theme_cfg.custom_palette.background_hex = hex;
             app.theme_cfg.use_custom_palette = true;
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::CustomSurfaceChanged(hex) => {
             app.theme_cfg.custom_palette.surface_hex = hex;
             app.theme_cfg.use_custom_palette = true;
             apply_theme_targets(app);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetBlurLayout(layout) => {
             app.theme_cfg.blur_layout = layout;
             app.springs.press_pulse.impulse(6.0);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetBlur(v) => {
             app.theme_cfg.blur_intensity = v.clamp(0.0, 1.0);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetDarkness(v) => {
             app.theme_cfg.darkness = v.clamp(0.0, 0.92);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetBlurAnchorX(v) => {
             app.theme_cfg.blur_anchor_x = v.clamp(0.0, 1.0);
             app.theme_cfg.blur_layout = BlurLayout::CustomAnchor;
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetBlurAnchorY(v) => {
             app.theme_cfg.blur_anchor_y = v.clamp(0.0, 1.0);
             app.theme_cfg.blur_layout = BlurLayout::CustomAnchor;
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetBlurSpread(v) => {
             app.theme_cfg.blur_spread = v.clamp(0.15, 1.0);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetBlurMotionSpeed(v) => {
             app.theme_cfg.blur_motion_speed = v.clamp(0.0, 2.0);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SetMusicReactivity(v) => {
             app.theme_cfg.music_reactivity = v.clamp(0.0, 1.5);
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::PickBackgroundImage => Task::perform(
@@ -670,11 +1235,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 Ok(tex) => {
                     app.wallpaper = Some(tex);
                     app.theme_cfg.background = BackgroundSource::CustomImage(path);
-                    app.persist_all();
+                    app.mark_dirty();
                 }
-                Err(err) => {
-                    app.notice = Some(err);
-                }
+                Err(err) => app.notice = Some(err),
             }
             Task::none()
         }
@@ -682,12 +1245,12 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::ClearBackgroundImage => {
             app.wallpaper = None;
             app.theme_cfg.background = BackgroundSource::DynamicCover;
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::SelectFont(choice) => {
             app.theme_cfg.font = choice;
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::PickCustomFont => Task::perform(
@@ -714,7 +1277,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                         path,
                         family_name: family,
                     };
-                    app.persist_all();
+                    app.mark_dirty();
                     iced::font::load(bytes).map(Message::FontLoaded)
                 }
                 Err(err) => {
@@ -734,12 +1297,8 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 .to_toml()
                 .and_then(|s| Ok(std::fs::write(&out_path, s)?))
             {
-                Ok(()) => {
-                    app.notice = Some(format!("{}", out_path.display()));
-                }
-                Err(err) => {
-                    app.notice = Some(format!("{err}"));
-                }
+                Ok(()) => app.notice = Some(format!("Tema kaydedildi: {}", out_path.display())),
+                Err(err) => app.notice = Some(format!("{err}")),
             }
             Task::none()
         }
@@ -756,10 +1315,15 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RelaunchForRenderer => {
+            app.flush_dirty(true);
+            app.persist_all();
             if let Ok(exe) = std::env::current_exe() {
                 let mut cmd = std::process::Command::new(exe);
                 if app.settings.performance_mode.is_lite() {
-                    cmd.arg("--lite");
+                    cmd.arg("--lite").env("ICED_BACKEND", "tiny-skia");
+                } else {
+                    // Crucial fix: strip ICED_BACKEND so Full Mode ALWAYS starts on GPU!
+                    cmd.arg("--full").env_remove("ICED_BACKEND");
                 }
                 if cmd.spawn().is_ok() {
                     return iced::exit();
@@ -770,13 +1334,13 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::ToggleDiscordEnabled(v) => {
             app.settings.discord.enabled = v;
             app.discord.update_config(app.settings.discord.clone());
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::ToggleDiscordLyrics(v) => {
             app.settings.discord.show_live_lyrics = v;
             app.discord.update_config(app.settings.discord.clone());
-            app.persist_all();
+            app.mark_dirty();
             Task::none()
         }
         Message::CheckForUpdates => {
@@ -795,8 +1359,12 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::UpdateCheckFinished(res) => {
             app.checking_updates = false;
             match res {
-                Ok(info) => {
-                    app.latest_release = info;
+                Ok(Some(info)) => {
+                    app.notice = Some(format!("Yeni sürüm mevcut: {}", info.tag_name));
+                    app.latest_release = Some(info);
+                }
+                Ok(None) => {
+                    app.notice = Some("Lumify en güncel sürümde!".to_string());
                 }
                 Err(err) => {
                     app.notice = Some(err);
@@ -808,38 +1376,365 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.notice = None;
             Task::none()
         }
+        // Automated Real GPU + Lite Mode Visual & FPS Self-Test Runner
+        Message::VerifyTick => run_verify_step(app),
+        Message::VerifyCaptureDone => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = false;
+                vs.stage += 1;
+            }
+            Task::none()
+        }
     }
 }
 
-fn start_track(app: &mut LumifyApp, idx: usize) {
-    let Some(track) = app.tracks.get(idx).cloned() else {
-        return;
+fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
+    let Some((stage, awaiting, out_dir)) = app
+        .verify_suite
+        .as_ref()
+        .map(|vs| (vs.stage, vs.awaiting_capture, vs.out_dir.clone()))
+    else {
+        return Task::none();
     };
+    if awaiting {
+        return Task::none();
+    }
+    let mode_tag = if app.is_lite_runtime { "lite" } else { "full" };
+
+    // Two-phase state machine: even stages switch UI & let Iced render; odd stages capture real compositor pixels!
+    match stage {
+        0 => {
+            app.onboarding_active = true;
+            app.onboarding_step = OnboardingStep::Appearance;
+            app.springs.step_progress.value = 1.0;
+            app.springs.step_progress.set_target(1.0);
+            app.springs.onboarding_fade.value = 1.0;
+            app.springs.onboarding_fade.set_target(1.0);
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.stage = 1;
+            }
+            Task::none()
+        }
+        1 => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = true;
+            }
+            capture_real_window(out_dir.join(format!("{mode_tag}_01_onboarding_appearance.png")))
+        }
+        2 => {
+            app.onboarding_active = false;
+            app.active_tab = NavTab::Home;
+            app.prev_tab = None;
+            app.theme_cfg.apply_surface_style(ThemeStyle::Material3);
+            apply_theme_targets(app);
+            app.active_scheme = app.target_scheme;
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.stage = 3;
+            }
+            Task::none()
+        }
+        3 => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = true;
+            }
+            capture_real_window(out_dir.join(format!("{mode_tag}_02_home_material3.png")))
+        }
+        4 => {
+            app.active_tab = NavTab::Discover;
+            app.prev_tab = None;
+            app.springs.nav_pill_y.value = NavTab::Discover.index() as f32 * 54.0;
+            app.springs.nav_pill_y.set_target(NavTab::Discover.index() as f32 * 54.0);
+            if !app.is_lite_runtime {
+                app.theme_cfg.apply_surface_style(ThemeStyle::LiquidGlass);
+                apply_theme_targets(app);
+                app.springs.glass_mix.value = 1.0;
+            }
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.stage = 5;
+            }
+            Task::none()
+        }
+        5 => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = true;
+            }
+            capture_real_window(out_dir.join(format!("{mode_tag}_03_discover_liquid_glass.png")))
+        }
+        6 => {
+            app.active_tab = NavTab::Settings;
+            app.settings_tab = SettingsTab::AudioEq;
+            app.prev_tab = None;
+            app.springs.nav_pill_y.value = NavTab::Settings.index() as f32 * 54.0;
+            app.springs.nav_pill_y.set_target(NavTab::Settings.index() as f32 * 54.0);
+            app.theme_cfg.apply_surface_style(ThemeStyle::MangaPaper);
+            apply_theme_targets(app);
+            app.active_scheme = app.target_scheme;
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.stage = 7;
+            }
+            Task::none()
+        }
+        7 => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = true;
+            }
+            capture_real_window(out_dir.join(format!("{mode_tag}_04_settings_eq_manga.png")))
+        }
+        8 => {
+            app.active_tab = NavTab::Home;
+            app.prev_tab = None;
+            app.springs.nav_pill_y.value = 0.0;
+            app.springs.nav_pill_y.set_target(0.0);
+            app.theme_cfg.apply_surface_style(ThemeStyle::SakuraBlossom);
+            apply_theme_targets(app);
+            app.active_scheme = app.target_scheme;
+            app.easter_egg_open = true;
+            app.springs.easter_fade.value = 1.0;
+            app.springs.easter_fade.set_target(1.0);
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.stage = 9;
+            }
+            Task::none()
+        }
+        9 => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = true;
+            }
+            capture_real_window(out_dir.join(format!("{mode_tag}_05_sakura_easter_egg.png")))
+        }
+        _ => {
+            let mem = current_process_memory();
+            let (avg_ms, max_ms, frames) = if let Some(vs) = app.verify_suite.as_ref() {
+                let avg = if vs.frame_deltas_ms.is_empty() {
+                    0.0
+                } else {
+                    vs.frame_deltas_ms.iter().sum::<f32>() / vs.frame_deltas_ms.len() as f32
+                };
+                let max = vs.frame_deltas_ms.iter().copied().fold(0.0_f32, f32::max);
+                (avg, max, vs.frame_deltas_ms.len())
+            } else {
+                (0.0, 0.0, 0)
+            };
+            println!(
+                "VERIFY_METRICS mode={} rss_mb={:.1} avg_ms={:.2} max_ms={:.2} frames={} rec_tracks={} discover_tracks={}",
+                mode_tag,
+                mem.rss_mb(),
+                avg_ms,
+                max_ms,
+                frames,
+                app.recommended_tracks.len(),
+                app.discover_tracks.len(),
+            );
+            iced::exit()
+        }
+    }
+}
+
+fn capture_real_window(out_path: PathBuf) -> Task<Message> {
+    Task::perform(
+        async move {
+            // Query Hyprland for the exact Lumify window geometry and capture real Wayland pixels with grim!
+            let geom = tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(
+                    r#"hyprctl clients -j 2>/dev/null | python3 -c 'import json,sys
+for c in json.load(sys.stdin):
+    if "lumify" in (c.get("class","")+c.get("title","")).lower():
+        x,y = c["at"]; w,h = c["size"]
+        print(f"{x},{y} {w}x{h}")
+        break'"#,
+                )
+                .output()
+                .await
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            let mut cmd = tokio::process::Command::new("grim");
+            if let Some(g) = geom {
+                cmd.args(["-g", &g]);
+            }
+            cmd.arg(&out_path);
+            let _ = cmd.status().await;
+            println!("VERIFY_SAVED={}", out_path.display());
+        },
+        |_| Message::VerifyCaptureDone,
+    )
+}
+
+fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
+    let idx = if let Some(pos) = app.tracks.iter().position(|t| t.id == track.id) {
+        pos
+    } else {
+        app.tracks.push(track.clone());
+        app.tracks.len() - 1
+    };
+
     app.current_track_index = Some(idx);
     app.duration_ms = track.duration_ms;
     app.position_ms = 0;
-    app.playback_status = PlaybackStatus::Playing;
-    app.springs.play_morph.set_target(1.0);
-    app.springs.press_pulse.impulse(9.0);
-    app.springs.cover_size.impulse(7.0);
+    app.active_lyric_index = None;
+    app.translated_lyrics.clear();
+    app.springs.press_pulse.impulse(8.5);
+
+    if let Some(st) = &app.store {
+        let _ = st.record_play(&track);
+    }
+
+    // Dynamic Cover Color update if cached cover is already present
+    if app.theme_cfg.dynamic_color_mode
+        && let Some(path) = &track.cover_path
+        && let Some(hex) = extract_dominant_color_hex(PathBuf::from(path).as_path())
+    {
+        app.dynamic_seed_hex = Some(hex);
+        apply_theme_targets(app);
+    }
+
+    let mut tasks = Vec::new();
 
     if track.source_uri == DEMO_SOUNDCHECK_URI {
         app.lyrics = parse_lrc(demo_soundcheck_lrc());
-    } else {
-        let lrc_path = PathBuf::from(&track.source_uri).with_extension("lrc");
-        if let Ok(raw) = std::fs::read_to_string(&lrc_path) {
-            app.lyrics = parse_lrc(&raw);
-        } else {
-            app.lyrics.clear();
+        app.audio.play_uri(track.source_uri.clone(), track.duration_ms);
+        app.playback_status = PlaybackStatus::Playing;
+        app.springs.play_morph.set_target(1.0);
+        if app.settings.lyrics_translate_enabled {
+            tasks.push(spawn_lyrics_translation(app));
         }
+        return Task::batch(tasks);
     }
-    app.active_lyric_index = None;
-    app.audio.play_uri(track.source_uri, track.duration_ms);
+
+    // Fetch synced lyrics from LRCLIB asynchronously
+    let l_id = track.id.clone();
+    let l_title = track.title.clone();
+    let l_artist = track.artist.clone();
+    let l_album = track.album.clone();
+    let l_dur = track.duration_ms / 1000;
+    app.lyrics.clear();
+    tasks.push(Task::perform(
+        async move {
+            let lines = fetch_lrclib(&l_title, &l_artist, &l_album, l_dur)
+                .await
+                .unwrap_or_default();
+            (l_id, lines)
+        },
+        |(track_id, lines)| Message::LyricsFetched { track_id, lines },
+    ));
+
+    // Resolve stream via yt-dlp to cached .m4a and play!
+    app.resolving_track_id = Some(track.id.clone());
+    app.playback_status = PlaybackStatus::Buffering;
+    let cache_dir = LumifyStore::default_data_dir().join("cache");
+    let dl_dir = app.settings.downloads_dir.as_ref().map(PathBuf::from);
+    let t_clone = track.clone();
+    tasks.push(Task::perform(
+        async move {
+            let res =
+                resolve_and_download_audio(&t_clone, &cache_dir, dl_dir.as_deref(), false)
+                    .await
+                    .map_err(|e| format!("{e}"));
+            (t_clone, res)
+        },
+        |(track, local_path)| Message::TrackAudioResolved {
+            track,
+            local_path,
+            offline_save: false,
+        },
+    ));
+
+    // If AI Smart Mix is enabled and queue is running low, weave in fresh taste-matched tracks!
+    if app.settings.ai_smart_mix && idx + 2 >= app.tracks.len() {
+        tasks.push(spawn_ai_mix_task(app));
+    }
+
+    Task::batch(tasks)
 }
 
-fn sync_audio_telemetry(app: &mut LumifyApp) {
-    let snap = app.audio.snapshot();
-    app.playback_status = snap.status;
+fn spawn_ai_mix_task(app: &LumifyApp) -> Task<Message> {
+    let top = app
+        .store
+        .as_ref()
+        .and_then(|s| s.top_artists(3).ok())
+        .unwrap_or_default();
+    let seed = app.current_track().map(|t| t.artist.as_str());
+    let q = build_recommendation_queries(&top, seed)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "indie electronic discovery official audio".to_string());
+
+    Task::perform(
+        async move {
+            search_online(ProviderKind::YouTubeMusic, &q, 6)
+                .await
+                .map_err(|e| format!("{e}"))
+        },
+        |results| Message::OnlineSearchCompleted {
+            target: SearchTarget::AiMixAppend,
+            results,
+        },
+    )
+}
+
+fn spawn_cover_fetches(tracks: &[Track]) -> Task<Message> {
+    let cover_dir = LumifyStore::default_data_dir().join("covers");
+    let mut tasks = Vec::new();
+    for t in tracks.iter().take(12) {
+        if t.cover_path.is_none()
+            && let Some(url) = t.cover_url.clone()
+        {
+            let tid = t.id.clone();
+            let dir = cover_dir.clone();
+            tasks.push(Task::perform(
+                async move {
+                    fetch_and_cache_cover(&url, &tid, &dir)
+                        .await
+                        .ok()
+                        .map(|p| (tid, p))
+                },
+                |opt| match opt {
+                    Some((track_id, cover_path)) => Message::CoverDownloaded {
+                        track_id,
+                        cover_path,
+                    },
+                    None => Message::ClearNotice,
+                },
+            ));
+        }
+    }
+    Task::batch(tasks)
+}
+
+fn spawn_lyrics_translation(app: &mut LumifyApp) -> Task<Message> {
+    let Some(tid) = app.current_track().map(|t| t.id.clone()) else {
+        return Task::none();
+    };
+    if app.lyrics.is_empty() {
+        return Task::none();
+    }
+    app.translating_lyrics = true;
+    let lang = app.settings.lyrics_translate_lang.clone();
+    let lines = app.lyrics.clone();
+    Task::perform(
+        async move {
+            let res = translate_lyrics(&lines, &lang)
+                .await
+                .map_err(|e| format!("{e}"));
+            (tid, lang, res)
+        },
+        |(track_id, lang, translated)| Message::LyricsTranslated {
+            track_id,
+            lang,
+            translated,
+        },
+    )
+}
+
+fn apply_audio_snapshot(
+    app: &mut LumifyApp,
+    snap: lumify_audio::AudioSnapshot,
+) -> Task<Message> {
+    if app.resolving_track_id.is_none() {
+        app.playback_status = snap.status;
+    }
     app.position_ms = snap.position_ms;
     if snap.duration_ms > 0 {
         app.duration_ms = snap.duration_ms;
@@ -857,52 +1752,49 @@ fn sync_audio_telemetry(app: &mut LumifyApp) {
         app.notice = Some(err);
     }
 
+    let adjusted_pos = (app.position_ms as i64 + app.settings.lyrics_offset_ms as i64).max(0) as u64;
+    app.active_lyric_index = active_line_at(&app.lyrics, adjusted_pos).map(|(i, _)| i);
+
+    // Only notify Discord worker when actual state changes (never spam!)
+    let cur_id = app.current_track().map(|t| t.id.clone());
+    let lyric_line = app.active_lyric_text().map(str::to_string);
+    let is_playing = app.playback_status == PlaybackStatus::Playing;
+    let key = (cur_id, lyric_line.clone(), is_playing);
+    if key != app.last_discord_key {
+        app.last_discord_key = key;
+        let current = app.current_track().cloned();
+        app.discord_preview = app.discord.sync_now_playing(
+            current.as_ref(),
+            lyric_line.as_deref(),
+            is_playing,
+        );
+    }
+
     if snap.track_finished {
         app.audio.acknowledge_finished();
         match app.repeat {
             RepeatMode::One => {
-                if let Some(i) = app.current_track_index {
-                    start_track(app, i);
+                if let Some(t) = app.current_track().cloned() {
+                    return play_track_async(app, t);
                 }
             }
             RepeatMode::All => {
-                if !app.tracks.is_empty() {
-                    let next = app
-                        .current_track_index
-                        .map(|i| (i + 1) % app.tracks.len())
-                        .unwrap_or(0);
-                    start_track(app, next);
+                return update(app, Message::NextTrack);
+            }
+            RepeatMode::Off => {
+                if app.settings.auto_play_similar || app.settings.ai_smart_mix {
+                    return update(app, Message::NextTrack);
                 }
             }
-            RepeatMode::Off => {}
         }
     }
-
-    app.active_lyric_index = active_line_at(&app.lyrics, app.position_ms).map(|(i, _)| i);
-    let current = app.current_track().cloned();
-    let lyric_line = app.active_lyric_text().map(str::to_string);
-    app.discord_preview = app.discord.sync_now_playing(
-        current.as_ref(),
-        lyric_line.as_deref(),
-        app.playback_status == PlaybackStatus::Playing,
-    );
-}
-
-fn rescan_local_library(app: &mut LumifyApp) {
-    let cover_dir = LumifyStore::default_data_dir().join("covers");
-    if let Ok(mut scanned) = scan_local_folders(&app.settings.music_folders, &cover_dir) {
-        if let Some(store) = app.store.as_mut() {
-            let _ = store.upsert_tracks(&scanned);
-        }
-        if !scanned.iter().any(|t| t.source_uri == DEMO_SOUNDCHECK_URI) {
-            scanned.insert(0, demo_soundcheck_track());
-        }
-        app.tracks = scanned;
-    }
+    Task::none()
 }
 
 fn apply_theme_targets(app: &mut LumifyApp) {
-    app.target_scheme = app.theme_cfg.scheme();
+    app.target_scheme = app
+        .theme_cfg
+        .scheme_with_dynamic_seed(app.dynamic_seed_hex.as_deref());
     let target_glass = if app.is_lite_effective() {
         0.0
     } else {
@@ -915,36 +1807,29 @@ fn subscription(app: &LumifyApp) -> Subscription<Message> {
     let slow = iced::time::every(Duration::from_millis(500)).map(|_| Message::SlowTick);
 
     let win_events = event::listen_with(|ev, _status, _id| match ev {
-        Event::Window(window::Event::Resized(sz)) => Some(Message::WindowEvent {
-            cursor: None,
-            released: false,
-            resized: Some((sz.width, sz.height)),
-        }),
-        Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::WindowEvent {
-            cursor: Some((position.x, position.y)),
-            released: false,
-            resized: None,
-        }),
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-            Some(Message::WindowEvent {
-                cursor: None,
-                released: true,
-                resized: None,
-            })
-        }
+        Event::Window(window::Event::Resized(sz)) => Some(Message::WindowResized(sz.width, sz.height)),
         _ => None,
     });
 
+    let mut subs = vec![slow, win_events];
+
+    if app.verify_suite.is_some() {
+        subs.push(iced::time::every(Duration::from_millis(900)).map(|_| Message::VerifyTick));
+    }
+
     let needs_frame_loop = app.springs.any_active()
+        || app.prev_tab.is_some()
         || app.active_scheme != app.target_scheme
+        || app.verify_suite.is_some()
+        || (!app.is_lite_effective() && app.theme_cfg.sakura_petals)
         || (!app.is_lite_effective() && app.theme_cfg.blur_motion_speed > 0.01)
         || (!app.is_lite_effective() && app.playback_status == PlaybackStatus::Playing);
 
     if needs_frame_loop {
-        Subscription::batch([slow, win_events, window::frames().map(Message::FrameTick)])
-    } else {
-        Subscription::batch([slow, win_events])
+        subs.push(window::frames().map(Message::FrameTick));
     }
+
+    Subscription::batch(subs)
 }
 
 fn theme(app: &LumifyApp) -> Theme {
@@ -966,22 +1851,12 @@ fn view(app: &LumifyApp) -> Element<'_, Message> {
         return container(foreground)
             .width(Fill)
             .height(Fill)
-            .style(move |_| iced::widget::container::Style {
+            .style(move |_| container::Style {
                 background: Some(iced::Background::Color(bg)),
                 ..Default::default()
             })
             .into();
     }
-
-    // In CoverHalo mode, the GPU background blur dynamically follows the live spring-animated cover position!
-    let live_anchor = if app.theme_cfg.blur_layout == BlurLayout::CoverHalo {
-        [
-            app.springs.cover_x.value.clamp(0.05, 0.95),
-            app.springs.cover_y.value.clamp(0.05, 0.95),
-        ]
-    } else {
-        [app.theme_cfg.blur_anchor_x, app.theme_cfg.blur_anchor_y]
-    };
 
     let backdrop = shader(BackdropProgram {
         time: app.shader_time,
@@ -990,7 +1865,7 @@ fn view(app: &LumifyApp) -> Element<'_, Message> {
         glass_mix: app.springs.glass_mix.value.clamp(0.0, 1.0),
         audio_energy: app.springs.audio_energy.value.clamp(0.0, 1.0),
         blur_layout: app.theme_cfg.blur_layout,
-        anchor: live_anchor,
+        anchor: [app.theme_cfg.blur_anchor_x, app.theme_cfg.blur_anchor_y],
         blur_spread: app.theme_cfg.blur_spread,
         motion_speed: app.theme_cfg.blur_motion_speed,
         music_reactivity: app.theme_cfg.music_reactivity,

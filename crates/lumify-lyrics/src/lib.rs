@@ -79,7 +79,88 @@ struct LrcLibResponse {
     plain_lyrics: Option<String>,
 }
 
-/// Fetches synced lyrics from LRCLIB (free, no-key open lyric database).
+fn clean_query_title(raw: &str) -> String {
+    let mut s = raw.to_string();
+    // Strip common YouTube noise tags in parentheses/brackets
+    for noise in [
+        "(Official Video)",
+        "(Official Audio)",
+        "(Official Music Video)",
+        "[Official Video]",
+        "[Official Audio]",
+        "(Lyrics)",
+        "[Lyrics]",
+        "(Lyric Video)",
+        "(Slowed)",
+        "(Slowed + Reverb)",
+        "(Sped Up)",
+        "(Audio)",
+        "(HD)",
+        "(4K)",
+        "official video",
+        "official audio",
+        "lyric video",
+    ] {
+        let lower = s.to_lowercase();
+        let needle = noise.to_lowercase();
+        if let Some(pos) = lower.find(&needle) {
+            s.replace_range(pos..pos + needle.len(), " ");
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn split_artist_title(raw_title: &str, raw_artist: &str) -> (String, String) {
+    let cleaned_title = clean_query_title(raw_title);
+    let cleaned_artist = raw_artist
+        .replace(" - Topic", "")
+        .replace("VEVO", "")
+        .trim()
+        .to_string();
+    if let Some((a, t)) = cleaned_title.split_once(" - ") {
+        let a = a.trim();
+        let t = t.trim();
+        if !a.is_empty() && !t.is_empty() {
+            return (a.to_string(), t.to_string());
+        }
+    }
+    (cleaned_artist, cleaned_title)
+}
+
+fn response_to_lines(payload: LrcLibResponse, duration_secs: u64) -> Vec<SyncedLyricLine> {
+    if let Some(synced) = payload.synced_lyrics {
+        let parsed = parse_lrc(&synced);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    if let Some(plain) = payload.plain_lyrics {
+        let non_empty: Vec<&str> = plain
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if non_empty.is_empty() {
+            return Vec::new();
+        }
+        let step_ms = if duration_secs > 10 {
+            ((duration_secs * 1000) / non_empty.len() as u64).clamp(2200, 6000)
+        } else {
+            3500
+        };
+        return non_empty
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| SyncedLyricLine {
+                timestamp_ms: i as u64 * step_ms,
+                text: text.to_string(),
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+/// Multi-fallback synced lyrics fetcher using LRCLIB (exact match -> artist+title search -> title search).
 pub async fn fetch_lrclib(
     track_name: &str,
     artist_name: &str,
@@ -88,39 +169,139 @@ pub async fn fetch_lrclib(
 ) -> Result<Vec<SyncedLyricLine>> {
     let client = reqwest::Client::builder()
         .user_agent("Lumify/0.1.0 (https://github.com/KawaiiErdem/lumify)")
+        .timeout(std::time::Duration::from_secs(10))
         .build()?;
-    let url = reqwest::Url::parse_with_params(
-        "https://lrclib.net/api/get",
-        &[
-            ("track_name", track_name),
-            ("artist_name", artist_name),
-            ("album_name", album_name),
-            ("duration", &duration_secs.to_string()),
-        ],
-    )?;
-    let resp = client.get(url).send().await?;
 
-    if !resp.status().is_success() {
+    let (artist, title) = split_artist_title(track_name, artist_name);
+
+    // Strategy 1: Exact /api/get
+    if !title.is_empty() && !artist.is_empty() {
+        let mut params = vec![("track_name", title.as_str()), ("artist_name", artist.as_str())];
+        let dur_str = duration_secs.to_string();
+        if duration_secs > 10 {
+            params.push(("duration", dur_str.as_str()));
+        }
+        if !album_name.is_empty()
+            && album_name != "YouTube Music"
+            && album_name != "SoundCloud"
+        {
+            params.push(("album_name", album_name));
+        }
+        if let Ok(url) = reqwest::Url::parse_with_params("https://lrclib.net/api/get", &params)
+            && let Ok(resp) = client.get(url).send().await
+            && resp.status().is_success()
+            && let Ok(payload) = resp.json::<LrcLibResponse>().await
+        {
+            let lines = response_to_lines(payload, duration_secs);
+            if !lines.is_empty() {
+                return Ok(lines);
+            }
+        }
+    }
+
+    // Strategy 2: Fuzzy /api/search with "artist title"
+    let queries = if !artist.is_empty() {
+        vec![format!("{artist} {title}"), title.clone()]
+    } else {
+        vec![title.clone()]
+    };
+
+    for q in queries {
+        if q.trim().is_empty() {
+            continue;
+        }
+        if let Ok(url) = reqwest::Url::parse_with_params("https://lrclib.net/api/search", &[("q", q.as_str())])
+            && let Ok(resp) = client.get(url).send().await
+            && resp.status().is_success()
+            && let Ok(mut items) = resp.json::<Vec<LrcLibResponse>>().await
+        {
+            // Prefer entries that actually have timestamped syncedLyrics
+            if let Some(pos) = items.iter().position(|it| {
+                it.synced_lyrics
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+            }) {
+                let best = items.remove(pos);
+                let lines = response_to_lines(best, duration_secs);
+                if !lines.is_empty() {
+                    return Ok(lines);
+                }
+            }
+            if let Some(first) = items.into_iter().next() {
+                let lines = response_to_lines(first, duration_secs);
+                if !lines.is_empty() {
+                    return Ok(lines);
+                }
+            }
+        }
+    }
+
+    Ok(Vec::new())
+}
+
+/// Translates synced lyric lines to `target_lang` (e.g. `"tr"`, `"en"`, `"ja"`, `"ko"`...)
+/// while preserving 1:1 line indices for synchronized display.
+pub async fn translate_lyrics(
+    lines: &[SyncedLyricLine],
+    target_lang: &str,
+) -> Result<Vec<String>> {
+    if lines.is_empty() {
         return Ok(Vec::new());
     }
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/0.1.0")
+        .timeout(std::time::Duration::from_secs(12))
+        .build()?;
 
-    let payload: LrcLibResponse = resp.json().await?;
-    if let Some(synced) = payload.synced_lyrics {
-        return Ok(parse_lrc(&synced));
+    let mut translated_all = Vec::with_capacity(lines.len());
+    // Translate in batches of 18 lines to keep URL size compact and fast
+    for chunk in lines.chunks(18) {
+        let joined = chunk
+            .iter()
+            .map(|l| if l.text.trim().is_empty() { "♪" } else { l.text.trim() })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let url = reqwest::Url::parse_with_params(
+            "https://translate.googleapis.com/translate_a/single",
+            &[
+                ("client", "gtx"),
+                ("sl", "auto"),
+                ("tl", target_lang),
+                ("dt", "t"),
+                ("q", joined.as_str()),
+            ],
+        )?;
+
+        let resp = client.get(url).send().await?;
+        if !resp.status().is_success() {
+            for l in chunk {
+                translated_all.push(l.text.clone());
+            }
+            continue;
+        }
+        let val: serde_json::Value = resp.json().await?;
+        let mut combined = String::new();
+        if let Some(segments) = val.get(0).and_then(|v| v.as_array()) {
+            for seg in segments {
+                if let Some(part) = seg.get(0).and_then(|v| v.as_str()) {
+                    combined.push_str(part);
+                }
+            }
+        }
+        let split_lines: Vec<String> = combined.lines().map(|s| s.trim().to_string()).collect();
+        for (idx, orig) in chunk.iter().enumerate() {
+            if let Some(tr) = split_lines.get(idx)
+                && !tr.is_empty()
+            {
+                translated_all.push(tr.clone());
+            } else {
+                translated_all.push(orig.text.clone());
+            }
+        }
     }
-    if let Some(plain) = payload.plain_lyrics {
-        let fallback = plain
-            .lines()
-            .enumerate()
-            .map(|(i, text)| SyncedLyricLine {
-                timestamp_ms: i as u64 * 4_000,
-                text: text.trim().to_string(),
-            })
-            .filter(|l| !l.text.is_empty())
-            .collect();
-        return Ok(fallback);
-    }
-    Ok(Vec::new())
+
+    Ok(translated_all)
 }
 
 #[cfg(test)]

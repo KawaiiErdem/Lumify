@@ -1,13 +1,15 @@
 use std::fs::File;
 use std::io::{BufReader, Cursor};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lumify_core::PlaybackStatus;
-use rodio::{Decoder, DeviceSinkBuilder, Player};
+use lumify_core::{EqSettings, PlaybackStatus};
+use rodio::source::SeekError;
+use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, Player, Sample, SampleRate, Source};
 use tracing::{info, warn};
 
 pub const DEMO_SOUNDCHECK_URI: &str = "lumify://demo-soundcheck";
@@ -50,23 +52,59 @@ enum AudioCommand {
 pub struct AudioEngine {
     tx: Sender<AudioCommand>,
     snapshot: Arc<Mutex<AudioSnapshot>>,
+    eq_shared: Arc<SharedEqState>,
+}
+
+struct SharedEqState {
+    version: AtomicU64,
+    settings: Mutex<EqSettings>,
+}
+
+impl SharedEqState {
+    fn new(settings: EqSettings) -> Self {
+        Self {
+            version: AtomicU64::new(1),
+            settings: Mutex::new(settings),
+        }
+    }
+
+    fn update(&self, settings: EqSettings) {
+        if let Ok(mut g) = self.settings.lock() {
+            *g = settings;
+        }
+        self.version.fetch_add(1, Ordering::Release);
+    }
 }
 
 impl AudioEngine {
     pub fn spawn(initial_volume: f32) -> Self {
+        Self::spawn_with_eq(initial_volume, EqSettings::default())
+    }
+
+    pub fn spawn_with_eq(initial_volume: f32, initial_eq: EqSettings) -> Self {
         let (tx, rx) = mpsc::channel::<AudioCommand>();
         let snapshot = Arc::new(Mutex::new(AudioSnapshot {
             volume: initial_volume.clamp(0.0, 1.0),
             ..Default::default()
         }));
+        let eq_shared = Arc::new(SharedEqState::new(initial_eq));
         let snap_clone = Arc::clone(&snapshot);
+        let eq_clone = Arc::clone(&eq_shared);
 
         thread::Builder::new()
             .name("lumify-audio".into())
-            .spawn(move || run_audio_thread(rx, snap_clone, initial_volume))
+            .spawn(move || run_audio_thread(rx, snap_clone, eq_clone, initial_volume))
             .expect("spawn lumify-audio thread");
 
-        Self { tx, snapshot }
+        Self {
+            tx,
+            snapshot,
+            eq_shared,
+        }
+    }
+
+    pub fn set_eq(&self, eq: EqSettings) {
+        self.eq_shared.update(eq);
     }
 
     pub fn play_uri(&self, uri: impl Into<String>, duration_ms: u64) {
@@ -107,6 +145,10 @@ impl AudioEngine {
             .unwrap_or_default()
     }
 
+    pub fn try_snapshot(&self) -> Option<AudioSnapshot> {
+        self.snapshot.try_lock().ok().map(|g| g.clone())
+    }
+
     pub fn acknowledge_finished(&self) {
         if let Ok(mut g) = self.snapshot.lock() {
             g.track_finished = false;
@@ -117,6 +159,7 @@ impl AudioEngine {
 fn run_audio_thread(
     rx: mpsc::Receiver<AudioCommand>,
     snapshot: Arc<Mutex<AudioSnapshot>>,
+    eq_shared: Arc<SharedEqState>,
     initial_volume: f32,
 ) {
     let sink_handle = match DeviceSinkBuilder::open_default_sink() {
@@ -163,7 +206,7 @@ fn run_audio_thread(
                             let wav = synthesize_ambient_demo_wav();
                             match Decoder::new_wav(Cursor::new(wav)) {
                                 Ok(source) => {
-                                    p.append(source);
+                                    p.append(EqualizerSource::new(source, Arc::clone(&eq_shared)));
                                     p.play();
                                     has_active_track = true;
                                     info!("Started playback: {uri}");
@@ -182,7 +225,10 @@ fn run_audio_thread(
                             match File::open(&path) {
                                 Ok(f) => match Decoder::try_from(BufReader::new(f)) {
                                     Ok(source) => {
-                                        p.append(source);
+                                        p.append(EqualizerSource::new(
+                                            source,
+                                            Arc::clone(&eq_shared),
+                                        ));
                                         p.play();
                                         has_active_track = true;
                                         info!("Started playback: {uri}");
@@ -329,6 +375,208 @@ fn run_audio_thread(
                 s.track_finished = true;
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Real-time 5-Band Peaking + Low-Shelf Bass Boost Biquad Equalizer DSP
+// ---------------------------------------------------------------------------
+
+const BAND_FREQS: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+
+#[derive(Debug, Clone, Copy)]
+struct BiquadCoeffs {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+}
+
+impl Default for BiquadCoeffs {
+    fn default() -> Self {
+        Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+        }
+    }
+}
+
+impl BiquadCoeffs {
+    fn peaking(sample_rate: f32, freq: f32, q: f32, gain_db: f32) -> Self {
+        if gain_db.abs() < 0.05 || freq >= sample_rate * 0.48 {
+            return Self::default();
+        }
+        let a = 10.0_f32.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f32::consts::PI * freq / sample_rate;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let b0 = 1.0 + alpha * a;
+        let b1 = -2.0 * cos_w0;
+        let b2 = 1.0 - alpha * a;
+        let a0 = 1.0 + alpha / a;
+        let a1 = -2.0 * cos_w0;
+        let a2 = 1.0 - alpha / a;
+        Self {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+        }
+    }
+
+    fn low_shelf(sample_rate: f32, freq: f32, gain_db: f32) -> Self {
+        if gain_db.abs() < 0.05 || freq >= sample_rate * 0.45 {
+            return Self::default();
+        }
+        let a = 10.0_f32.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f32::consts::PI * freq / sample_rate;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let sqrt_a = a.sqrt();
+        let alpha = sin_w0 / 2.0 * (2.0_f32).sqrt();
+        let two_sqrt_a_alpha = 2.0 * sqrt_a * alpha;
+
+        let b0 = a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha);
+        let b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0);
+        let b2 = a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha);
+        let a0 = (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
+        let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0);
+        let a2 = (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha;
+        Self {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct BiquadState {
+    z1: f32,
+    z2: f32,
+}
+
+impl BiquadState {
+    #[inline]
+    fn process(&mut self, x: f32, c: &BiquadCoeffs) -> f32 {
+        let y = c.b0 * x + self.z1;
+        self.z1 = c.b1 * x - c.a1 * y + self.z2;
+        self.z2 = c.b2 * x - c.a2 * y;
+        y
+    }
+}
+
+struct EqualizerSource<S> {
+    inner: S,
+    shared: Arc<SharedEqState>,
+    seen_version: u64,
+    enabled: bool,
+    preamp_lin: f32,
+    coeffs: [BiquadCoeffs; 6], // 5 peaking bands + 1 low-shelf bass boost
+    states: [[BiquadState; 6]; 2],
+    channel_cursor: usize,
+    cached_channels: usize,
+    cached_rate: f32,
+    sample_counter: u32,
+}
+
+impl<S: Source> EqualizerSource<S> {
+    fn new(inner: S, shared: Arc<SharedEqState>) -> Self {
+        let ch = (inner.channels().get() as usize).clamp(1, 2);
+        let sr = inner.sample_rate().get() as f32;
+        let mut src = Self {
+            inner,
+            shared,
+            seen_version: 0,
+            enabled: false,
+            preamp_lin: 1.0,
+            coeffs: [BiquadCoeffs::default(); 6],
+            states: [[BiquadState::default(); 6]; 2],
+            channel_cursor: 0,
+            cached_channels: ch,
+            cached_rate: sr,
+            sample_counter: 0,
+        };
+        src.refresh_coeffs();
+        src
+    }
+
+    fn refresh_coeffs(&mut self) {
+        let ver = self.shared.version.load(Ordering::Acquire);
+        if ver == self.seen_version {
+            return;
+        }
+        self.seen_version = ver;
+        let Ok(cfg) = self.shared.settings.lock() else {
+            return;
+        };
+        self.enabled = cfg.enabled || cfg.bass_boost_db.abs() > 0.05 || cfg.preamp_db.abs() > 0.05;
+        self.preamp_lin = 10.0_f32.powf(cfg.preamp_db.clamp(-12.0, 9.0) / 20.0);
+        let sr = self.cached_rate.max(8000.0);
+        for (i, &freq) in BAND_FREQS.iter().enumerate() {
+            let db = if cfg.enabled {
+                cfg.bands_db[i].clamp(-12.0, 12.0)
+            } else {
+                0.0
+            };
+            self.coeffs[i] = BiquadCoeffs::peaking(sr, freq, 1.15, db);
+        }
+        self.coeffs[5] = BiquadCoeffs::low_shelf(sr, 95.0, cfg.bass_boost_db.clamp(0.0, 12.0));
+    }
+}
+
+impl<S: Source> Iterator for EqualizerSource<S> {
+    type Item = Sample;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let sample = self.inner.next()?;
+        self.sample_counter = self.sample_counter.wrapping_add(1);
+        if self.sample_counter & 255 == 0 {
+            self.refresh_coeffs();
+        }
+        if !self.enabled {
+            return Some(sample);
+        }
+        let ch = self.channel_cursor % self.cached_channels;
+        self.channel_cursor = (self.channel_cursor + 1) % self.cached_channels;
+
+        let mut y = sample * self.preamp_lin;
+        for b in 0..6 {
+            y = self.states[ch][b].process(y, &self.coeffs[b]);
+        }
+        // Soft limiter prevents harsh clipping on high bass boost
+        Some(y.clamp(-0.98, 0.98))
+    }
+}
+
+impl<S: Source> Source for EqualizerSource<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.inner.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.states = [[BiquadState::default(); 6]; 2];
+        self.inner.try_seek(pos)
     }
 }
 

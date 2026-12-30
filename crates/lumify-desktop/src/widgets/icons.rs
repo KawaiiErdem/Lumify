@@ -15,12 +15,19 @@ pub enum IconKind {
     Repeat(RepeatMode),
     Volume(f32),
     Home,
+    Discover,
     Library,
     Lyrics,
     Appearance,
     Settings,
-    EditLayout,
-    FolderPlus,
+    Search,
+    Heart(bool),
+    Sparkles,
+    Equalizer,
+    Translate,
+    Download(bool),
+    Playlist,
+    Close,
 }
 
 struct VectorIcon {
@@ -256,37 +263,145 @@ impl<Message> Program<Message> for VectorIcon {
                 });
                 frame.stroke(&spokes, stroke(1.9));
             }
-            IconKind::EditLayout => {
-                let r1 = Path::rounded_rectangle(
-                    Point::new(w * 0.18, h * 0.18),
-                    Size::new(w * 0.28, h * 0.28),
-                    3.0.into(),
-                );
-                let r2 = Path::rounded_rectangle(
-                    Point::new(w * 0.54, h * 0.18),
-                    Size::new(w * 0.28, h * 0.64),
-                    3.0.into(),
-                );
-                let r3 = Path::rounded_rectangle(
-                    Point::new(w * 0.18, h * 0.54),
-                    Size::new(w * 0.28, h * 0.28),
-                    3.0.into(),
-                );
-                frame.stroke(&r1, stroke(1.7));
-                frame.stroke(&r2, stroke(1.7));
-                frame.stroke(&r3, stroke(1.7));
-            }
-            IconKind::FolderPlus => {
-                let folder = Path::new(|b| {
-                    b.move_to(Point::new(w * 0.16, h * 0.30));
-                    b.line_to(Point::new(w * 0.40, h * 0.30));
-                    b.line_to(Point::new(w * 0.48, h * 0.38));
-                    b.line_to(Point::new(w * 0.84, h * 0.38));
-                    b.line_to(Point::new(w * 0.84, h * 0.76));
-                    b.line_to(Point::new(w * 0.16, h * 0.76));
+            IconKind::Discover => {
+                let outer = Path::circle(Point::new(cx, cy), w.min(h) * 0.34);
+                frame.stroke(&outer, stroke(1.8));
+                let needle = Path::new(|b| {
+                    b.move_to(Point::new(cx + w * 0.18, cy - h * 0.18));
+                    b.line_to(Point::new(cx + w * 0.05, cy + h * 0.05));
+                    b.line_to(Point::new(cx - w * 0.18, cy + h * 0.18));
+                    b.line_to(Point::new(cx - w * 0.05, cy - h * 0.05));
                     b.close();
                 });
-                frame.stroke(&folder, stroke(1.8));
+                frame.fill(&needle, col);
+            }
+            IconKind::Search => {
+                let lens = Path::circle(Point::new(w * 0.44, h * 0.44), w.min(h) * 0.25);
+                frame.stroke(&lens, stroke(1.9));
+                let handle = Path::new(|b| {
+                    b.move_to(Point::new(w * 0.63, h * 0.63));
+                    b.line_to(Point::new(w * 0.82, h * 0.82));
+                });
+                frame.stroke(&handle, stroke(2.1));
+            }
+            IconKind::Heart(filled) => {
+                let heart = Path::new(|b| {
+                    b.move_to(Point::new(cx, h * 0.78));
+                    b.bezier_curve_to(
+                        Point::new(w * 0.16, h * 0.56),
+                        Point::new(w * 0.16, h * 0.24),
+                        Point::new(w * 0.34, h * 0.24),
+                    );
+                    b.bezier_curve_to(
+                        Point::new(w * 0.44, h * 0.24),
+                        Point::new(cx, h * 0.33),
+                        Point::new(cx, h * 0.38),
+                    );
+                    b.bezier_curve_to(
+                        Point::new(cx, h * 0.33),
+                        Point::new(w * 0.56, h * 0.24),
+                        Point::new(w * 0.66, h * 0.24),
+                    );
+                    b.bezier_curve_to(
+                        Point::new(w * 0.84, h * 0.24),
+                        Point::new(w * 0.84, h * 0.56),
+                        Point::new(cx, h * 0.78),
+                    );
+                    b.close();
+                });
+                if filled {
+                    frame.fill(&heart, col);
+                } else {
+                    frame.stroke(&heart, stroke(1.8));
+                }
+            }
+            IconKind::Sparkles => {
+                let star = Path::new(|b| {
+                    b.move_to(Point::new(cx, h * 0.14));
+                    b.quadratic_curve_to(Point::new(cx, cy), Point::new(w * 0.86, cy));
+                    b.quadratic_curve_to(Point::new(cx, cy), Point::new(cx, h * 0.86));
+                    b.quadratic_curve_to(Point::new(cx, cy), Point::new(w * 0.14, cy));
+                    b.quadratic_curve_to(Point::new(cx, cy), Point::new(cx, h * 0.14));
+                    b.close();
+                });
+                frame.fill(&star, col);
+            }
+            IconKind::Equalizer => {
+                let bars = [
+                    (w * 0.24, h * 0.56, h * 0.28),
+                    (w * 0.49, h * 0.24, h * 0.60),
+                    (w * 0.74, h * 0.42, h * 0.42),
+                ];
+                for (bx, by, bh) in bars {
+                    let r = Path::rounded_rectangle(
+                        Point::new(bx - 1.7, by),
+                        Size::new(3.4, bh),
+                        1.7.into(),
+                    );
+                    frame.fill(&r, col);
+                }
+            }
+            IconKind::Translate => {
+                let p = Path::new(|b| {
+                    b.move_to(Point::new(w * 0.18, h * 0.28));
+                    b.line_to(Point::new(w * 0.58, h * 0.28));
+                    b.move_to(Point::new(w * 0.38, h * 0.18));
+                    b.line_to(Point::new(w * 0.38, h * 0.28));
+                    b.move_to(Point::new(w * 0.26, h * 0.28));
+                    b.quadratic_curve_to(Point::new(w * 0.36, h * 0.54), Point::new(w * 0.52, h * 0.66));
+                    b.move_to(Point::new(w * 0.50, h * 0.28));
+                    b.quadratic_curve_to(Point::new(w * 0.40, h * 0.54), Point::new(w * 0.22, h * 0.68));
+                    // Small A on lower-right
+                    b.move_to(Point::new(w * 0.58, h * 0.80));
+                    b.line_to(Point::new(w * 0.72, h * 0.46));
+                    b.line_to(Point::new(w * 0.86, h * 0.80));
+                    b.move_to(Point::new(w * 0.63, h * 0.70));
+                    b.line_to(Point::new(w * 0.81, h * 0.70));
+                });
+                frame.stroke(&p, stroke(1.7));
+            }
+            IconKind::Download(done) => {
+                if done {
+                    let check = Path::new(|b| {
+                        b.move_to(Point::new(w * 0.22, h * 0.52));
+                        b.line_to(Point::new(w * 0.42, h * 0.72));
+                        b.line_to(Point::new(w * 0.80, h * 0.28));
+                    });
+                    frame.stroke(&check, stroke(2.1));
+                } else {
+                    let p = Path::new(|b| {
+                        b.move_to(Point::new(cx, h * 0.20));
+                        b.line_to(Point::new(cx, h * 0.64));
+                        b.move_to(Point::new(w * 0.32, h * 0.48));
+                        b.line_to(Point::new(cx, h * 0.66));
+                        b.line_to(Point::new(w * 0.68, h * 0.48));
+                        b.move_to(Point::new(w * 0.22, h * 0.78));
+                        b.line_to(Point::new(w * 0.78, h * 0.78));
+                    });
+                    frame.stroke(&p, stroke(1.8));
+                }
+            }
+            IconKind::Playlist => {
+                let p = Path::new(|b| {
+                    b.move_to(Point::new(w * 0.20, h * 0.28));
+                    b.line_to(Point::new(w * 0.74, h * 0.28));
+                    b.move_to(Point::new(w * 0.20, h * 0.50));
+                    b.line_to(Point::new(w * 0.74, h * 0.50));
+                    b.move_to(Point::new(w * 0.20, h * 0.72));
+                    b.line_to(Point::new(w * 0.52, h * 0.72));
+                });
+                frame.stroke(&p, stroke(1.9));
+                let dot = Path::circle(Point::new(w * 0.72, h * 0.72), 3.0);
+                frame.fill(&dot, col);
+            }
+            IconKind::Close => {
+                let x = Path::new(|b| {
+                    b.move_to(Point::new(w * 0.26, h * 0.26));
+                    b.line_to(Point::new(w * 0.74, h * 0.74));
+                    b.move_to(Point::new(w * 0.74, h * 0.26));
+                    b.line_to(Point::new(w * 0.26, h * 0.74));
+                });
+                frame.stroke(&x, stroke(2.0));
             }
         }
 

@@ -11,7 +11,7 @@ use iced::{
 };
 use lumify_theme::{MaterialScheme, Rgba, Spring, SpringConfig};
 
-use crate::style::to_iced;
+use crate::style::{is_lite_renderer, to_iced};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ButtonVariant {
@@ -21,6 +21,12 @@ pub enum ButtonVariant {
     Surface { selected: bool },
     /// Subtle minimal icon/nav button (transparent at rest, blooms into glass/tonal capsule on hover/click).
     Ghost { selected: bool },
+    /// Full-width track list row: 0% hover scaling, smooth tint + subtle left selection bar.
+    Row { selected: bool },
+    /// Album / Quick Mix card: ultra-subtle 1.2% lift with gentle specular rim glow.
+    Card { selected: bool },
+    /// Minimal icon/nav slot used with the sliding nav pill backdrop (transparent when selected).
+    Nav { selected: bool },
     /// Color palette swatch button with smooth spring lift.
     Swatch { fill: Rgba, selected: bool },
 }
@@ -314,29 +320,48 @@ where
         let h = state.hover.value.clamp(0.0, 1.35);
         let p = state.press.value.clamp(-0.25, 1.35);
         let bloom = state.glass_bloom.value.clamp(0.0, 1.5);
-        let g = self.glass_mix.clamp(0.0, 1.0);
-
-        // Dynamic scale: expands gently on hover; in Liquid Glass mode, clicking swells into an
-        // expanding Apple-style optical glass droplet; in Material 3, tactile spring cushion!
-        let hover_scale = h * 0.032;
-        let press_scale = if g > 0.35 {
-            p * 0.042 + bloom * 0.040
+        let lite = is_lite_renderer();
+        let g = if lite {
+            0.0
         } else {
-            -p * 0.028 + bloom * 0.026
+            self.glass_mix.clamp(0.0, 1.0)
         };
-        let scale = (1.0 + hover_scale + press_scale).clamp(0.93, 1.13);
 
-        // Dynamic corner-radius shape morphing
+        // Refined scaling per variant so wide rows NEVER jump and tiny-skia NEVER triggers transform artifacts.
+        let (hover_scale, press_scale) = if lite {
+            (0.0, 0.0)
+        } else {
+            match self.variant {
+                ButtonVariant::Row { .. } => (0.0, -p * 0.003),
+                ButtonVariant::Nav { .. } => (h * 0.014, -p * 0.018),
+                ButtonVariant::Card { .. } => (h * 0.010, -p * 0.008 + bloom * 0.006),
+                _ => (
+                    h * 0.018,
+                    if g > 0.35 {
+                        p * 0.024 + bloom * 0.022
+                    } else {
+                        -p * 0.018 + bloom * 0.014
+                    },
+                ),
+            }
+        };
+        let scale = (1.0 + hover_scale + press_scale).clamp(0.96, 1.055);
+
+        // Dynamic corner-radius shape morphing (rows keep steady radius)
         let max_r = bounds.height.min(bounds.width) * 0.5;
         let r0 = self.base_radius.min(max_r);
-        let r_target = self
-            .morph_radius
-            .unwrap_or_else(|| if r0 > 24.0 { 13.0_f32.min(max_r) } else { max_r })
-            .min(max_r);
-        let morph_t = (h * 0.45 + p * 0.55).clamp(0.0, 1.0);
-        let radius = r0 + (r_target - r0) * morph_t;
+        let radius = if matches!(self.variant, ButtonVariant::Row { .. }) {
+            r0
+        } else {
+            let r_target = self
+                .morph_radius
+                .unwrap_or_else(|| if r0 > 24.0 { 13.0_f32.min(max_r) } else { max_r })
+                .min(max_r);
+            let morph_t = (h * 0.45 + p * 0.55).clamp(0.0, 1.0);
+            r0 + (r_target - r0) * morph_t
+        };
 
-        // Effective optical glass intensity (even Material buttons get a subtle glass bloom when clicked in glass mode)
+        // Effective optical glass intensity
         let glass_fx = (g * (0.65 + h * 0.35) + bloom * g * 0.55).clamp(0.0, 1.0);
 
         let (base_fill, text_col, base_border, border_w, shadow_alpha) = match self.variant {
@@ -345,7 +370,6 @@ where
                     .scheme
                     .primary
                     .lerp(Rgba::rgb(1.0, 1.0, 1.0), (h * 0.12 + bloom * 0.14).clamp(0.0, 0.30));
-                // In Liquid Glass mode, primary buttons become luminous tinted optical glass when clicked/hovered
                 let alpha = (1.0 - glass_fx * 0.32).clamp(0.62, 1.0);
                 let txt = if glass_fx > 0.55 {
                     self.scheme.on_surface
@@ -353,7 +377,7 @@ where
                     self.scheme.on_primary
                 };
                 let rim = Rgba::new(1.0, 1.0, 1.0, 0.22 + glass_fx * 0.58 + h * 0.14);
-                (c.with_alpha(alpha), txt, rim, 1.0 + glass_fx * 0.6, 0.22 + h * 0.14)
+                (c.with_alpha(alpha), txt, rim, 1.0 + glass_fx * 0.6, 0.20 + h * 0.12)
             }
             ButtonVariant::Surface { selected } => {
                 let rest = if selected {
@@ -390,7 +414,7 @@ where
                     Rgba::new(1.0, 1.0, 1.0, rim_alpha.clamp(0.0, 0.90))
                 };
                 let bw = if selected { 1.5 } else { 1.0 + glass_fx * 0.4 };
-                (fill, txt, rim, bw, 0.08 + h * 0.14 + glass_fx * 0.12)
+                (fill, txt, rim, bw, 0.08 + h * 0.12 + glass_fx * 0.10)
             }
             ButtonVariant::Ghost { selected } => {
                 let alpha = if selected {
@@ -422,7 +446,107 @@ where
                     txt,
                     Rgba::new(1.0, 1.0, 1.0, rim_a.clamp(0.0, 0.85)),
                     if rim_a > 0.03 { 1.1 } else { 0.0 },
-                    (h + bloom) * 0.10 * g,
+                    (h + bloom) * 0.08 * g,
+                )
+            }
+            ButtonVariant::Row { selected } => {
+                let base_a = if selected {
+                    0.52 - g * 0.18
+                } else {
+                    0.0
+                };
+                let hover_a = (h * 0.55 + p * 0.22) * (0.88 - g * 0.30);
+                let fill_rgb = if selected {
+                    self.scheme.primary_container
+                } else {
+                    self.scheme
+                        .surface_container_highest
+                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), 0.10 * g)
+                };
+                let txt = if selected {
+                    self.scheme.primary
+                } else {
+                    self.scheme.on_surface
+                };
+                let rim_a = if selected {
+                    0.18 + g * 0.22
+                } else {
+                    (h * 0.22) * g
+                };
+                (
+                    fill_rgb.with_alpha((base_a + hover_a).clamp(0.0, 0.72)),
+                    txt,
+                    Rgba::new(1.0, 1.0, 1.0, rim_a.clamp(0.0, 0.45)),
+                    if rim_a > 0.04 { 0.9 } else { 0.0 },
+                    0.0,
+                )
+            }
+            ButtonVariant::Card { selected } => {
+                let rest = if selected {
+                    self.scheme.primary_container.with_alpha(0.76 - g * 0.36)
+                } else {
+                    self.scheme
+                        .surface_container_high
+                        .with_alpha(0.74 - g * 0.42)
+                };
+                let hover_rgb = if selected {
+                    self.scheme.primary_container
+                } else {
+                    self.scheme
+                        .surface_container_highest
+                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), 0.16 * g)
+                };
+                let fill = rest.lerp(
+                    hover_rgb.with_alpha((0.88 - g * 0.36 + bloom * 0.08).clamp(0.24, 0.94)),
+                    (h * 0.70 + bloom * 0.25).clamp(0.0, 1.0),
+                );
+                let txt = if selected {
+                    self.scheme.on_primary_container
+                } else {
+                    self.scheme.on_surface
+                };
+                let rim_a = if selected {
+                    0.48 + glass_fx * 0.30
+                } else {
+                    0.12 + h * 0.28 + glass_fx * 0.36
+                };
+                (
+                    fill,
+                    txt,
+                    Rgba::new(1.0, 1.0, 1.0, rim_a.clamp(0.0, 0.85)),
+                    if selected { 1.3 } else { 1.0 },
+                    0.06 + h * 0.12 + glass_fx * 0.08,
+                )
+            }
+            ButtonVariant::Nav { selected } => {
+                // Active background is rendered by the smooth sliding nav pill backdrop!
+                let hover_a = if selected {
+                    0.0
+                } else {
+                    (h * 0.38 + bloom * 0.16) * (0.85 - g * 0.28)
+                };
+                let fill_rgb = self
+                    .scheme
+                    .surface_container_highest
+                    .lerp(Rgba::rgb(1.0, 1.0, 1.0), g * 0.18);
+                let txt = if selected {
+                    self.scheme.primary
+                } else {
+                    self.scheme
+                        .on_surface_variant
+                        .lerp(self.scheme.on_surface, h.clamp(0.0, 1.0))
+                };
+                let rim_a = if selected {
+                    0.0
+                } else {
+                    (h * 0.26) * g
+                };
+                (
+                    fill_rgb.with_alpha(hover_a.clamp(0.0, 0.72)),
+                    txt,
+                    Rgba::new(1.0, 1.0, 1.0, rim_a),
+                    if rim_a > 0.03 { 1.0 } else { 0.0 },
+                    0.0,
                 )
             }
             ButtonVariant::Swatch { fill, selected } => {
@@ -437,7 +561,7 @@ where
                     Rgba::rgb(0.11, 0.08, 0.10),
                     rim,
                     if selected { 2.4 } else { 1.0 },
-                    0.12 + h * 0.14,
+                    0.10 + h * 0.12,
                 )
             }
         };
@@ -452,11 +576,15 @@ where
 
         let cx = bounds.center_x();
         let cy = bounds.center_y();
-        let xform = Transformation::translate(cx, cy)
-            * Transformation::scale(scale)
-            * Transformation::translate(-cx, -cy);
+        let xform = if (scale - 1.0).abs() < 0.001 {
+            Transformation::IDENTITY
+        } else {
+            Transformation::translate(cx, cy)
+                * Transformation::scale(scale)
+                * Transformation::translate(-cx, -cy)
+        };
 
-        renderer.with_transformation(xform, |renderer| {
+        let draw_inner = |renderer: &mut iced::Renderer| {
             // 1. Main body (directional optical refraction gradient when glass effect is active)
             let bg = if glass_fx > 0.12 && !matches!(self.variant, ButtonVariant::Swatch { .. }) {
                 let angle = Radians(
@@ -489,7 +617,7 @@ where
                             width: border_w,
                             radius: radius.into(),
                         },
-                        shadow: if shadow_alpha > 0.01 {
+                        shadow: if !lite && shadow_alpha > 0.01 {
                             Shadow {
                                 color: Color::from_rgba(0.0, 0.0, 0.0, shadow_alpha.clamp(0.0, 0.42)),
                                 offset: Vector::new(0.0, 3.0 + h * 3.0 + bloom * 2.0),
@@ -504,19 +632,33 @@ where
                 );
             }
 
-            // 2. Curved Apple Liquid Glass top specular lens reflection (gives genuine 3D glass thickness)
-            let lens_sheen = (glass_fx * (0.55 + h * 0.35 + bloom * 0.45)).clamp(0.0, 1.0);
-            if lens_sheen > 0.06 && bounds.height >= 20.0 && base_fill.a > 0.05 {
-                let inset = 1.5;
+            // 2. Curved Apple Liquid Glass top specular reflection — strictly inset & radius-clamped
+            // so circular/pill buttons NEVER sprout protruding corner ears.
+            let lens_sheen = (glass_fx * (0.52 + h * 0.30 + bloom * 0.40)).clamp(0.0, 1.0);
+            if !lite
+                && lens_sheen > 0.06
+                && bounds.height >= 24.0
+                && bounds.width >= 24.0
+                && base_fill.a > 0.05
+                && !matches!(self.variant, ButtonVariant::Row { .. } | ButtonVariant::Nav { .. })
+            {
+                let v_inset = 2.5;
+                let h_inset = (radius * 0.34).clamp(3.0, bounds.width * 0.24);
+                let sheen_w = (bounds.width - h_inset * 2.0).max(4.0);
+                let sheen_h = ((bounds.height - v_inset * 2.0) * 0.38).clamp(3.0, 18.0);
+                let sheen_r = (radius - v_inset)
+                    .min(sheen_h * 0.5)
+                    .min(sheen_w * 0.5)
+                    .max(1.0);
                 let sheen_bounds = Rectangle {
-                    x: bounds.x + inset,
-                    y: bounds.y + inset,
-                    width: (bounds.width - inset * 2.0).max(2.0),
-                    height: ((bounds.height - inset * 2.0) * 0.46).max(2.0),
+                    x: bounds.x + h_inset,
+                    y: bounds.y + v_inset,
+                    width: sheen_w,
+                    height: sheen_h,
                 };
                 let sheen_grad = Gradient::Linear(
                     Linear::new(Radians(std::f32::consts::PI))
-                        .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.24 * lens_sheen))
+                        .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.22 * lens_sheen))
                         .add_stop(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.0)),
                 );
                 renderer.fill_quad(
@@ -525,7 +667,7 @@ where
                         border: Border {
                             color: Color::TRANSPARENT,
                             width: 0.0,
-                            radius: (radius - inset).max(2.0).into(),
+                            radius: sheen_r.into(),
                         },
                         shadow: Shadow::default(),
                         snap: false,
@@ -534,7 +676,7 @@ where
                 );
             }
 
-            // 3. Child content (text/icon) transforms smoothly with the button!
+            // 3. Child content
             self.content.as_widget().draw(
                 &tree.children[0],
                 renderer,
@@ -546,7 +688,13 @@ where
                 cursor,
                 viewport,
             );
-        });
+        };
+
+        if xform == Transformation::IDENTITY {
+            draw_inner(renderer);
+        } else {
+            renderer.with_transformation(xform, draw_inner);
+        }
     }
 }
 

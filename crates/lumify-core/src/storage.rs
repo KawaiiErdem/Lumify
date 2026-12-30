@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::models::{AppSettings, ProviderKind, Track};
+use crate::models::{AppSettings, Playlist, ProviderKind, Track};
 
 pub struct LumifyStore {
     conn: Connection,
@@ -62,8 +62,37 @@ impl LumifyStore {
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS play_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                title TEXT NOT NULL,
+                played_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS liked_tracks (
+                track_id TEXT PRIMARY KEY,
+                liked_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlists (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_tracks (
+                playlist_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (playlist_id, track_id)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_tracks_search
                 ON tracks(title, artist, album);
+            CREATE INDEX IF NOT EXISTS idx_history_played
+                ON play_history(played_at DESC);
             ",
         )?;
         Ok(())
@@ -190,6 +219,137 @@ impl LumifyStore {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    pub fn record_play(&self, track: &Track) -> Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        self.conn.execute(
+            "INSERT INTO play_history (track_id, artist, title, played_at) VALUES (?1, ?2, ?3, ?4)",
+            params![track.id, track.artist, track.title, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn top_artists(&self, limit: usize) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT artist FROM play_history
+             WHERE artist != 'Lumify Acoustic Lab' AND artist != ''
+             GROUP BY artist
+             ORDER BY COUNT(*) DESC, MAX(played_at) DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn clear_history(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM play_history", [])?;
+        Ok(())
+    }
+
+    pub fn toggle_like(&self, track_id: &str) -> Result<bool> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT liked_at FROM liked_tracks WHERE track_id = ?1",
+                params![track_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            self.conn
+                .execute("DELETE FROM liked_tracks WHERE track_id = ?1", params![track_id])?;
+            Ok(false)
+        } else {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            self.conn.execute(
+                "INSERT INTO liked_tracks (track_id, liked_at) VALUES (?1, ?2)",
+                params![track_id, now],
+            )?;
+            Ok(true)
+        }
+    }
+
+    pub fn list_liked_ids(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT track_id FROM liked_tracks ORDER BY liked_at DESC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_playlist(&mut self, playlist: &Playlist) -> Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO playlists (id, name, description, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description",
+            params![playlist.id, playlist.name, playlist.description, now],
+        )?;
+        tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist.id],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for (pos, tid) in playlist.track_ids.iter().enumerate() {
+                stmt.execute(params![playlist.id, tid, pos as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_playlists(&self) -> Result<Vec<Playlist>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, description FROM playlists ORDER BY created_at DESC",
+        )?;
+        let base_rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut playlists = Vec::new();
+        for row in base_rows {
+            let (id, name, description) = row?;
+            let mut tstmt = self.conn.prepare(
+                "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC",
+            )?;
+            let tids: Vec<String> = tstmt
+                .query_map(params![&id], |r| r.get::<_, String>(0))?
+                .filter_map(Result::ok)
+                .collect();
+            playlists.push(Playlist {
+                id,
+                name,
+                description,
+                track_ids: tids,
+            });
+        }
+        Ok(playlists)
     }
 }
 

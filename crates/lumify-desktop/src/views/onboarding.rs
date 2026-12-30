@@ -10,10 +10,10 @@ use lumify_theme::{COLOR_PALETTES, ColorMode, Rgba, ThemeStyle};
 use crate::shaders::LiquidGlassProgram;
 use crate::state::{LumifyApp, Message, OnboardingStep};
 use crate::style::{
-    input_style, lumi_studio_font, lumify_brand_font, resolve_font, resolve_font_semibold,
-    surface_card_style, to_iced,
+    input_style, lumi_studio_font, lumify_brand_font, progress_bar_style, resolve_font,
+    resolve_font_semibold, surface_card_style, thin_scrollable_style, to_iced,
 };
-use crate::widgets::{ButtonVariant, motion_button};
+use crate::widgets::{ButtonVariant, horizontal_wheel_row, motion_button};
 
 pub fn view_onboarding(app: &LumifyApp) -> Element<'_, Message> {
     let scheme = app.active_scheme;
@@ -24,24 +24,26 @@ pub fn view_onboarding(app: &LumifyApp) -> Element<'_, Message> {
     } else {
         app.springs.glass_mix.value.clamp(0.0, 1.0)
     };
+    let fade = app.springs.onboarding_fade.value.clamp(0.15, 1.0);
     let font = resolve_font(&cfg.font);
     let font_bold = resolve_font_semibold(&cfg.font);
 
     let progress = ((app.springs.step_progress.value + 1.0) / 4.0).clamp(0.25, 1.0);
 
-    // Minimalist centered progress indicator — NO "Skip" button!
+    // Minimalist centered progress bar — themed with active Sakura/primary accent, NO "Skip" button!
     let top_bar = container(
         progress_bar(0.0..=1.0, progress)
-            .girth(4)
-            .length(Length::Fixed(160.0)),
+            .girth(5)
+            .length(Length::Fixed(180.0))
+            .style(move |_| progress_bar_style(scheme)),
     )
     .center_x(Fill);
 
     let body: Element<'_, Message> = match app.onboarding_step {
-        OnboardingStep::Welcome => step_welcome(app),
-        OnboardingStep::Appearance => step_appearance(app),
-        OnboardingStep::Sources => step_sources(app),
-        OnboardingStep::Ready => step_ready(app),
+        OnboardingStep::Welcome => step_welcome(app, fade),
+        OnboardingStep::Appearance => step_appearance(app, fade),
+        OnboardingStep::Sources => step_sources(app, fade),
+        OnboardingStep::Ready => step_ready(app, fade),
     };
 
     let footer = row![
@@ -82,8 +84,8 @@ pub fn view_onboarding(app: &LumifyApp) -> Element<'_, Message> {
     ]
     .align_y(Alignment::Center);
 
-    let card_w = 800.0_f32;
-    let card_h = 580.0_f32;
+    let card_w = 840.0_f32;
+    let card_h = 600.0_f32;
 
     let card_content = container(
         column![
@@ -91,9 +93,10 @@ pub fn view_onboarding(app: &LumifyApp) -> Element<'_, Message> {
             scrollable(
                 container(body)
                     .center_x(Fill)
-                    .padding([10, 10])
+                    .padding([8, 8])
                     .width(Fill)
             )
+            .style(move |_, s| thin_scrollable_style(scheme, s))
             .height(Fill),
             footer,
         ]
@@ -105,7 +108,7 @@ pub fn view_onboarding(app: &LumifyApp) -> Element<'_, Message> {
     .height(Length::Fixed(card_h))
     .style(move |_| surface_card_style(scheme, cfg, g, false, app.is_lite_effective()));
 
-    let card_layer: Element<'_, Message> = if !app.is_lite_effective() && g > 0.12 {
+    let card_layer: Element<'_, Message> = if !app.is_lite_effective() {
         let glass_bg = shader(LiquidGlassProgram {
             corner_radius: cfg.corner_radius,
             glass_mix: g,
@@ -138,7 +141,7 @@ pub fn view_onboarding(app: &LumifyApp) -> Element<'_, Message> {
         .into()
 }
 
-fn step_welcome(app: &LumifyApp) -> Element<'_, Message> {
+fn step_welcome(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let tr = app.tr();
@@ -169,25 +172,25 @@ fn step_welcome(app: &LumifyApp) -> Element<'_, Message> {
     }
 
     column![
-        Space::new().height(Length::Fixed(8.0)),
+        Space::new().height(Length::Fixed(6.0)),
         text("Lumify")
-            .size(74)
+            .size(76)
             .font(lumify_brand_font())
-            .color(to_iced(scheme.primary)),
+            .color(to_iced(scheme.primary.with_alpha(fade))),
         text("Lumi Studio")
             .size(18)
             .font(lumi_studio_font())
-            .color(to_iced(scheme.on_surface_variant)),
+            .color(to_iced(scheme.on_surface_variant.with_alpha(fade))),
         Space::new().height(Length::Fixed(6.0)),
         text(tr.welcome_tagline)
             .size(16)
             .font(ui_font)
-            .color(to_iced(scheme.on_surface)),
-        Space::new().height(Length::Fixed(18.0)),
+            .color(to_iced(scheme.on_surface.with_alpha(fade))),
+        Space::new().height(Length::Fixed(16.0)),
         text(tr.choose_language)
             .size(13)
             .font(ui_font)
-            .color(to_iced(scheme.on_surface_variant)),
+            .color(to_iced(scheme.on_surface_variant.with_alpha(fade))),
         lang_rows,
     ]
     .spacing(8)
@@ -196,7 +199,7 @@ fn step_welcome(app: &LumifyApp) -> Element<'_, Message> {
     .into()
 }
 
-fn step_appearance(app: &LumifyApp) -> Element<'_, Message> {
+fn step_appearance(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let tr = app.tr();
@@ -208,56 +211,77 @@ fn step_appearance(app: &LumifyApp) -> Element<'_, Message> {
     let font = resolve_font(&cfg.font);
     let font_bold = resolve_font_semibold(&cfg.font);
 
-    let mut style_row = Row::new().spacing(10);
-    for &st in &[
+    // Wrap 7 theme styles cleanly into 2 centered rows (4 + 3) so NOTHING ever clips horizontally!
+    let style_list = [
         ThemeStyle::Material3,
         ThemeStyle::LiquidGlass,
+        ThemeStyle::LiquidMaterial,
         ThemeStyle::Frosted,
-        ThemeStyle::SoftPaper,
+        ThemeStyle::MangaPaper,
+        ThemeStyle::SakuraBlossom,
         ThemeStyle::Velvet,
-    ] {
-        let selected = cfg.style == st;
-        // Try clicking Liquid Glass here: button swells into real curved optical glass!
-        let preview_g = if st == ThemeStyle::LiquidGlass {
-            g.max(0.85)
-        } else {
-            g
-        };
-        style_row = style_row.push(
-            motion_button(text(st.label()).size(13).font(font), scheme, preview_g)
-                .variant(ButtonVariant::Surface { selected })
-                .padding([11, 18])
-                .radius(999.0)
-                .morph_to(14.0)
-                .prism(cfg.prism_border)
-                .intensity(cfg.animation_intensity)
-                .on_press(Message::SetThemeStyle(st)),
-        );
+    ];
+    let mut style_rows = Column::new().spacing(8).align_x(Alignment::Center);
+    for chunk in style_list.chunks(4) {
+        let mut r = Row::new().spacing(8);
+        for &st in chunk {
+            let selected = cfg.style == st;
+            let preview_g = if st == ThemeStyle::LiquidGlass {
+                g.max(0.85)
+            } else {
+                g
+            };
+            r = r.push(
+                motion_button(text(st.label()).size(13).font(font), scheme, preview_g)
+                    .variant(ButtonVariant::Surface { selected })
+                    .padding([9, 16])
+                    .radius(999.0)
+                    .morph_to(14.0)
+                    .prism(cfg.prism_border)
+                    .intensity(cfg.animation_intensity)
+                    .on_press(Message::SetThemeStyle(st)),
+            );
+        }
+        style_rows = style_rows.push(r);
     }
 
-    let featured_indices = [0usize, 1, 2, 3, 4, 6, 9, 19];
-    let mut color_row = Row::new().spacing(8);
-    for &idx in &featured_indices {
-        let preset = &COLOR_PALETTES[idx];
+    // All 20 color palettes in a uniform 2-row mouse-wheel horizontal carousel (10 per row, equal pill widths!)
+    let mut color_row_top = Row::new().spacing(8).padding([3, 4]);
+    let mut color_row_bot = Row::new().spacing(8).padding([3, 4]);
+    for (idx, preset) in COLOR_PALETTES.iter().enumerate() {
         let fill = Rgba::from_hex(preset.primary_hex).unwrap_or(scheme.primary);
-        let selected = !cfg.use_custom_palette && cfg.palette_index == idx;
-        color_row = color_row.push(
-            motion_button(text(preset.name).size(12).font(font_bold), scheme, g)
-                .variant(ButtonVariant::Swatch { fill, selected })
-                .padding([9, 14])
-                .radius(16.0)
-                .morph_to(999.0)
-                .intensity(cfg.animation_intensity)
-                .on_press(Message::SelectPalette(idx)),
-        );
+        let selected = !cfg.use_custom_palette && !cfg.dynamic_color_mode && cfg.palette_index == idx;
+        let btn = motion_button(
+            container(text(preset.name).size(12).font(font_bold))
+                .center_x(Fill)
+                .center_y(Fill),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Swatch { fill, selected })
+        .padding([8, 10])
+        .width(Length::Fixed(118.0))
+        .height(Length::Fixed(36.0))
+        .radius(14.0)
+        .morph_to(999.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::SelectPalette(idx));
+        if idx < 10 {
+            color_row_top = color_row_top.push(btn);
+        } else {
+            color_row_bot = color_row_bot.push(btn);
+        }
     }
+    let color_carousel = horizontal_wheel_row(
+        column![color_row_top, color_row_bot].spacing(8),
+    );
 
     column![
-        Space::new().height(Length::Fixed(10.0)),
+        Space::new().height(Length::Fixed(6.0)),
         text(tr.step_appearance_q)
             .size(30)
             .font(font_bold)
-            .color(to_iced(scheme.on_surface)),
+            .color(to_iced(scheme.on_surface.with_alpha(fade))),
         container(
             column![
                 text("Lumi Studio")
@@ -272,16 +296,16 @@ fn step_appearance(app: &LumifyApp) -> Element<'_, Message> {
             .spacing(4)
             .align_x(Alignment::Center)
         )
-        .padding([14, 22])
+        .padding([12, 22])
         .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
-        Space::new().height(Length::Fixed(6.0)),
-        style_row,
+        Space::new().height(Length::Fixed(4.0)),
+        style_rows,
         row![
             motion_button(text(tr.dark_mode).size(13).font(font), scheme, g)
                 .variant(ButtonVariant::Surface {
                     selected: cfg.color_mode == ColorMode::Dark,
                 })
-                .padding([9, 22])
+                .padding([9, 20])
                 .radius(999.0)
                 .morph_to(14.0)
                 .prism(cfg.prism_border)
@@ -294,7 +318,7 @@ fn step_appearance(app: &LumifyApp) -> Element<'_, Message> {
                 .variant(ButtonVariant::Surface {
                     selected: cfg.color_mode == ColorMode::Light,
                 })
-                .padding([9, 22])
+                .padding([9, 20])
                 .radius(999.0)
                 .morph_to(14.0)
                 .prism(cfg.prism_border)
@@ -303,18 +327,35 @@ fn step_appearance(app: &LumifyApp) -> Element<'_, Message> {
                 } else {
                     Message::ToggleColorMode
                 }),
+            motion_button(
+                text("Dinamik Kapak Rengi").size(13).font(font),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface {
+                selected: cfg.dynamic_color_mode,
+            })
+            .padding([9, 18])
+            .radius(999.0)
+            .morph_to(14.0)
+            .prism(cfg.prism_border)
+            .on_press(Message::ToggleDynamicColor(!cfg.dynamic_color_mode)),
         ]
         .spacing(10),
-        Space::new().height(Length::Fixed(6.0)),
-        color_row,
+        Space::new().height(Length::Fixed(2.0)),
+        text("20 Hazır Renk Paleti (fare tekerleği ile sağa/sola kaydır)")
+            .size(12)
+            .font(font)
+            .color(to_iced(scheme.on_surface_variant)),
+        color_carousel,
     ]
-    .spacing(14)
+    .spacing(12)
     .align_x(Alignment::Center)
     .width(Fill)
     .into()
 }
 
-fn step_sources(app: &LumifyApp) -> Element<'_, Message> {
+fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let tr = app.tr();
@@ -327,44 +368,99 @@ fn step_sources(app: &LumifyApp) -> Element<'_, Message> {
     let font_bold = resolve_font_semibold(&cfg.font);
 
     column![
-        Space::new().height(Length::Fixed(10.0)),
+        Space::new().height(Length::Fixed(6.0)),
         text(tr.step_sources_q)
             .size(30)
             .font(font_bold)
-            .color(to_iced(scheme.on_surface)),
+            .color(to_iced(scheme.on_surface.with_alpha(fade))),
         text(tr.spotify_free_note)
             .size(14)
             .font(font)
-            .color(to_iced(scheme.on_surface_variant)),
-        Space::new().height(Length::Fixed(8.0)),
+            .color(to_iced(scheme.on_surface_variant.with_alpha(fade))),
+        Space::new().height(Length::Fixed(6.0)),
+        // Streaming sources ready out-of-the-box (NO local folder picker!)
         container(
             row![
                 column![
-                    text(tr.local_source)
+                    text("YouTube Music & SoundCloud")
                         .size(16)
                         .font(font_bold)
                         .color(to_iced(scheme.on_surface)),
-                    text(format!("{} {}", app.tracks.len(), tr.tracks_indexed))
+                    text("Ücretsiz sınırsız keşif, anlık akış, çevrimdışı indirme ve AI akıllı karıştırma hazır.")
                         .size(13)
                         .font(font)
                         .color(to_iced(scheme.on_surface_variant)),
                 ]
                 .spacing(4)
                 .width(Fill),
-                motion_button(text(tr.add_folder).size(13).font(font_bold), scheme, g)
-                    .variant(ButtonVariant::Primary)
-                    .padding([10, 22])
-                    .radius(999.0)
-                    .morph_to(14.0)
-                    .prism(cfg.prism_border)
-                    .on_press(Message::PickMusicFolder),
+                container(
+                    text("Aktif")
+                        .size(12)
+                        .font(font_bold)
+                        .color(to_iced(scheme.on_primary))
+                )
+                .padding([6, 14])
+                .style(move |_| container::Style {
+                    background: Some(iced::Background::Color(to_iced(scheme.primary))),
+                    border: iced::Border {
+                        radius: 999.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
             ]
             .align_y(Alignment::Center)
             .spacing(12)
         )
         .padding(18)
-        .width(Length::Fixed(620.0))
+        .width(Length::Fixed(660.0))
         .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
+        // Spotify Playlist Importer!
+        container(
+            column![
+                text("Spotify Çalma Listesini Aktar")
+                    .size(15)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_surface)),
+                text("Herkese açık bir Spotify çalma listesi bağlantısı yapıştır; Lumify parçalarını otomatik eşleştirsin.")
+                    .size(12)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+                row![
+                    text_input(
+                        "https://open.spotify.com/playlist/...",
+                        &app.spotify_import_input
+                    )
+                    .on_input(Message::SpotifyImportInputChanged)
+                    .on_submit(Message::ImportSpotifyPlaylist)
+                    .padding(10)
+                    .width(Fill)
+                    .style(move |_, status| input_style(scheme, g, status)),
+                    motion_button(
+                        text(if app.importing_spotify {
+                            "Aktarılıyor..."
+                        } else {
+                            "Aktar"
+                        })
+                        .size(13)
+                        .font(font_bold),
+                        scheme,
+                        g,
+                    )
+                    .variant(ButtonVariant::Primary)
+                    .padding([10, 20])
+                    .radius(999.0)
+                    .morph_to(14.0)
+                    .on_press(Message::ImportSpotifyPlaylist),
+                ]
+                .spacing(10),
+            ]
+            .spacing(8)
+        )
+        .padding(18)
+        .width(Length::Fixed(660.0))
+        .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
+        // Optional Spotify Premium link
         container(
             column![
                 text(tr.spotify_section)
@@ -372,7 +468,7 @@ fn step_sources(app: &LumifyApp) -> Element<'_, Message> {
                     .font(font_bold)
                     .color(to_iced(scheme.on_surface)),
                 row![
-                    text_input("Spotify Premium", &app.spotify_username_input)
+                    text_input("Spotify kullanıcı adı", &app.spotify_username_input)
                         .on_input(Message::SpotifyUsernameChanged)
                         .padding(10)
                         .width(Fill)
@@ -386,7 +482,7 @@ fn step_sources(app: &LumifyApp) -> Element<'_, Message> {
                             .on_press(Message::DisconnectSpotifyPremium)
                     } else {
                         motion_button(text(tr.spotify_connect).size(13).font(font_bold), scheme, g)
-                            .variant(ButtonVariant::Primary)
+                            .variant(ButtonVariant::Surface { selected: true })
                             .padding([10, 20])
                             .radius(999.0)
                             .morph_to(14.0)
@@ -395,19 +491,19 @@ fn step_sources(app: &LumifyApp) -> Element<'_, Message> {
                 ]
                 .spacing(10),
             ]
-            .spacing(10)
+            .spacing(8)
         )
         .padding(18)
-        .width(Length::Fixed(620.0))
+        .width(Length::Fixed(660.0))
         .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
     ]
-    .spacing(14)
+    .spacing(12)
     .align_x(Alignment::Center)
     .width(Fill)
     .into()
 }
 
-fn step_ready(app: &LumifyApp) -> Element<'_, Message> {
+fn step_ready(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let tr = app.tr();
@@ -426,25 +522,25 @@ fn step_ready(app: &LumifyApp) -> Element<'_, Message> {
     };
 
     column![
-        Space::new().height(Length::Fixed(20.0)),
+        Space::new().height(Length::Fixed(18.0)),
         text("Lumify")
-            .size(64)
+            .size(66)
             .font(lumify_brand_font())
-            .color(to_iced(scheme.primary)),
+            .color(to_iced(scheme.primary.with_alpha(fade))),
         text("Lumi Studio")
             .size(16)
             .font(lumi_studio_font())
-            .color(to_iced(scheme.on_surface_variant)),
+            .color(to_iced(scheme.on_surface_variant.with_alpha(fade))),
         Space::new().height(Length::Fixed(8.0)),
         text(tr.step_ready_title)
             .size(28)
             .font(font_bold)
-            .color(to_iced(scheme.on_surface)),
+            .color(to_iced(scheme.on_surface.with_alpha(fade))),
         container(
             text(tr.step_ready_desc)
                 .size(15)
                 .font(font)
-                .color(to_iced(scheme.on_surface_variant))
+                .color(to_iced(scheme.on_surface_variant.with_alpha(fade)))
         )
         .max_width(540.0),
         Space::new().height(Length::Fixed(12.0)),

@@ -1,17 +1,16 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use lumify_audio::AudioEngine;
 use lumify_core::{
-    AppSettings, LumifyStore, PerformanceMode, PlaybackStatus, ProviderKind, RepeatMode,
-    SyncedLyricLine, Track,
+    AppSettings, EqPreset, LumifyStore, PerformanceMode, PlaybackStatus, Playlist, ProviderKind,
+    RepeatMode, SyncedLyricLine, Track,
 };
 use lumify_discord::{DiscordPresenceManager, PresenceSnapshot};
 use lumify_i18n::{Language, Strings, strings};
 use lumify_theme::{
-    BlurLayout, CoverPlacement, DockLayout, FontChoice, MaterialScheme, NavLayout, Spring,
-    SpringConfig, ThemeConfig, ThemeStyle,
+    BlurLayout, FontChoice, MaterialScheme, Spring, SpringConfig, ThemeConfig, ThemeStyle,
 };
 use lumify_updater::ReleaseInfo;
 
@@ -20,10 +19,22 @@ use crate::shaders::WallpaperTexture;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
     Home,
+    Discover,
     Library,
-    NowPlaying,
     Appearance,
     Settings,
+}
+
+impl NavTab {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Home => 0,
+            Self::Discover => 1,
+            Self::Library => 2,
+            Self::Appearance => 3,
+            Self::Settings => 4,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +43,23 @@ pub enum StudioTab {
     Colors,
     Backdrop,
     Fonts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    AudioEq,
+    Algorithm,
+    Lyrics,
+    Performance,
+    Integrations,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeFilter {
+    All,
+    Music,
+    Discover,
+    AiMix,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,33 +103,23 @@ impl OnboardingStep {
 pub enum Message {
     FrameTick(Instant),
     SlowTick,
-    WindowEvent {
-        cursor: Option<(f32, f32)>,
-        released: bool,
-        resized: Option<(f32, f32)>,
-    },
+    WindowResized(f32, f32),
 
-    // Navigation & Language & Onboarding
+    // Navigation, Easter Egg & Onboarding
     SelectTab(NavTab),
     SelectStudioTab(StudioTab),
+    SelectSettingsTab(SettingsTab),
+    SelectHomeFilter(HomeFilter),
     SelectLanguage(Language),
     OnboardingNext,
     OnboardingPrev,
     CompleteOnboarding,
     ReopenOnboarding,
+    LogoClicked,
+    CloseEasterEgg,
 
-    // Interactive Layout Editor
-    ToggleEditLayout,
-    SetCoverPlacement(CoverPlacement),
-    SetCoverSize(f32),
-    BeginCoverDrag,
-    SetNavLayout(NavLayout),
-    SetDockLayout(DockLayout),
-    SetDockScale(f32),
-    ResetLayout,
-
-    // Audio & Queue
-    PlayTrackByIndex(usize),
+    // Audio, Queue, EQ & AI Smart Mix
+    PlayTrack(Track),
     PlayDemoSoundcheck,
     TogglePlayPause,
     NextTrack,
@@ -111,23 +129,76 @@ pub enum Message {
     ToggleMute,
     ToggleShuffle,
     CycleRepeat,
+    ToggleAiSmartMix(bool),
+    ToggleAutoPlaySimilar(bool),
+    ToggleLike(String),
+    DownloadTrackOffline(Track),
+    TrackAudioResolved {
+        track: Track,
+        local_path: Result<String, String>,
+        offline_save: bool,
+    },
+    CoverDownloaded {
+        track_id: String,
+        cover_path: String,
+    },
 
-    // Library & Sources
+    // Equalizer & Audio DSP
+    ToggleEqEnabled(bool),
+    SelectEqPreset(EqPreset),
+    SetEqBand(usize, f32),
+    SetBassBoost(f32),
+    SetPreamp(f32),
+    ToggleNormalizeVolume(bool),
+    SetCrossfade(f32),
+
+    // Online Search, Discover, Recommendations & Playlists
     SearchChanged(String),
+    SubmitOnlineSearch,
     FilterProvider(Option<ProviderKind>),
-    PickMusicFolder,
-    MusicFolderPicked(Option<String>),
-    RescanLibrary,
+    SelectDiscoverCategory(usize),
+    LoadQuickMix(usize),
+    OnlineSearchCompleted {
+        target: SearchTarget,
+        results: Result<Vec<Track>, String>,
+    },
+    RefreshRecommendations,
+    SpotifyImportInputChanged(String),
+    ImportSpotifyPlaylist,
+    SpotifyImportCompleted(Result<(String, Vec<Track>), String>),
     SpotifyUsernameChanged(String),
     ConnectSpotifyPremium,
     DisconnectSpotifyPremium,
+    SelectPlaylist(Option<String>),
+    ClearListeningHistory,
 
-    // Surface Theme & Glass / Custom Controls
+    // Synced Lyrics Side Panel & Translation
+    ToggleLyricsPanel,
+    LyricsFetched {
+        track_id: String,
+        lines: Vec<SyncedLyricLine>,
+    },
+    ToggleLyricsTranslate,
+    SelectLyricsTranslateLang(Language),
+    LyricsTranslated {
+        track_id: String,
+        lang: String,
+        translated: Result<Vec<String>, String>,
+    },
+    SelectLyricsFont(FontChoice),
+    CycleLyricsFont,
+    ToggleLyricsBlur(bool),
+    SetLyricsOffset(i32),
+
+    // Surface Theme, Dynamic Color & Custom Optics
     SetThemeStyle(ThemeStyle),
     ToggleColorMode,
+    ToggleDynamicColor(bool),
     TogglePrismBorder(bool),
+    ToggleSakuraPetals(bool),
+    ToggleWaterfall(bool),
+    ToggleSmoothScroll(bool),
     SetGlassRefraction(f32),
-    SetGlassDispersion(f32),
     SetGlassRimGlow(f32),
     SetGlassOpacity(f32),
     SetBorderWidth(f32),
@@ -171,6 +242,25 @@ pub enum Message {
     CheckForUpdates,
     UpdateCheckFinished(Result<Option<ReleaseInfo>, String>),
     ClearNotice,
+
+    // Built-in Live Visual & FPS Self-Test
+    VerifyTick,
+    VerifyCaptureDone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchTarget {
+    Search,
+    HomeRecommendations,
+    Discover,
+    AiMixAppend,
+}
+
+pub struct VerifySuiteState {
+    pub out_dir: PathBuf,
+    pub stage: usize,
+    pub frame_deltas_ms: Vec<f32>,
+    pub awaiting_capture: bool,
 }
 
 pub struct SpringBank {
@@ -179,26 +269,28 @@ pub struct SpringBank {
     pub press_pulse: Spring,
     pub step_progress: Spring,
     pub audio_energy: Spring,
-    pub cover_size: Spring,
-    pub cover_x: Spring,
-    pub cover_y: Spring,
-    pub dock_scale: Spring,
-    pub edit_bar: Spring,
+    pub nav_pill_y: Spring,
+    pub logo_angle: Spring,
+    pub easter_fade: Spring,
+    pub lyrics_scroll: Spring,
+    pub onboarding_fade: Spring,
+    pub studio_fade: Spring,
 }
 
 impl SpringBank {
-    pub fn new(initial_glass: f32, cover_size: f32, cover_uv: [f32; 2], dock_scale: f32) -> Self {
+    pub fn new(initial_glass: f32) -> Self {
         Self {
             glass_mix: Spring::new(initial_glass, SpringConfig::FLUID),
             play_morph: Spring::new(0.0, SpringConfig::BOUNCY),
             press_pulse: Spring::new(0.0, SpringConfig::SNAPPY),
             step_progress: Spring::new(0.0, SpringConfig::FLUID),
             audio_energy: Spring::new(0.0, SpringConfig::GENTLE),
-            cover_size: Spring::new(cover_size, SpringConfig::BOUNCY),
-            cover_x: Spring::new(cover_uv[0], SpringConfig::FLUID),
-            cover_y: Spring::new(cover_uv[1], SpringConfig::FLUID),
-            dock_scale: Spring::new(dock_scale, SpringConfig::FLUID),
-            edit_bar: Spring::new(0.0, SpringConfig::SNAPPY),
+            nav_pill_y: Spring::new(0.0, SpringConfig::BOUNCY),
+            logo_angle: Spring::new(0.0, SpringConfig::FLUID),
+            easter_fade: Spring::new(0.0, SpringConfig::FLUID),
+            lyrics_scroll: Spring::new(0.0, SpringConfig::GENTLE),
+            onboarding_fade: Spring::new(1.0, SpringConfig::FLUID),
+            studio_fade: Spring::new(1.0, SpringConfig::FLUID),
         }
     }
 
@@ -208,11 +300,12 @@ impl SpringBank {
             || !self.press_pulse.is_settled()
             || !self.step_progress.is_settled()
             || !self.audio_energy.is_settled()
-            || !self.cover_size.is_settled()
-            || !self.cover_x.is_settled()
-            || !self.cover_y.is_settled()
-            || !self.dock_scale.is_settled()
-            || !self.edit_bar.is_settled()
+            || !self.nav_pill_y.is_settled()
+            || !self.logo_angle.is_settled()
+            || !self.easter_fade.is_settled()
+            || !self.lyrics_scroll.is_settled()
+            || !self.onboarding_fade.is_settled()
+            || !self.studio_fade.is_settled()
     }
 
     pub fn step(&mut self, dt: f32, intensity: f32) {
@@ -221,11 +314,12 @@ impl SpringBank {
         self.press_pulse.step(dt, intensity);
         self.step_progress.step(dt, intensity);
         self.audio_energy.step(dt, intensity);
-        self.cover_size.step(dt, intensity);
-        self.cover_x.step(dt, intensity);
-        self.cover_y.step(dt, intensity);
-        self.dock_scale.step(dt, intensity);
-        self.edit_bar.step(dt, intensity);
+        self.nav_pill_y.step(dt, intensity);
+        self.logo_angle.step(dt, intensity);
+        self.easter_fade.step(dt, intensity);
+        self.lyrics_scroll.step(dt, intensity);
+        self.onboarding_fade.step(dt, intensity);
+        self.studio_fade.step(dt, intensity);
     }
 }
 
@@ -236,21 +330,41 @@ pub struct LumifyApp {
     pub theme_cfg: ThemeConfig,
     pub active_scheme: MaterialScheme,
     pub target_scheme: MaterialScheme,
+    pub dynamic_seed_hex: Option<String>,
     pub springs: SpringBank,
 
     pub is_lite_runtime: bool,
     pub pending_restart_for_mode: bool,
     pub active_tab: NavTab,
+    pub prev_tab: Option<NavTab>,
+    pub tab_transition: f32, // 0.0..=1.0 waterfall timer
     pub studio_tab: StudioTab,
+    pub settings_tab: SettingsTab,
+    pub home_filter: HomeFilter,
     pub onboarding_active: bool,
     pub onboarding_step: OnboardingStep,
 
-    pub edit_layout_mode: bool,
-    pub dragging_cover: bool,
+    // L Logo Easter Egg
+    pub logo_clicks: u8,
+    pub last_logo_click: Option<Instant>,
+    pub easter_egg_open: bool,
+
     pub window_size: (f32, f32),
 
     pub audio: AudioEngine,
     pub tracks: Vec<Track>,
+    pub recommended_tracks: Vec<Track>,
+    pub discover_tracks: Vec<Track>,
+    pub discover_category_idx: usize,
+    pub search_results: Vec<Track>,
+    pub searching_online: bool,
+    pub resolving_track_id: Option<String>,
+    pub downloading_track_id: Option<String>,
+
+    pub liked_ids: Vec<String>,
+    pub playlists: Vec<Playlist>,
+    pub selected_playlist_id: Option<String>,
+
     pub current_track_index: Option<usize>,
     pub playback_status: PlaybackStatus,
     pub position_ms: u64,
@@ -262,11 +376,17 @@ pub struct LumifyApp {
     pub search_query: String,
     pub provider_filter: Option<ProviderKind>,
     pub spotify_username_input: String,
+    pub spotify_import_input: String,
+    pub importing_spotify: bool,
 
     pub lyrics: Vec<SyncedLyricLine>,
+    pub translated_lyrics: Vec<String>,
+    pub translating_lyrics: bool,
     pub active_lyric_index: Option<usize>,
+
     pub discord: DiscordPresenceManager,
     pub discord_preview: Option<PresenceSnapshot>,
+    pub last_discord_key: (Option<String>, Option<String>, bool),
 
     pub wallpaper: Option<WallpaperTexture>,
     pub wallpaper_version: u64,
@@ -274,8 +394,11 @@ pub struct LumifyApp {
     pub latest_release: Option<ReleaseInfo>,
     pub checking_updates: bool,
 
+    pub dirty_since: Option<Instant>,
     pub last_frame: Instant,
     pub shader_time: f32,
+
+    pub verify_suite: Option<VerifySuiteState>,
 }
 
 impl LumifyApp {
@@ -291,31 +414,67 @@ impl LumifyApp {
         self.current_track_index.and_then(|i| self.tracks.get(i))
     }
 
-    pub fn filtered_tracks(&self) -> Vec<(usize, &Track)> {
-        let q = self.search_query.trim().to_lowercase();
-        self.tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                if let Some(pf) = self.provider_filter
-                    && t.provider != pf
-                {
-                    return false;
-                }
-                if q.is_empty() {
-                    return true;
-                }
-                t.title.to_lowercase().contains(&q)
-                    || t.artist.to_lowercase().contains(&q)
-                    || t.album.to_lowercase().contains(&q)
-            })
-            .collect()
+    pub fn is_liked(&self, track_id: &str) -> bool {
+        self.liked_ids.iter().any(|id| id == track_id)
     }
 
     pub fn active_lyric_text(&self) -> Option<&str> {
         self.active_lyric_index
             .and_then(|i| self.lyrics.get(i))
             .map(|l| l.text.as_str())
+    }
+
+    /// Computes horizontal pixel offset for Waterfall ("Şelale") transitions per row index.
+    /// Phase 1 (0.0..0.42): outgoing items cascade right top-to-bottom.
+    /// Phase 2 (0.42..1.0): incoming items cascade in from left top-to-bottom.
+    pub fn waterfall_offset(&self, row_idx: usize) -> f32 {
+        if !self.theme_cfg.waterfall_transitions || self.prev_tab.is_none() || self.is_lite_effective() {
+            return 0.0;
+        }
+        let delay = (row_idx as f32) * 0.055;
+        let t = self.tab_transition;
+        if t < 0.42 {
+            // Outgoing phase: slide right smoothly
+            let local = ((t - delay * 0.7) / 0.28).clamp(0.0, 1.0);
+            let ease = local * local * (3.0 - 2.0 * local);
+            ease * 420.0
+        } else {
+            // Incoming phase: slide in from left to 0
+            let local = (((t - 0.42) - delay * 0.8) / 0.40).clamp(0.0, 1.0);
+            let inv = 1.0 - local;
+            let ease = inv * inv * inv;
+            -ease * 320.0
+        }
+    }
+
+    /// Which tab's content is currently visible during a Waterfall transition.
+    pub fn display_tab(&self) -> NavTab {
+        if let Some(prev) = self.prev_tab
+            && self.theme_cfg.waterfall_transitions
+            && !self.is_lite_effective()
+            && self.tab_transition < 0.42
+        {
+            prev
+        } else {
+            self.active_tab
+        }
+    }
+
+    pub fn mark_dirty(&mut self) {
+        if self.dirty_since.is_none() {
+            self.dirty_since = Some(Instant::now());
+        }
+    }
+
+    pub fn flush_dirty(&mut self, force: bool) {
+        let should_flush = match self.dirty_since {
+            Some(ts) => force || ts.elapsed().as_millis() >= 550,
+            None => false,
+        };
+        if should_flush {
+            self.persist_all();
+            self.dirty_since = None;
+        }
     }
 
     pub fn persist_all(&self) {

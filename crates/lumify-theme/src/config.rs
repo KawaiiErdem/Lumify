@@ -9,12 +9,16 @@ pub enum ThemeStyle {
     /// Clean, tactile Material 3 starting surface.
     #[default]
     Material3,
-    /// Optical refractive glass with chromatic rim dispersion & Fresnel shine.
+    /// Apple-style optical refractive liquid glass with curved crystal rim & Fresnel shine.
     LiquidGlass,
+    /// Hybrid tactile Material + translucent liquid glass sheen.
+    LiquidMaterial,
     /// Soft frosted matte translucent surfaces without heavy refraction.
     Frosted,
-    /// Warm minimalist editorial paper surfaces.
-    SoftPaper,
+    /// Japanese manga ink & textured torn-paper aesthetic.
+    MangaPaper,
+    /// Delicate sakura atmosphere with drifting cherry-blossom petals.
+    SakuraBlossom,
     /// High-contrast deep velvet dark surfaces.
     Velvet,
     /// User-controlled custom surface parameters.
@@ -25,8 +29,10 @@ impl ThemeStyle {
     pub const ALL: &'static [Self] = &[
         Self::Material3,
         Self::LiquidGlass,
+        Self::LiquidMaterial,
         Self::Frosted,
-        Self::SoftPaper,
+        Self::MangaPaper,
+        Self::SakuraBlossom,
         Self::Velvet,
         Self::Custom,
     ];
@@ -34,9 +40,11 @@ impl ThemeStyle {
     pub fn label(self) -> &'static str {
         match self {
             Self::Material3 => "Material 3",
-            Self::LiquidGlass => "Sıvı Cam",
+            Self::LiquidGlass => "Liquid Glass",
+            Self::LiquidMaterial => "Liquid Material",
             Self::Frosted => "Buzlu Cam",
-            Self::SoftPaper => "Yumuşak Kâğıt",
+            Self::MangaPaper => "Manga Kâğıdı",
+            Self::SakuraBlossom => "Sakura Yaprakları",
             Self::Velvet => "Gece Kadifesi",
             Self::Custom => "Özel Stil",
         }
@@ -292,6 +300,21 @@ pub struct ThemeConfig {
     pub use_custom_palette: bool,
     #[serde(default)]
     pub custom_palette: CustomPalette,
+    /// When true, dynamically extracts palette colors from the active track's album cover.
+    #[serde(default)]
+    pub dynamic_color_mode: bool,
+    /// Independent font choice for the Synced Lyrics side panel.
+    #[serde(default)]
+    pub lyrics_font: FontChoice,
+    /// Enable waterfall cascading tab transitions.
+    #[serde(default = "default_true_flag")]
+    pub waterfall_transitions: bool,
+    /// Enable smooth momentum scrolling and fade transitions.
+    #[serde(default = "default_true_flag")]
+    pub smooth_scrolling: bool,
+    /// Show falling cherry-blossom petals (auto-enabled on SakuraBlossom, toggleable on any theme).
+    #[serde(default)]
+    pub sakura_petals: bool,
 
     // Backdrop & Animated Music-Reactive Blur Engine
     pub background: BackgroundSource,
@@ -349,6 +372,9 @@ fn default_rim_glow() -> f32 {
 fn default_border_width() -> f32 {
     1.1
 }
+fn default_true_flag() -> bool {
+    true
+}
 
 impl Default for ThemeConfig {
     fn default() -> Self {
@@ -366,6 +392,11 @@ impl ThemeConfig {
             palette_index: 0, // Sakura
             use_custom_palette: false,
             custom_palette: CustomPalette::default(),
+            dynamic_color_mode: false,
+            lyrics_font: FontChoice::Outfit,
+            waterfall_transitions: true,
+            smooth_scrolling: true,
+            sakura_petals: false,
             background: BackgroundSource::DynamicCover,
             blur_layout: BlurLayout::CoverHalo,
             blur_intensity: 0.48,
@@ -403,30 +434,49 @@ impl ThemeConfig {
             }
             ThemeStyle::LiquidGlass => {
                 // Pure crystal white/silver Apple-style optical glass by default (no neon rainbow!)
-                self.glass_refraction = 0.88;
+                self.glass_refraction = 0.90;
                 if !self.prism_border {
                     self.glass_dispersion = 0.0;
                 }
-                self.glass_rim_glow = 0.86;
+                self.glass_rim_glow = 0.88;
                 self.glass_opacity = 0.18;
                 self.border_width = 1.25;
-                self.corner_radius = 26.0;
+                self.corner_radius = 24.0;
+            }
+            ThemeStyle::LiquidMaterial => {
+                self.glass_refraction = 0.56;
+                if !self.prism_border {
+                    self.glass_dispersion = 0.0;
+                }
+                self.glass_rim_glow = 0.64;
+                self.glass_opacity = 0.52;
+                self.border_width = 1.15;
+                self.corner_radius = 22.0;
             }
             ThemeStyle::Frosted => {
-                self.glass_refraction = 0.18;
-                self.glass_dispersion = 0.08;
+                self.glass_refraction = 0.20;
+                self.glass_dispersion = 0.0;
                 self.glass_rim_glow = 0.36;
                 self.glass_opacity = 0.44;
                 self.border_width = 1.0;
-                self.corner_radius = 22.0;
+                self.corner_radius = 20.0;
             }
-            ThemeStyle::SoftPaper => {
+            ThemeStyle::MangaPaper => {
                 self.glass_refraction = 0.0;
                 self.glass_dispersion = 0.0;
-                self.glass_rim_glow = 0.10;
+                self.glass_rim_glow = 0.12;
                 self.glass_opacity = 0.98;
-                self.border_width = 1.0;
-                self.corner_radius = 16.0;
+                self.border_width = 2.0;
+                self.corner_radius = 6.0;
+            }
+            ThemeStyle::SakuraBlossom => {
+                self.glass_refraction = 0.48;
+                self.glass_dispersion = 0.0;
+                self.glass_rim_glow = 0.62;
+                self.glass_opacity = 0.56;
+                self.border_width = 1.1;
+                self.corner_radius = 22.0;
+                self.sakura_petals = true;
             }
             ThemeStyle::Velvet => {
                 self.glass_refraction = 0.10;
@@ -438,13 +488,18 @@ impl ThemeConfig {
             }
             ThemeStyle::Custom => {}
         }
+        if style != ThemeStyle::SakuraBlossom && style != ThemeStyle::Custom {
+            self.sakura_petals = false;
+        }
     }
 
     pub fn target_glass_mix(&self) -> f32 {
         match self.style {
-            ThemeStyle::Material3 | ThemeStyle::SoftPaper => 0.0,
+            ThemeStyle::Material3 | ThemeStyle::MangaPaper => 0.0,
             ThemeStyle::Velvet => 0.14,
             ThemeStyle::Frosted => 0.52,
+            ThemeStyle::SakuraBlossom => 0.58,
+            ThemeStyle::LiquidMaterial => 0.72,
             ThemeStyle::LiquidGlass => 1.0,
             ThemeStyle::Custom => (self.glass_refraction * 0.65 + (1.0 - self.glass_opacity) * 0.45)
                 .clamp(0.0, 1.0),
@@ -452,31 +507,55 @@ impl ThemeConfig {
     }
 
     pub fn scheme(&self) -> MaterialScheme {
-        if self.use_custom_palette {
-            let mut s = MaterialScheme::from_custom(&self.custom_palette, self.color_mode);
-            if self.style == ThemeStyle::Velvet && self.color_mode == ColorMode::Dark {
-                s.background = crate::color::Rgba::rgb(0.032, 0.028, 0.036);
-                s.surface_container = crate::color::Rgba::rgb(0.068, 0.058, 0.072);
-                s.surface_container_low = crate::color::Rgba::rgb(0.050, 0.044, 0.054);
-                s.surface_container_high = crate::color::Rgba::rgb(0.095, 0.082, 0.100);
-            }
-            return s;
-        }
+        self.scheme_with_dynamic_seed(None)
+    }
 
-        let preset = COLOR_PALETTES
-            .get(self.palette_index)
-            .unwrap_or(&COLOR_PALETTES[0]);
-        let mut s = MaterialScheme::from_palette(
-            preset.primary_hex,
-            Some(preset.secondary_hex),
-            Some(preset.tertiary_hex),
-            self.color_mode,
-        );
+    pub fn scheme_with_dynamic_seed(&self, dynamic_seed_hex: Option<&str>) -> MaterialScheme {
+        let mut s = if let Some(seed) = dynamic_seed_hex
+            && self.dynamic_color_mode
+        {
+            MaterialScheme::from_palette(seed, None, None, self.color_mode)
+        } else if self.use_custom_palette {
+            MaterialScheme::from_custom(&self.custom_palette, self.color_mode)
+        } else {
+            let preset = COLOR_PALETTES
+                .get(self.palette_index)
+                .unwrap_or(&COLOR_PALETTES[0]);
+            MaterialScheme::from_palette(
+                preset.primary_hex,
+                Some(preset.secondary_hex),
+                Some(preset.tertiary_hex),
+                self.color_mode,
+            )
+        };
+
         if self.style == ThemeStyle::Velvet && self.color_mode == ColorMode::Dark {
             s.background = crate::color::Rgba::rgb(0.032, 0.028, 0.036);
             s.surface_container = crate::color::Rgba::rgb(0.068, 0.058, 0.072);
             s.surface_container_low = crate::color::Rgba::rgb(0.050, 0.044, 0.054);
             s.surface_container_high = crate::color::Rgba::rgb(0.095, 0.082, 0.100);
+        } else if self.style == ThemeStyle::MangaPaper {
+            match self.color_mode {
+                ColorMode::Light => {
+                    s.background = crate::color::Rgba::rgb(0.955, 0.942, 0.905);
+                    s.surface = crate::color::Rgba::rgb(0.972, 0.960, 0.928);
+                    s.surface_container_low = crate::color::Rgba::rgb(0.935, 0.920, 0.880);
+                    s.surface_container = crate::color::Rgba::rgb(0.978, 0.968, 0.938);
+                    s.surface_container_high = crate::color::Rgba::rgb(0.992, 0.985, 0.962);
+                    s.outline_variant = crate::color::Rgba::rgb(0.14, 0.13, 0.12);
+                    s.on_surface = crate::color::Rgba::rgb(0.09, 0.085, 0.08);
+                    s.on_surface_variant = crate::color::Rgba::rgb(0.30, 0.28, 0.26);
+                }
+                ColorMode::Dark => {
+                    // Warm sumi-ink manga dark paper
+                    s.background = crate::color::Rgba::rgb(0.095, 0.090, 0.085);
+                    s.surface = crate::color::Rgba::rgb(0.125, 0.118, 0.110);
+                    s.surface_container_low = crate::color::Rgba::rgb(0.110, 0.104, 0.097);
+                    s.surface_container = crate::color::Rgba::rgb(0.148, 0.140, 0.130);
+                    s.surface_container_high = crate::color::Rgba::rgb(0.185, 0.175, 0.162);
+                    s.outline_variant = crate::color::Rgba::rgb(0.82, 0.79, 0.72);
+                }
+            }
         }
         s
     }
