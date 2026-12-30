@@ -62,6 +62,26 @@ pub fn extract_dominant_color_hex(path: &Path) -> Option<String> {
     Some(format!("#{rr:02X}{gg:02X}{bb:02X}"))
 }
 
+/// Computes average perceived luminance (0.0 = black, 1.0 = white) of a cached album cover
+/// so Fullscreen Lyrics can pick crisp white or deep ink text automatically over ANY cover art.
+pub fn image_average_luma(path: &Path) -> Option<f32> {
+    let img = image::open(path).ok()?;
+    let small = img.resize_exact(16, 16, image::imageops::FilterType::Triangle);
+    let rgb = small.to_rgb8();
+    let mut sum = 0.0_f64;
+    let mut count = 0.0_f64;
+    for px in rgb.pixels() {
+        let l = 0.299 * (px[0] as f64) + 0.587 * (px[1] as f64) + 0.114 * (px[2] as f64);
+        sum += l / 255.0;
+        count += 1.0;
+    }
+    if count > 0.0 {
+        Some((sum / count) as f32)
+    } else {
+        None
+    }
+}
+
 pub fn to_iced(c: Rgba) -> Color {
     Color::from_rgba(c.r, c.g, c.b, c.a)
 }

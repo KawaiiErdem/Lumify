@@ -350,11 +350,11 @@ fn step_appearance(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
         ]
         .spacing(10),
         Space::new().height(Length::Fixed(2.0)),
-        text("20 Hazır Renk Paleti (fare tekerleği ile sağa/sola kaydır)")
+        text("20 Hazır Renk Paleti (sürükle veya kaydır)")
             .size(12)
             .font(font)
             .color(to_iced(scheme.on_surface_variant)),
-        color_carousel,
+        container(color_carousel).width(Fill),
     ]
     .spacing(12)
     .align_x(Alignment::Center)

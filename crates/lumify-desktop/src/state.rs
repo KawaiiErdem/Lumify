@@ -55,6 +55,12 @@ pub enum SettingsTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightPanelMode {
+    Lyrics,
+    Queue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeFilter {
     All,
     Music,
@@ -180,8 +186,12 @@ pub enum Message {
     AddTrackToPlaylist(String),
     ClearListeningHistory,
 
-    // Synced Lyrics Side Panel, Fullscreen Lyrics & Translation
+    // Synced Lyrics Side Panel, Queue Panel, Fullscreen Lyrics & Translation
     ToggleLyricsPanel,
+    ToggleQueuePanel,
+    SetRightPanelMode(RightPanelMode),
+    PlayQueueIndex(usize),
+    RemoveFromQueue(usize),
     ToggleFullscreenLyrics,
     ToggleFullscreenEditor,
     SetFullscreenCoverSize(f32),
@@ -396,19 +406,23 @@ pub struct LumifyApp {
     pub spotify_client_id_input: String,
     pub spotify_guide_open: bool,
     pub spotify_auth_busy: bool,
+    pub spotify_access_token: Option<String>,
     pub spotify_user_playlists: Vec<(String, String)>,
     pub spotify_import_input: String,
     pub importing_spotify: bool,
     pub new_playlist_name: String,
     pub discord_client_id_input: String,
 
-    // Fullscreen Lyrics Mode + Cover Size Editor + Live Cover Backdrop Texture
+    // Right Panel Mode (Lyrics vs Queue) + Fullscreen Lyrics Mode + Cover Contrast
+    pub right_panel_mode: RightPanelMode,
     pub fullscreen_lyrics: bool,
     pub fullscreen_editor_open: bool,
     pub fullscreen_cover_size: f32,
     pub active_cover_texture: Option<WallpaperTexture>,
+    pub active_cover_luma: Option<f32>,
 
     pub lyrics: Vec<SyncedLyricLine>,
+    pub lyric_focus: Vec<f32>,
     pub translated_lyrics: Vec<String>,
     pub translating_lyrics: bool,
     pub active_lyric_index: Option<usize>,
@@ -451,6 +465,48 @@ impl LumifyApp {
         self.active_lyric_index
             .and_then(|i| self.lyrics.get(i))
             .map(|l| l.text.as_str())
+    }
+
+    pub fn lyric_focus_at(&self, idx: usize) -> f32 {
+        self.lyric_focus.get(idx).copied().unwrap_or(
+            if self.active_lyric_index == Some(idx) {
+                1.0
+            } else {
+                0.0
+            },
+        )
+    }
+
+    /// Continuous 0.0..=1.0 playback progress across the currently active lyric line
+    /// for driving the bouncing word-by-word karaoke dot!
+    pub fn active_lyric_progress(&self) -> f32 {
+        let Some(idx) = self.active_lyric_index else {
+            return 0.0;
+        };
+        let Some(line) = self.lyrics.get(idx) else {
+            return 0.0;
+        };
+        let adjusted_pos =
+            (self.position_ms as i64 + self.settings.lyrics_offset_ms as i64).max(0) as u64;
+        let start = line.timestamp_ms;
+        let end = self
+            .lyrics
+            .get(idx + 1)
+            .map(|l| l.timestamp_ms)
+            .unwrap_or_else(|| self.duration_ms.max(start + 3600));
+        let span = end.saturating_sub(start).clamp(600, 12_000) as f32;
+        ((adjusted_pos.saturating_sub(start)) as f32 / span).clamp(0.0, 1.0)
+    }
+
+    pub fn lyrics_animating(&self) -> bool {
+        self.lyric_focus.iter().enumerate().any(|(i, &v)| {
+            let target = if self.active_lyric_index == Some(i) {
+                1.0
+            } else {
+                0.0
+            };
+            (v - target).abs() > 0.008
+        })
     }
 
     /// Computes horizontal pixel offset for Waterfall ("Şelale") transitions per row index.

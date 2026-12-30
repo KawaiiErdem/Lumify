@@ -236,13 +236,25 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (u.has_wallpaper > 0.5) {
         if (u.blur_layout == 8u) {
             // Fullscreen Lyrics living split backdrop:
-            // Left half = animated varying-blur album cover; center-to-right = clean Dark/Light surface!
-            let left_mask = 1.0 - smoothstep(0.24, 0.56, in.uv.x);
-            let local_blur = clamp(0.22 + field.w * 0.78, 0.15, 1.0);
+            // Left stage (uv.x < 0.44) = animated spatially-varying album cover blur,
+            // strictly mode-balanced so Dark Mode is ALWAYS rich dark & Light Mode is ALWAYS airy pastel frosted!
+            // Right lyrics stage (uv.x >= 0.44) = 100% pure Light/Dark surface for razor-sharp legibility!
+            let left_mask = 1.0 - smoothstep(0.26, 0.44, in.uv.x);
+            let local_blur = clamp(0.20 + field.w * 0.80, 0.16, 1.0);
             let wp = sample_blurred_wallpaper(in.uv, local_blur);
-            let left_tinted = mix(wp, u.surface_color.rgb, clamp(u.darkness * 0.30, 0.08, 0.42));
+            let surf_luma = dot(u.surface_color.rgb, vec3<f32>(0.299, 0.587, 0.114));
+            var left_tinted: vec3<f32>;
+            if (surf_luma > 0.55) {
+                // Light Mode: dreamy luminous pastel frosted wash — even pitch-black covers stay bright & readable!
+                let lifted = mix(wp, vec3<f32>(1.0, 1.0, 1.0), 0.42);
+                left_tinted = mix(lifted, u.surface_color.rgb, 0.46);
+            } else {
+                // Dark Mode: rich deep velvet cover wash — even bright B&W covers stay moody & crisp under white text!
+                let moody = wp * 0.48;
+                left_tinted = mix(moody, u.surface_color.rgb, 0.42);
+            }
             color = mix(u.surface_color.rgb, left_tinted, left_mask);
-            color = mix(color, u.primary_color.rgb, clamp(field.x * 0.16 * beat_boost, 0.0, 0.20));
+            color = mix(color, u.primary_color.rgb, clamp(field.x * 0.14 * beat_boost, 0.0, 0.16) * left_mask);
         } else {
             let spatial_blur = u.blur_intensity * mix(0.22, 1.0, field.w);
             let wp = sample_blurred_wallpaper(in.uv, spatial_blur);
@@ -254,10 +266,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     } else {
         if (u.blur_layout == 8u) {
-            let left_mask = 1.0 - smoothstep(0.22, 0.56, in.uv.x);
+            let left_mask = 1.0 - smoothstep(0.26, 0.44, in.uv.x);
             var left_col = u.surface_color.rgb;
-            left_col = mix(left_col, u.primary_color.rgb, clamp(field.x * 0.62 * beat_boost, 0.0, 0.68));
-            left_col = mix(left_col, u.secondary_color.rgb, clamp(field.y * 0.48, 0.0, 0.52));
+            left_col = mix(left_col, u.primary_color.rgb, clamp(field.x * 0.56 * beat_boost, 0.0, 0.62));
+            left_col = mix(left_col, u.secondary_color.rgb, clamp(field.y * 0.42, 0.0, 0.48));
             color = mix(u.surface_color.rgb, left_col, left_mask);
         } else {
             var col = u.surface_color.rgb;

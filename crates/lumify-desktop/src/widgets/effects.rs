@@ -192,12 +192,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ScrollEdgeFade {
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        let top_a = (0.96 * self.strength).clamp(0.0, 0.98);
-        let mid_a = (0.64 * self.strength).clamp(0.0, 0.80);
-        let soft_a = (0.24 * self.strength).clamp(0.0, 0.42);
+        let top_a = (0.99 * self.strength).clamp(0.0, 0.99);
+        let hi_a = (0.86 * self.strength).clamp(0.0, 0.92);
+        let mid_a = (0.58 * self.strength).clamp(0.0, 0.78);
+        let soft_a = (0.28 * self.strength).clamp(0.0, 0.48);
+        let mist_a = (0.10 * self.strength).clamp(0.0, 0.24);
 
-        // Top progressive frosted fade (decreasing top-to-bottom), matching container's top rounded corners!
-        if self.top_height > 1.0 && bounds.height > self.top_height * 1.4 {
+        // Top progressive frosted blur/fade (thick at very top edge, melting smoothly downward!)
+        if self.top_height > 1.0 && bounds.height > self.top_height * 1.3 {
             let r = self.corner_radius.min(self.top_height * 0.95);
             let top_bounds = Rectangle {
                 x: bounds.x,
@@ -208,8 +210,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ScrollEdgeFade {
             let grad = Gradient::Linear(
                 Linear::new(Radians(std::f32::consts::PI))
                     .add_stop(0.0, to_iced(self.color.with_alpha(top_a)))
-                    .add_stop(0.32, to_iced(self.color.with_alpha(mid_a)))
-                    .add_stop(0.68, to_iced(self.color.with_alpha(soft_a)))
+                    .add_stop(0.22, to_iced(self.color.with_alpha(hi_a)))
+                    .add_stop(0.46, to_iced(self.color.with_alpha(mid_a)))
+                    .add_stop(0.72, to_iced(self.color.with_alpha(soft_a)))
+                    .add_stop(0.88, to_iced(self.color.with_alpha(mist_a)))
                     .add_stop(1.0, to_iced(self.color.with_alpha(0.0))),
             );
             renderer.fill_quad(
@@ -232,8 +236,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ScrollEdgeFade {
             );
         }
 
-        // Bottom progressive frosted fade (increasing top-to-bottom), matching container's bottom rounded corners!
-        if self.bottom_height > 1.0 && bounds.height > self.bottom_height * 1.4 {
+        // Bottom progressive frosted blur/fade (melting smoothly upward from bottom edge!)
+        if self.bottom_height > 1.0 && bounds.height > self.bottom_height * 1.3 {
             let r = self.corner_radius.min(self.bottom_height * 0.95);
             let bot_bounds = Rectangle {
                 x: bounds.x,
@@ -244,8 +248,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ScrollEdgeFade {
             let grad = Gradient::Linear(
                 Linear::new(Radians(std::f32::consts::PI))
                     .add_stop(0.0, to_iced(self.color.with_alpha(0.0)))
-                    .add_stop(0.32, to_iced(self.color.with_alpha(soft_a)))
-                    .add_stop(0.68, to_iced(self.color.with_alpha(mid_a)))
+                    .add_stop(0.12, to_iced(self.color.with_alpha(mist_a)))
+                    .add_stop(0.28, to_iced(self.color.with_alpha(soft_a)))
+                    .add_stop(0.54, to_iced(self.color.with_alpha(mid_a)))
+                    .add_stop(0.78, to_iced(self.color.with_alpha(hi_a)))
                     .add_stop(1.0, to_iced(self.color.with_alpha(top_a))),
             );
             renderer.fill_quad(
@@ -698,6 +704,7 @@ pub struct BlurredLyric<'a, Message> {
     content: Element<'a, Message>,
     color: Rgba,
     blur_radius: f32,
+    scale: f32,
 }
 
 impl<'a, Message> BlurredLyric<'a, Message> {
@@ -706,7 +713,13 @@ impl<'a, Message> BlurredLyric<'a, Message> {
             content: content.into(),
             color,
             blur_radius: blur_radius.clamp(0.0, 3.2),
+            scale: 1.0,
         }
+    }
+
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.scale = scale.clamp(0.88, 1.25);
+        self
     }
 }
 
@@ -770,63 +783,189 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for BlurredLyric<
         let base_style = renderer::Style {
             text_color: to_iced(self.color),
         };
-        if self.blur_radius < 0.20 || is_lite_renderer() {
-            self.content.as_widget().draw(
-                &tree.children[0],
-                renderer,
-                theme,
-                &base_style,
-                layout,
-                cursor,
-                viewport,
-            );
-            return;
-        }
-
-        // Smooth sub-pixel circular Gaussian halo (8 soft translucent taps + gentle core)
-        // Requires inner Text widgets NOT to hardcode `.color(...)` so alpha blends smoothly!
-        let r = self.blur_radius;
-        let core_style = renderer::Style {
-            text_color: to_iced(self.color.with_alpha((self.color.a * 0.42).clamp(0.02, 0.50))),
+        let bounds = layout.bounds();
+        let use_scale = !is_lite_renderer() && (self.scale - 1.0).abs() > 0.002;
+        let xform = if use_scale {
+            // Anchor smoothly at left-center so scaled active lyric expands gracefully rightward without shifting left margin!
+            Transformation::translate(bounds.x, bounds.center_y())
+                * Transformation::scale(self.scale)
+                * Transformation::translate(-bounds.x, -bounds.center_y())
+        } else {
+            Transformation::IDENTITY
         };
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            &core_style,
-            layout,
-            cursor,
-            viewport,
-        );
 
-        let halo_style = renderer::Style {
-            text_color: to_iced(self.color.with_alpha((self.color.a * 0.13).clamp(0.015, 0.18))),
-        };
-        for k in 0..8 {
-            let a = (k as f32) * std::f32::consts::FRAC_PI_4;
-            let dx = a.cos() * r;
-            let dy = a.sin() * r;
-            renderer.with_transformation(Transformation::translate(dx, dy), |ren| {
+        let draw_passes = |ren: &mut iced::Renderer| {
+            if self.blur_radius < 0.20 || is_lite_renderer() {
                 self.content.as_widget().draw(
                     &tree.children[0],
                     ren,
                     theme,
-                    &halo_style,
+                    &base_style,
                     layout,
                     cursor,
                     viewport,
                 );
-            });
+                return;
+            }
+
+            let r = self.blur_radius;
+            let core_style = renderer::Style {
+                text_color: to_iced(self.color.with_alpha((self.color.a * 0.42).clamp(0.02, 0.50))),
+            };
+            self.content.as_widget().draw(
+                &tree.children[0],
+                ren,
+                theme,
+                &core_style,
+                layout,
+                cursor,
+                viewport,
+            );
+
+            let halo_style = renderer::Style {
+                text_color: to_iced(self.color.with_alpha((self.color.a * 0.13).clamp(0.015, 0.18))),
+            };
+            for k in 0..8 {
+                let a = (k as f32) * std::f32::consts::FRAC_PI_4;
+                let dx = a.cos() * r;
+                let dy = a.sin() * r;
+                ren.with_transformation(Transformation::translate(dx, dy), |sub| {
+                    self.content.as_widget().draw(
+                        &tree.children[0],
+                        sub,
+                        theme,
+                        &halo_style,
+                        layout,
+                        cursor,
+                        viewport,
+                    );
+                });
+            }
+        };
+
+        if use_scale {
+            renderer.with_transformation(xform, draw_passes);
+        } else {
+            draw_passes(renderer);
         }
     }
 }
 
-pub fn blurred_lyric<'a, Message: 'a>(
+pub fn blurred_lyric_scaled<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     color: Rgba,
     blur_radius: f32,
+    scale: f32,
 ) -> Element<'a, Message> {
-    Element::new(BlurredLyric::new(content, color, blur_radius))
+    Element::new(BlurredLyric::new(content, color, blur_radius).scale(scale))
+}
+
+// ---------------------------------------------------------------------------
+// 8b. Karaoke Bouncing Dot Over Active Lyric Words (Desktop Widget Style!)
+// ---------------------------------------------------------------------------
+
+struct BouncingWordDotProgram {
+    words_weights: Vec<f32>,
+    est_line_px: f32,
+    progress: f32,
+    focus: f32,
+    color: Rgba,
+}
+
+impl<Message> Program<Message> for BouncingWordDotProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        if self.focus < 0.04 || self.words_weights.is_empty() {
+            return vec![frame.into_geometry()];
+        }
+
+        let total_w: f32 = self.words_weights.iter().sum::<f32>().max(1.0);
+        let usable_w = self.est_line_px.min((bounds.width - 14.0).max(24.0)).max(24.0);
+
+        // Compute normalized center X (0..usable_w) of every word
+        let mut centers = Vec::with_capacity(self.words_weights.len());
+        let mut acc = 0.0_f32;
+        for &w in &self.words_weights {
+            let center_norm = (acc + w * 0.5) / total_w;
+            centers.push(6.0 + center_norm * usable_w);
+            acc += w;
+        }
+
+        let t = self.progress.clamp(0.0, 0.9999);
+        // Find active word index + intra-word phase u in [0.0, 1.0)
+        let mut cur_idx = 0usize;
+        let mut acc_t = 0.0_f32;
+        let mut word_u = 0.0_f32;
+        for (i, &w) in self.words_weights.iter().enumerate() {
+            let span = (w / total_w).max(0.001);
+            if t < acc_t + span || i + 1 == self.words_weights.len() {
+                cur_idx = i;
+                word_u = ((t - acc_t) / span).clamp(0.0, 1.0);
+                break;
+            }
+            acc_t += span;
+        }
+
+        // Smooth glide from current word center toward next word center during second half of word,
+        // with a lively parabolic hop arc (`sin(pi * u)`) directly above each word!
+        let x0 = centers[cur_idx];
+        let x1 = centers.get(cur_idx + 1).copied().unwrap_or(x0);
+        let glide_u = word_u * word_u * (3.0 - 2.0 * word_u);
+        let dot_x = x0 + (x1 - x0) * glide_u;
+
+        let base_y = bounds.height - 4.5;
+        let bounce_h = (bounds.height - 8.5).clamp(4.0, 11.0);
+        let hop = (word_u * std::f32::consts::PI).sin().powf(0.82) * bounce_h;
+        let dot_y = base_y - hop;
+
+        let alpha = self.focus.clamp(0.0, 1.0);
+        let r = (4.2 + (1.0 - (hop / bounce_h.max(1.0))) * 0.7) * (0.65 + 0.35 * alpha);
+
+        // Soft glowing aura halo behind the bouncing dot
+        let halo = Path::circle(Point::new(dot_x, dot_y), r * 2.25);
+        frame.fill(&halo, to_iced(self.color.with_alpha(0.30 * alpha)));
+
+        // Crisp luminous dot
+        let dot = Path::circle(Point::new(dot_x, dot_y), r);
+        frame.fill(&dot, to_iced(self.color.with_alpha(0.98 * alpha)));
+
+        vec![frame.into_geometry()]
+    }
+}
+
+pub fn bouncing_word_dot<'a, Message: 'a>(
+    line_text: &str,
+    font_px: f32,
+    progress: f32,
+    focus: f32,
+    color: Rgba,
+    strip_height: f32,
+) -> Element<'a, Message> {
+    let words: Vec<f32> = line_text
+        .split_whitespace()
+        .map(|w| (w.chars().count() as f32).max(1.5) + 1.2)
+        .collect();
+    let total_chars = line_text.chars().count().max(1) as f32;
+    let est_line_px = total_chars * font_px * 0.53;
+    Canvas::new(BouncingWordDotProgram {
+        words_weights: words,
+        est_line_px,
+        progress,
+        focus,
+        color,
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(strip_height))
+    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1280,6 +1419,12 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
         } else {
             mouse::Cursor::Unavailable
         };
+        let child_viewport = Rectangle {
+            x: clipped.x + state.offset_x,
+            y: clipped.y,
+            width: clipped.width,
+            height: clipped.height,
+        };
 
         self.content.as_widget_mut().update(
             &mut tree.children[0],
@@ -1289,7 +1434,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
             renderer,
             clipboard,
             shell,
-            &clipped,
+            &child_viewport,
         );
     }
 
@@ -1316,11 +1461,17 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
             .position()
             .map(|p| mouse::Cursor::Available(Point::new(p.x + state.offset_x, p.y)))
             .unwrap_or(mouse::Cursor::Unavailable);
+        let child_viewport = Rectangle {
+            x: clipped.x + state.offset_x,
+            y: clipped.y,
+            width: clipped.width,
+            height: clipped.height,
+        };
         self.content.as_widget().mouse_interaction(
             &tree.children[0],
             layout.children().next().unwrap(),
             shifted_cursor,
-            &clipped,
+            &child_viewport,
             renderer,
         )
     }
@@ -1349,6 +1500,14 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
         } else {
             mouse::Cursor::Unavailable
         };
+        // CRITICAL: Shift child_viewport by +offset_x so widgets scrolled into view from the right
+        // are NEVER culled into an empty void!
+        let child_viewport = Rectangle {
+            x: clipped.x + state.offset_x,
+            y: clipped.y,
+            width: clipped.width,
+            height: clipped.height,
+        };
 
         // Always clip strictly within parent viewport bounds so shelves NEVER escape upward!
         renderer.with_layer(clipped, |r| {
@@ -1360,7 +1519,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for HorizontalWhe
                     style,
                     child_layout,
                     shifted_cursor,
-                    &clipped,
+                    &child_viewport,
                 );
             });
         });

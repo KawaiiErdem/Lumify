@@ -327,25 +327,34 @@ where
             self.glass_mix.clamp(0.0, 1.0)
         };
 
-        // Refined scaling per variant so wide rows NEVER jump and tiny-skia NEVER triggers transform artifacts.
+        // Refined spring scaling per variant: lively & tactile on pills/buttons, rock-steady on rows.
+        let is_light = self.scheme.background.r > 0.55;
         let (hover_scale, press_scale) = if lite {
             (0.0, 0.0)
         } else {
             match self.variant {
                 ButtonVariant::Row { .. } => (0.0, -p * 0.003),
-                ButtonVariant::Nav { .. } => (h * 0.014, -p * 0.018),
-                ButtonVariant::Card { .. } => (h * 0.010, -p * 0.008 + bloom * 0.006),
-                _ => (
-                    h * 0.018,
+                ButtonVariant::Nav { .. } => (h * 0.032, -p * 0.036 + bloom * 0.016),
+                ButtonVariant::Card { .. } => (h * 0.014, -p * 0.012 + bloom * 0.008),
+                ButtonVariant::Ghost { .. } => (
+                    h * 0.068,
                     if g > 0.35 {
-                        p * 0.024 + bloom * 0.022
+                        p * 0.045 + bloom * 0.035
                     } else {
-                        -p * 0.018 + bloom * 0.014
+                        -p * 0.062 + bloom * 0.032
+                    },
+                ),
+                _ => (
+                    h * 0.040,
+                    if g > 0.35 {
+                        p * 0.042 + bloom * 0.030
+                    } else {
+                        -p * 0.042 + bloom * 0.024
                     },
                 ),
             }
         };
-        let scale = (1.0 + hover_scale + press_scale).clamp(0.96, 1.055);
+        let scale = (1.0 + hover_scale + press_scale).clamp(0.92, 1.095);
 
         // Dynamic corner-radius shape morphing (rows keep steady radius)
         let max_r = bounds.height.min(bounds.width) * 0.5;
@@ -385,18 +394,23 @@ where
                 } else {
                     self.scheme
                         .surface_container_high
-                        .with_alpha(0.72 - g * 0.44)
+                        .with_alpha(0.76 - g * 0.38)
                 };
                 let active_tint = if selected {
-                    self.scheme.primary_container.lerp(self.scheme.primary, 0.16)
+                    self.scheme.primary_container.lerp(self.scheme.primary, 0.22)
+                } else if is_light {
+                    // Clearly visible tonal primary tint on hover in Light Mode (never invisible white-on-white!)
+                    self.scheme
+                        .surface_container_highest
+                        .lerp(self.scheme.primary_container, 0.52)
                 } else {
                     self.scheme
                         .surface_container_highest
-                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), 0.08 * g)
+                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), 0.14 + 0.10 * g)
                 };
                 let fill = rest.lerp(
-                    active_tint.with_alpha((0.84 - g * 0.36 + bloom * 0.10).clamp(0.20, 0.94)),
-                    (h * 0.65 + bloom * 0.30).clamp(0.0, 1.0),
+                    active_tint.with_alpha((0.90 - g * 0.30 + bloom * 0.10).clamp(0.26, 0.96)),
+                    (h * 0.78 + bloom * 0.32).clamp(0.0, 1.0),
                 );
                 let txt = if selected {
                     self.scheme.on_primary_container
@@ -404,33 +418,44 @@ where
                     self.scheme.on_surface
                 };
                 let rim_alpha = if selected {
-                    0.78 + glass_fx * 0.20
+                    0.82 + glass_fx * 0.16
+                } else if is_light {
+                    0.18 + h * 0.42 + glass_fx * 0.18
                 } else {
-                    0.10 + h * 0.16 + glass_fx * 0.24
+                    0.14 + h * 0.26 + glass_fx * 0.28
                 };
                 let rim = if selected {
                     self.scheme
                         .primary
-                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), glass_fx * 0.35)
+                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), glass_fx * 0.30)
                         .with_alpha(rim_alpha.clamp(0.0, 0.96))
+                } else if is_light {
+                    self.scheme
+                        .outline
+                        .lerp(self.scheme.primary, h.clamp(0.0, 1.0) * 0.65)
+                        .with_alpha(rim_alpha.clamp(0.0, 0.72))
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, rim_alpha.clamp(0.0, 0.55))
+                    Rgba::new(1.0, 1.0, 1.0, rim_alpha.clamp(0.0, 0.65))
                 };
-                let bw = if selected { 1.8 } else { 0.9 + glass_fx * 0.25 };
-                (fill, txt, rim, bw, 0.08 + h * 0.10 + glass_fx * 0.08)
+                let bw = if selected { 1.8 } else { 1.0 + h * 0.35 + glass_fx * 0.25 };
+                (fill, txt, rim, bw, 0.08 + h * 0.14 + glass_fx * 0.08)
             }
             ButtonVariant::Ghost { selected } => {
                 let alpha = if selected {
-                    0.78 - g * 0.35
+                    0.22 + h * 0.32
                 } else {
-                    (h * 0.52 + bloom * 0.28) * (0.85 - g * 0.35)
+                    (h * 0.54 + bloom * 0.30) * (0.88 - g * 0.28)
                 };
                 let fill_rgb = if selected {
                     self.scheme.primary_container
+                } else if is_light {
+                    self.scheme
+                        .surface_container_highest
+                        .lerp(self.scheme.primary_container, 0.38)
                 } else {
                     self.scheme
                         .surface_container_highest
-                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), g * 0.22)
+                        .lerp(Rgba::rgb(1.0, 1.0, 1.0), g * 0.24)
                 };
                 let txt = if selected {
                     self.scheme.primary
@@ -440,15 +465,20 @@ where
                         .lerp(self.scheme.on_surface, h.clamp(0.0, 1.0))
                 };
                 let rim_a = if selected {
-                    0.35 * g + 0.12
+                    h * 0.35 + 0.10 * g
                 } else {
-                    (h * 0.45 + bloom * 0.45) * (0.18 + g * 0.55)
+                    (h * 0.42 + bloom * 0.42) * (0.20 + g * 0.45)
+                };
+                let rim_col = if is_light {
+                    self.scheme.primary.with_alpha(rim_a.clamp(0.0, 0.65))
+                } else {
+                    Rgba::new(1.0, 1.0, 1.0, rim_a.clamp(0.0, 0.85))
                 };
                 (
-                    fill_rgb.with_alpha(alpha.clamp(0.0, 0.92)),
+                    fill_rgb.with_alpha(alpha.clamp(0.0, 0.90)),
                     txt,
-                    Rgba::new(1.0, 1.0, 1.0, rim_a.clamp(0.0, 0.85)),
-                    if rim_a > 0.03 { 1.1 } else { 0.0 },
+                    rim_col,
+                    if rim_a > 0.04 { 1.1 } else { 0.0 },
                     (h + bloom) * 0.08 * g,
                 )
             }

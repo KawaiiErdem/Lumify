@@ -658,23 +658,12 @@ fn album_card<'a>(app: &'a LumifyApp, track: &'a Track) -> Element<'a, Message> 
 
     let art_sz = 148.0_f32;
     let cover: Element<'a, Message> = if let Some(path) = &track.cover_path {
-        container(
-            image(image::Handle::from_path(path))
-                .width(Length::Fixed(art_sz))
-                .height(Length::Fixed(art_sz))
-                .content_fit(ContentFit::Cover),
-        )
-        .width(Length::Fixed(art_sz))
-        .height(Length::Fixed(art_sz))
-        .clip(true)
-        .style(|_| container::Style {
-            border: Border {
-                radius: 12.0.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .into()
+        image(image::Handle::from_path(path))
+            .width(Length::Fixed(art_sz))
+            .height(Length::Fixed(art_sz))
+            .border_radius(12.0)
+            .content_fit(ContentFit::Cover)
+            .into()
     } else {
         let tint = scheme.primary_container.lerp(scheme.tertiary, 0.25);
         container(
@@ -757,23 +746,12 @@ pub fn track_row<'a>(app: &'a LumifyApp, number: usize, track: &'a Track) -> Ele
     let liked = app.is_liked(&track.id);
 
     let thumb: Element<'a, Message> = if let Some(path) = &track.cover_path {
-        container(
-            image(image::Handle::from_path(path))
-                .width(Length::Fixed(40.0))
-                .height(Length::Fixed(40.0))
-                .content_fit(ContentFit::Cover),
-        )
-        .width(Length::Fixed(40.0))
-        .height(Length::Fixed(40.0))
-        .clip(true)
-        .style(|_| container::Style {
-            border: Border {
-                radius: 8.0.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .into()
+        image(image::Handle::from_path(path))
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
+            .border_radius(8.0)
+            .content_fit(ContentFit::Cover)
+            .into()
     } else {
         container(
             text(if is_playing { "▶" } else { "♪" })

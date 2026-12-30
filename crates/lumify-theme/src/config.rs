@@ -530,30 +530,58 @@ impl ThemeConfig {
         };
 
         if self.style == ThemeStyle::Velvet && self.color_mode == ColorMode::Dark {
-            s.background = crate::color::Rgba::rgb(0.032, 0.028, 0.036);
-            s.surface_container = crate::color::Rgba::rgb(0.068, 0.058, 0.072);
-            s.surface_container_low = crate::color::Rgba::rgb(0.050, 0.044, 0.054);
-            s.surface_container_high = crate::color::Rgba::rgb(0.095, 0.082, 0.100);
+            let velvet_bg = crate::color::Rgba::rgb(0.032, 0.028, 0.038);
+            let velvet_surf = crate::color::Rgba::rgb(0.068, 0.058, 0.074);
+            s.background = velvet_bg.lerp(s.background, 0.42);
+            s.surface_container = velvet_surf.lerp(s.surface_container, 0.45);
+            s.surface_container_low = velvet_bg.lerp(s.surface_container_low, 0.44);
+            s.surface_container_high = velvet_surf.lerp(s.surface_container_high, 0.48);
         } else if self.style == ThemeStyle::MangaPaper {
+            // Preserve tactile manga paper & ink contrast while giving the paper a clear,
+            // unmistakable tint from the active palette (20 presets, Dynamic Cover, or Custom HEX)!
             match self.color_mode {
                 ColorMode::Light => {
-                    s.background = crate::color::Rgba::rgb(0.955, 0.942, 0.905);
-                    s.surface = crate::color::Rgba::rgb(0.972, 0.960, 0.928);
-                    s.surface_container_low = crate::color::Rgba::rgb(0.935, 0.920, 0.880);
-                    s.surface_container = crate::color::Rgba::rgb(0.978, 0.968, 0.938);
-                    s.surface_container_high = crate::color::Rgba::rgb(0.992, 0.985, 0.962);
-                    s.outline_variant = crate::color::Rgba::rgb(0.14, 0.13, 0.12);
+                    let warm_paper = crate::color::Rgba::rgb(0.972, 0.960, 0.932);
+                    if self.use_custom_palette {
+                        s.background = warm_paper.lerp(s.background, 0.90);
+                        s.surface = warm_paper.lerp(s.surface, 0.88);
+                        s.surface_container_low = warm_paper.lerp(s.surface_container_low, 0.88);
+                        s.surface_container = warm_paper.lerp(s.surface_container, 0.88);
+                        s.surface_container_high = warm_paper.lerp(s.surface_container_high, 0.86);
+                    } else {
+                        // Use pastel `primary_container` so Sakura = pastel pink paper, Ocean = sky-teal paper, etc.!
+                        let paper_tint = s.primary_container.lerp(s.background, 0.22);
+                        s.background = warm_paper.lerp(paper_tint, 0.72);
+                        s.surface = warm_paper.lerp(paper_tint, 0.62);
+                        s.surface_container_low = warm_paper.lerp(paper_tint, 0.76);
+                        s.surface_container = warm_paper.lerp(paper_tint, 0.54);
+                        s.surface_container_high = warm_paper.lerp(paper_tint, 0.36);
+                    }
+                    s.outline_variant = crate::color::Rgba::rgb(0.14, 0.13, 0.12)
+                        .lerp(s.primary, 0.36);
                     s.on_surface = crate::color::Rgba::rgb(0.09, 0.085, 0.08);
-                    s.on_surface_variant = crate::color::Rgba::rgb(0.30, 0.28, 0.26);
+                    s.on_surface_variant = crate::color::Rgba::rgb(0.28, 0.26, 0.24)
+                        .lerp(s.primary, 0.20);
                 }
                 ColorMode::Dark => {
-                    // Warm sumi-ink manga dark paper
-                    s.background = crate::color::Rgba::rgb(0.095, 0.090, 0.085);
-                    s.surface = crate::color::Rgba::rgb(0.125, 0.118, 0.110);
-                    s.surface_container_low = crate::color::Rgba::rgb(0.110, 0.104, 0.097);
-                    s.surface_container = crate::color::Rgba::rgb(0.148, 0.140, 0.130);
-                    s.surface_container_high = crate::color::Rgba::rgb(0.185, 0.175, 0.162);
-                    s.outline_variant = crate::color::Rgba::rgb(0.82, 0.79, 0.72);
+                    // Sumi-ink dark manga paper tinted distinctly with the active palette
+                    let sumi_paper = crate::color::Rgba::rgb(0.086, 0.082, 0.080);
+                    if self.use_custom_palette {
+                        s.background = sumi_paper.lerp(s.background, 0.90);
+                        s.surface = sumi_paper.lerp(s.surface, 0.88);
+                        s.surface_container_low = sumi_paper.lerp(s.surface_container_low, 0.88);
+                        s.surface_container = sumi_paper.lerp(s.surface_container, 0.88);
+                        s.surface_container_high = sumi_paper.lerp(s.surface_container_high, 0.86);
+                    } else {
+                        let dark_tint = s.primary_container.lerp(s.background, 0.45);
+                        s.background = sumi_paper.lerp(dark_tint, 0.52);
+                        s.surface = sumi_paper.lerp(dark_tint, 0.58);
+                        s.surface_container_low = sumi_paper.lerp(dark_tint, 0.48);
+                        s.surface_container = sumi_paper.lerp(dark_tint, 0.62);
+                        s.surface_container_high = sumi_paper.lerp(dark_tint, 0.72);
+                    }
+                    s.outline_variant = crate::color::Rgba::rgb(0.84, 0.80, 0.74)
+                        .lerp(s.primary, 0.48);
                 }
             }
         }
@@ -580,6 +608,39 @@ mod tests {
         let cfg = ThemeConfig::material3_sakura();
         assert_eq!(cfg.palette_index, 0);
         assert_eq!(cfg.style, ThemeStyle::Material3);
+    }
+
+    #[test]
+    fn manga_paper_respects_color_palettes() {
+        let mut sakura = ThemeConfig::material3_sakura();
+        sakura.apply_surface_style(ThemeStyle::MangaPaper);
+        sakura.color_mode = ColorMode::Light;
+        sakura.palette_index = 0; // Sakura pink
+
+        let mut ocean = sakura.clone();
+        ocean.palette_index = 15; // Okyanus (teal-blue)
+
+        let s1 = sakura.scheme();
+        let s2 = ocean.scheme();
+        let diff_light = (s1.background.r - s2.background.r).abs()
+            + (s1.background.g - s2.background.g).abs()
+            + (s1.background.b - s2.background.b).abs();
+        assert!(
+            diff_light > 0.04,
+            "MangaPaper light background must change clearly with selected palette (diff={diff_light:.4})"
+        );
+
+        sakura.color_mode = ColorMode::Dark;
+        ocean.color_mode = ColorMode::Dark;
+        let d1 = sakura.scheme();
+        let d2 = ocean.scheme();
+        let diff_dark = (d1.background.r - d2.background.r).abs()
+            + (d1.background.g - d2.background.g).abs()
+            + (d1.background.b - d2.background.b).abs();
+        assert!(
+            diff_dark > 0.03,
+            "MangaPaper dark background must change clearly with selected palette (diff={diff_dark:.4})"
+        );
     }
 
     #[test]

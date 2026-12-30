@@ -165,7 +165,7 @@ pub async fn authenticate_spotify_pkce(client_id: &str) -> Result<SpotifyAuthSes
     let display_name = me.display_name.filter(|s| !s.trim().is_empty()).unwrap_or(me.id);
 
     let playlists = match client
-        .get("https://api.spotify.com/v1/me/playlists?limit=20")
+        .get("https://api.spotify.com/v1/me/playlists?limit=50")
         .bearer_auth(&token.access_token)
         .send()
         .await
@@ -183,6 +183,131 @@ pub async fn authenticate_spotify_pkce(client_id: &str) -> Result<SpotifyAuthSes
         access_token: token.access_token,
         playlists,
     })
+}
+
+#[derive(Debug, Clone)]
+pub struct SpotifyApiTrack {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: u64,
+    pub cover_url: Option<String>,
+}
+
+/// Fetches ALL tracks of a Spotify playlist via the official paginated Web API
+/// when an OAuth access token is available (handles 100, 500, 1000+ track playlists!).
+pub async fn fetch_spotify_playlist_api(
+    playlist_id: &str,
+    access_token: &str,
+) -> Result<(String, Vec<SpotifyApiTrack>)> {
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/0.1.0")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+
+    let meta_url = format!("https://api.spotify.com/v1/playlists/{playlist_id}?fields=name");
+    let meta_resp = client
+        .get(&meta_url)
+        .bearer_auth(access_token)
+        .send()
+        .await?;
+    if !meta_resp.status().is_success() {
+        return Err(anyhow!(
+            "Spotify Web API hatası: HTTP {}",
+            meta_resp.status()
+        ));
+    }
+    let meta_val: serde_json::Value = meta_resp.json().await?;
+    let name = meta_val
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Spotify Çalma Listesi")
+        .to_string();
+
+    let mut out = Vec::new();
+    let mut next_url = Some(format!(
+        "https://api.spotify.com/v1/playlists/{playlist_id}/tracks?limit=100"
+    ));
+
+    // Paginate up to 20 pages (2,000 tracks)
+    for _ in 0..20 {
+        let Some(url) = next_url.take() else {
+            break;
+        };
+        let resp = client.get(&url).bearer_auth(access_token).send().await?;
+        if !resp.status().is_success() {
+            break;
+        }
+        let page: serde_json::Value = resp.json().await?;
+        if let Some(items) = page.get("items").and_then(|v| v.as_array()) {
+            for item in items {
+                let Some(tr) = item.get("track") else {
+                    continue;
+                };
+                if tr.is_null() {
+                    continue;
+                }
+                let title = tr
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if title.is_empty() {
+                    continue;
+                }
+                let artist = tr
+                    .get("artists")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let album = tr
+                    .pointer("/album/name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&name)
+                    .to_string();
+                let duration_ms = tr
+                    .get("duration_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(180_000);
+                let cover_url = tr
+                    .pointer("/album/images")
+                    .and_then(|v| v.as_array())
+                    .and_then(|imgs| imgs.get(1).or_else(|| imgs.first()))
+                    .and_then(|img| img.get("url"))
+                    .and_then(|u| u.as_str())
+                    .map(str::to_string);
+                let sp_id = tr
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                out.push(SpotifyApiTrack {
+                    id: sp_id,
+                    title: title.to_string(),
+                    artist,
+                    album,
+                    duration_ms,
+                    cover_url,
+                });
+            }
+        }
+        next_url = page
+            .get("next")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+
+    if out.is_empty() {
+        return Err(anyhow!("Spotify çalma listesinde parça bulunamadı"));
+    }
+    Ok((name, out))
 }
 
 pub fn open_url_in_browser(url: &str) -> Result<()> {

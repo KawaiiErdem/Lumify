@@ -19,8 +19,8 @@ use lumify_i18n::Language;
 use lumify_lyrics::{active_line_at, fetch_lrclib, parse_lrc, translate_lyrics};
 use lumify_providers::{
     CURATED_MIXES, DISCOVER_CATEGORIES, authenticate_spotify_pkce, build_recommendation_queries,
-    demo_soundcheck_lrc, demo_soundcheck_track, fetch_and_cache_cover, import_spotify_playlist,
-    open_url_in_browser, resolve_and_download_audio, search_online,
+    demo_soundcheck_lrc, demo_soundcheck_track, ensure_rounded_cover_sync, fetch_and_cache_cover,
+    import_spotify_playlist, open_url_in_browser, resolve_and_download_audio, search_online,
 };
 use lumify_theme::{
     BackgroundSource, BlurLayout, ColorMode, FontChoice, ThemeConfig, ThemeStyle,
@@ -28,10 +28,12 @@ use lumify_theme::{
 
 use crate::shaders::BackdropProgram;
 use crate::state::{
-    HomeFilter, LumifyApp, Message, NavTab, OnboardingStep, SearchTarget, SettingsTab, SpringBank,
-    StudioTab, VerifySuiteState, load_wallpaper_texture,
+    HomeFilter, LumifyApp, Message, NavTab, OnboardingStep, RightPanelMode, SearchTarget,
+    SettingsTab, SpringBank, StudioTab, VerifySuiteState, load_wallpaper_texture,
 };
-use crate::style::{extract_dominant_color_hex, resolve_font, set_lite_renderer, to_iced};
+use crate::style::{
+    extract_dominant_color_hex, image_average_luma, resolve_font, set_lite_renderer, to_iced,
+};
 use crate::views::{onboarding::view_onboarding, shell::view_shell};
 
 const FONT_FREDOKA_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Fredoka-SemiBold.ttf");
@@ -157,11 +159,15 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         .unwrap_or_default();
     // Streaming-only YouTube Music library: keep YouTube Music tracks & built-in soundcheck
     tracks.retain(|t| t.provider == ProviderKind::YouTubeMusic || t.source_uri == DEMO_SOUNDCHECK_URI);
-    // Drop legacy `.img` covers so tiny-skia never tries to decode non-PNG cached bytes
+    // Upgrade cached cover PNGs to anti-aliased rounded `_r.png` so Lite (tiny-skia) mode ALSO has rounded covers!
     for t in &mut tracks {
         if let Some(p) = &t.cover_path {
-            let valid_png = p.ends_with(".png") && PathBuf::from(p).exists();
-            if !valid_png {
+            let pb = PathBuf::from(p);
+            if p.ends_with(".png") && pb.exists() {
+                if let Some(rounded) = ensure_rounded_cover_sync(&pb) {
+                    t.cover_path = Some(rounded);
+                }
+            } else {
                 t.cover_path = None;
             }
         }
@@ -316,16 +322,20 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         spotify_client_id_input,
         spotify_guide_open: false,
         spotify_auth_busy: false,
+        spotify_access_token: None,
         spotify_user_playlists: Vec::new(),
         spotify_import_input: String::new(),
         importing_spotify: false,
         new_playlist_name: String::new(),
         discord_client_id_input,
+        right_panel_mode: RightPanelMode::Lyrics,
         fullscreen_lyrics: false,
         fullscreen_editor_open: false,
         fullscreen_cover_size: 320.0,
         active_cover_texture: None,
+        active_cover_luma: None,
         lyrics: parse_lrc(demo_soundcheck_lrc()),
+        lyric_focus: vec![0.0; parse_lrc(demo_soundcheck_lrc()).len()],
         translated_lyrics: Vec::new(),
         translating_lyrics: false,
         active_lyric_index: None,
@@ -376,6 +386,24 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
 
             let color_t = (dt * 9.0).clamp(0.0, 1.0);
             app.active_scheme = app.active_scheme.lerp(app.target_scheme, color_t);
+
+            // Smooth continuous per-line lyric focus interpolation (silky line-to-line cross-fade & scale!)
+            if app.lyric_focus.len() != app.lyrics.len() {
+                app.lyric_focus.resize(app.lyrics.len(), 0.0);
+            }
+            let lyric_factor = 1.0 - (-8.5 * dt).exp();
+            for (i, f) in app.lyric_focus.iter_mut().enumerate() {
+                let target = if app.active_lyric_index == Some(i) {
+                    1.0
+                } else {
+                    0.0
+                };
+                if (*f - target).abs() < 0.004 {
+                    *f = target;
+                } else {
+                    *f += (target - *f) * lyric_factor;
+                }
+            }
 
             // Non-blocking audio snapshot on FrameTick!
             if let Some(snap) = app.audio.try_snapshot() {
@@ -751,6 +779,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 }
             }
             if app.current_track().is_some_and(|c| c.id == track_id) {
+                app.active_cover_luma = image_average_luma(PathBuf::from(&cover_path).as_path());
                 if !app.is_lite_effective() {
                     app.wallpaper_version += 1;
                     app.active_cover_texture =
@@ -948,10 +977,10 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 return Task::none();
             }
             app.importing_spotify = true;
-            app.notice = Some("Spotify çalma listesi okunuyor ve eşleştiriliyor...".to_string());
+            let token = app.spotify_access_token.clone();
             Task::perform(
                 async move {
-                    import_spotify_playlist(&input, 15)
+                    import_spotify_playlist(&input, token.as_deref())
                         .await
                         .map_err(|e| format!("{e}"))
                 },
@@ -1035,13 +1064,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 Ok(session) => {
                     app.settings.spotify.connected = true;
                     app.settings.spotify.username = Some(session.display_name.clone());
+                    app.spotify_access_token = Some(session.access_token);
                     app.spotify_user_playlists = session.playlists;
                     app.mark_dirty();
-                    app.notice = Some(format!(
-                        "Spotify bağlandı: {} ({} çalma listesi hazır)",
-                        session.display_name,
-                        app.spotify_user_playlists.len()
-                    ));
                 }
                 Err(err) => {
                     app.notice = Some(err);
@@ -1052,6 +1077,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::DisconnectSpotifyPremium => {
             app.settings.spotify.connected = false;
             app.settings.spotify.username = None;
+            app.spotify_access_token = None;
             app.spotify_user_playlists.clear();
             app.mark_dirty();
             Task::none()
@@ -1143,10 +1169,48 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.notice = Some("Dinleme geçmişi temizlendi.".to_string());
             Task::none()
         }
-        // Lyrics Side Panel, Fullscreen Lyrics, Translation & Independent Font
+        // Lyrics Side Panel, Queue Panel, Fullscreen Lyrics, Translation & Independent Font
         Message::ToggleLyricsPanel => {
-            app.settings.lyrics_panel_open = !app.settings.lyrics_panel_open;
+            if app.settings.lyrics_panel_open && app.right_panel_mode == RightPanelMode::Lyrics {
+                app.settings.lyrics_panel_open = false;
+            } else {
+                app.settings.lyrics_panel_open = true;
+                app.right_panel_mode = RightPanelMode::Lyrics;
+            }
             app.mark_dirty();
+            Task::none()
+        }
+        Message::ToggleQueuePanel => {
+            if app.settings.lyrics_panel_open && app.right_panel_mode == RightPanelMode::Queue {
+                app.settings.lyrics_panel_open = false;
+            } else {
+                app.settings.lyrics_panel_open = true;
+                app.right_panel_mode = RightPanelMode::Queue;
+            }
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::SetRightPanelMode(mode) => {
+            app.right_panel_mode = mode;
+            app.settings.lyrics_panel_open = true;
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::PlayQueueIndex(idx) => {
+            if let Some(track) = app.tracks.get(idx).cloned() {
+                return play_track_async(app, track);
+            }
+            Task::none()
+        }
+        Message::RemoveFromQueue(idx) => {
+            if idx < app.tracks.len() && app.current_track_index != Some(idx) {
+                app.tracks.remove(idx);
+                if let Some(cur) = app.current_track_index
+                    && idx < cur
+                {
+                    app.current_track_index = Some(cur - 1);
+                }
+            }
             Task::none()
         }
         Message::ToggleFullscreenLyrics => {
@@ -1154,12 +1218,14 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.springs.fullscreen_fade.value = 0.0;
             app.springs.fullscreen_fade.set_target(1.0);
             if app.fullscreen_lyrics
-                && !app.is_lite_effective()
                 && let Some(path) = app.current_track().and_then(|t| t.cover_path.clone())
             {
-                app.wallpaper_version += 1;
-                app.active_cover_texture =
-                    load_wallpaper_texture(PathBuf::from(&path).as_path(), app.wallpaper_version).ok();
+                app.active_cover_luma = image_average_luma(PathBuf::from(&path).as_path());
+                if !app.is_lite_effective() {
+                    app.wallpaper_version += 1;
+                    app.active_cover_texture =
+                        load_wallpaper_texture(PathBuf::from(&path).as_path(), app.wallpaper_version).ok();
+                }
             }
             Task::none()
         }
@@ -1173,6 +1239,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::LyricsFetched { track_id, lines } => {
             if app.current_track().is_some_and(|t| t.id == track_id) {
+                app.lyric_focus = vec![0.0; lines.len()];
                 app.lyrics = lines;
                 app.translated_lyrics.clear();
                 app.active_lyric_index = None;
@@ -1638,7 +1705,11 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             app.onboarding_active = false;
             app.active_tab = NavTab::Home;
             app.prev_tab = None;
+            app.settings.lyrics_panel_open = true;
+            app.right_panel_mode = RightPanelMode::Queue;
             app.theme_cfg.apply_surface_style(ThemeStyle::Material3);
+            app.theme_cfg.color_mode = ColorMode::Dark;
+            app.theme_cfg.palette_index = 0;
             apply_theme_targets(app);
             app.active_scheme = app.target_scheme;
             if let Some(vs) = app.verify_suite.as_mut() {
@@ -1650,18 +1721,17 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.awaiting_capture = true;
             }
-            capture_real_window(out_dir.join(format!("{mode_tag}_02_home_material3.png")))
+            capture_real_window(out_dir.join(format!("{mode_tag}_02_home_queue_spotify.png")))
         }
         4 => {
-            app.active_tab = NavTab::Discover;
+            app.active_tab = NavTab::Home;
+            app.right_panel_mode = RightPanelMode::Lyrics;
             app.prev_tab = None;
-            app.springs.nav_pill_y.value = NavTab::Discover.index() as f32 * 54.0;
-            app.springs.nav_pill_y.set_target(NavTab::Discover.index() as f32 * 54.0);
-            if !app.is_lite_runtime {
-                app.theme_cfg.apply_surface_style(ThemeStyle::LiquidGlass);
-                apply_theme_targets(app);
-                app.springs.glass_mix.value = 1.0;
-            }
+            app.theme_cfg.apply_surface_style(ThemeStyle::MangaPaper);
+            app.theme_cfg.color_mode = ColorMode::Light;
+            app.theme_cfg.palette_index = 15; // Okyanus blue-teal on MangaPaper to verify color palette tinting!
+            apply_theme_targets(app);
+            app.active_scheme = app.target_scheme;
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.stage = 5;
             }
@@ -1671,7 +1741,7 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.awaiting_capture = true;
             }
-            capture_real_window(out_dir.join(format!("{mode_tag}_03_discover_liquid_glass.png")))
+            capture_real_window(out_dir.join(format!("{mode_tag}_03_manga_ocean_light.png")))
         }
         6 => {
             app.active_tab = NavTab::Settings;
@@ -1679,8 +1749,16 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             app.prev_tab = None;
             app.springs.nav_pill_y.value = NavTab::Settings.index() as f32 * 54.0;
             app.springs.nav_pill_y.set_target(NavTab::Settings.index() as f32 * 54.0);
-            app.theme_cfg.apply_surface_style(ThemeStyle::MangaPaper);
-            apply_theme_targets(app);
+            app.theme_cfg.palette_index = 0;
+            app.theme_cfg.color_mode = ColorMode::Dark;
+            if !app.is_lite_runtime {
+                app.theme_cfg.apply_surface_style(ThemeStyle::LiquidGlass);
+                apply_theme_targets(app);
+                app.springs.glass_mix.value = 1.0;
+            } else {
+                app.theme_cfg.apply_surface_style(ThemeStyle::Material3);
+                apply_theme_targets(app);
+            }
             app.active_scheme = app.target_scheme;
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.stage = 7;
@@ -1691,19 +1769,41 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.awaiting_capture = true;
             }
-            capture_real_window(out_dir.join(format!("{mode_tag}_04_settings_eq_manga.png")))
+            capture_real_window(out_dir.join(format!("{mode_tag}_04_settings_liquid_glass.png")))
         }
         8 => {
-            app.active_tab = NavTab::Home;
-            app.prev_tab = None;
-            app.springs.nav_pill_y.value = 0.0;
-            app.springs.nav_pill_y.set_target(0.0);
-            app.theme_cfg.apply_surface_style(ThemeStyle::SakuraBlossom);
+            // Test Fullscreen Lyrics in LIGHT MODE with a real cached cover (if available) + bouncing dot!
+            app.fullscreen_lyrics = true;
+            app.fullscreen_editor_open = false;
+            app.theme_cfg.apply_surface_style(ThemeStyle::Material3);
+            app.theme_cfg.color_mode = ColorMode::Light;
+            app.theme_cfg.palette_index = 0;
             apply_theme_targets(app);
             app.active_scheme = app.target_scheme;
-            app.easter_egg_open = true;
-            app.springs.easter_fade.value = 1.0;
-            app.springs.easter_fade.set_target(1.0);
+            if let Some((idx, path)) = app
+                .tracks
+                .iter()
+                .enumerate()
+                .find_map(|(i, t)| t.cover_path.clone().map(|p| (i, p)))
+            {
+                app.current_track_index = Some(idx);
+                app.active_cover_luma = image_average_luma(PathBuf::from(&path).as_path());
+                if !app.is_lite_effective() {
+                    app.wallpaper_version += 1;
+                    app.active_cover_texture =
+                        load_wallpaper_texture(PathBuf::from(&path).as_path(), app.wallpaper_version).ok();
+                }
+            }
+            app.lyrics = parse_lrc(demo_soundcheck_lrc());
+            app.lyric_focus = vec![0.0; app.lyrics.len()];
+            if app.lyric_focus.len() > 2 {
+                app.lyric_focus[2] = 1.0;
+            }
+            app.active_lyric_index = Some(2);
+            app.position_ms = 10_200;
+            app.duration_ms = 28_000;
+            app.springs.fullscreen_fade.value = 1.0;
+            app.springs.fullscreen_fade.set_target(1.0);
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.stage = 9;
             }
@@ -1713,17 +1813,15 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.awaiting_capture = true;
             }
-            capture_real_window(out_dir.join(format!("{mode_tag}_05_sakura_easter_egg.png")))
+            capture_real_window(out_dir.join(format!("{mode_tag}_05_fullscreen_lyrics_light.png")))
         }
         10 => {
-            app.easter_egg_open = false;
-            app.springs.easter_fade.value = 0.0;
-            app.springs.easter_fade.set_target(0.0);
-            app.fullscreen_lyrics = true;
+            // Test Fullscreen Lyrics in DARK MODE with editor open!
+            app.theme_cfg.color_mode = ColorMode::Dark;
+            apply_theme_targets(app);
+            app.active_scheme = app.target_scheme;
             app.fullscreen_editor_open = true;
-            app.springs.fullscreen_fade.value = 1.0;
-            app.springs.fullscreen_fade.set_target(1.0);
-            app.active_lyric_index = Some(2);
+            app.position_ms = 11_400;
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.stage = 11;
             }
@@ -1733,7 +1831,7 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.awaiting_capture = true;
             }
-            capture_real_window(out_dir.join(format!("{mode_tag}_06_fullscreen_lyrics.png")))
+            capture_real_window(out_dir.join(format!("{mode_tag}_06_fullscreen_lyrics_dark.png")))
         }
         _ => {
             let mem = current_process_memory();
@@ -1821,6 +1919,7 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
 
     // Load active cover texture for Fullscreen Lyrics dynamic split blur + Dynamic Color extraction
     if let Some(path) = &track.cover_path {
+        app.active_cover_luma = image_average_luma(PathBuf::from(path).as_path());
         if !app.is_lite_effective() {
             app.wallpaper_version += 1;
             app.active_cover_texture =
@@ -1834,12 +1933,14 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
         }
     } else {
         app.active_cover_texture = None;
+        app.active_cover_luma = None;
     }
 
     let mut tasks = Vec::new();
 
     if track.source_uri == DEMO_SOUNDCHECK_URI {
         app.lyrics = parse_lrc(demo_soundcheck_lrc());
+        app.lyric_focus = vec![0.0; app.lyrics.len()];
         app.audio.play_uri(track.source_uri.clone(), track.duration_ms);
         app.playback_status = PlaybackStatus::Playing;
         app.springs.play_morph.set_target(1.0);
@@ -1856,6 +1957,7 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
     let l_album = track.album.clone();
     let l_dur = track.duration_ms / 1000;
     app.lyrics.clear();
+    app.lyric_focus.clear();
     tasks.push(Task::perform(
         async move {
             let lines = fetch_lrclib(&l_title, &l_artist, &l_album, l_dur)
@@ -1950,7 +2052,7 @@ fn spawn_ai_mix_task(app: &LumifyApp) -> Task<Message> {
 fn spawn_cover_fetches(tracks: &[Track]) -> Task<Message> {
     let cover_dir = LumifyStore::default_data_dir().join("covers");
     let mut tasks = Vec::new();
-    for t in tracks.iter().take(36) {
+    for t in tracks.iter().take(60) {
         if t.cover_path.is_none()
             && let Some(url) = t.cover_url.clone()
         {
@@ -2008,9 +2110,14 @@ fn apply_audio_snapshot(
     if app.resolving_track_id.is_none() {
         app.playback_status = snap.status;
     }
-    app.position_ms = snap.position_ms;
-    if snap.duration_ms > 0 {
-        app.duration_ms = snap.duration_ms;
+    if app.verify_suite.is_none() || snap.status == PlaybackStatus::Playing {
+        app.position_ms = snap.position_ms;
+        if snap.duration_ms > 0 {
+            app.duration_ms = snap.duration_ms;
+        }
+        let adjusted_pos =
+            (app.position_ms as i64 + app.settings.lyrics_offset_ms as i64).max(0) as u64;
+        app.active_lyric_index = active_line_at(&app.lyrics, adjusted_pos).map(|(i, _)| i);
     }
     app.springs
         .play_morph
@@ -2024,9 +2131,6 @@ fn apply_audio_snapshot(
     if let Some(err) = snap.last_error {
         app.notice = Some(err);
     }
-
-    let adjusted_pos = (app.position_ms as i64 + app.settings.lyrics_offset_ms as i64).max(0) as u64;
-    app.active_lyric_index = active_line_at(&app.lyrics, adjusted_pos).map(|(i, _)| i);
 
     // Only notify Discord worker when actual state changes (never spam!)
     let cur_id = app.current_track().map(|t| t.id.clone());
@@ -2092,6 +2196,7 @@ fn subscription(app: &LumifyApp) -> Subscription<Message> {
 
     let needs_frame_loop = app.springs.any_active()
         || app.prev_tab.is_some()
+        || app.lyrics_animating()
         || app.active_scheme != app.target_scheme
         || app.verify_suite.is_some()
         || (!app.is_lite_effective() && app.theme_cfg.sakura_petals)

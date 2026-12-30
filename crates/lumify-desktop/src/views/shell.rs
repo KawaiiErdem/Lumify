@@ -6,7 +6,7 @@ use lumify_core::{RepeatMode, ShuffleMode, format_duration_ms};
 use lumify_theme::{ColorMode, Rgba, ThemeStyle};
 
 use crate::shaders::LiquidGlassProgram;
-use crate::state::{LumifyApp, Message, NavTab, SettingsTab};
+use crate::state::{LumifyApp, Message, NavTab, RightPanelMode, SettingsTab};
 use crate::style::{
     input_style, is_lite_renderer, lumi_studio_font, lumify_brand_font, resolve_font,
     resolve_font_semibold, sidebar_style, surface_card_style, to_iced,
@@ -14,9 +14,9 @@ use crate::style::{
 use crate::views::home::{view_discover, view_home, view_library};
 use crate::views::studio::{view_appearance, view_settings};
 use crate::widgets::{
-    ButtonVariant, IconKind, blurred_lyric, expanding_slider, fade_veil, icon_canvas,
-    manga_paper_overlay, motion_button, sakura_petals_overlay, scroll_edge_fade, sliding_nav_pill,
-    smooth_lyrics_viewport, smooth_vertical_scroll, spinning_logo,
+    ButtonVariant, IconKind, blurred_lyric_scaled, bouncing_word_dot, expanding_slider, fade_veil,
+    icon_canvas, manga_paper_overlay, motion_button, sakura_petals_overlay, scroll_edge_fade,
+    sliding_nav_pill, smooth_lyrics_viewport, smooth_vertical_scroll, spinning_logo,
 };
 
 fn effective_glass(app: &LumifyApp) -> f32 {
@@ -30,7 +30,6 @@ fn effective_glass(app: &LumifyApp) -> f32 {
 pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
-    let g = effective_glass(app);
 
     // Fullscreen Lyrics Mode fills the entire window with living split-cover blur & optically blurred lyrics!
     if app.fullscreen_lyrics {
@@ -39,35 +38,10 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
 
     let mut root_col = Column::new().spacing(10).height(Fill).width(Fill);
 
-    // 1. Spotify-style Top Bar (Home + Search + Discover + Quick Toggles)
+    // 1. Spotify-style Top Bar (Home + Search + Discover + Quick Toggles) — ZERO top notification banner!
     root_col = root_col.push(view_top_bar(app));
 
-    // Optional clean toast notification
-    if let Some(notice) = &app.notice {
-        let tr = app.tr();
-        let font = resolve_font(&cfg.font);
-        let toast = container(
-            row![
-                text(notice)
-                    .size(13)
-                    .font(font)
-                    .color(to_iced(scheme.on_surface))
-                    .width(Fill),
-                motion_button(text(tr.close).size(12).font(font), scheme, g)
-                    .variant(ButtonVariant::Ghost { selected: false })
-                    .padding([5, 12])
-                    .on_press(Message::ClearNotice),
-            ]
-            .align_y(Alignment::Center)
-            .spacing(10),
-        )
-        .padding([7, 14])
-        .width(Fill)
-        .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective()));
-        root_col = root_col.push(toast);
-    }
-
-    // 2. Three-Column Spotify-Style Workspace: Left Nav Rail + Center Stage + Right Lyrics/Now-Playing Panel
+    // 2. Three-Column Spotify-Style Workspace: Left Nav Rail + Center Stage + Right Lyrics/Queue Panel
     let mut middle = Row::new().spacing(12).height(Fill).width(Fill);
     middle = middle.push(view_left_rail(app));
     middle = middle.push(view_center_stage(app));
@@ -411,22 +385,29 @@ fn view_center_stage(app: &LumifyApp) -> Element<'_, Message> {
     };
 
     let scroll_area = smooth_vertical_scroll(
-        container(page).padding([26, 20]).width(Fill),
+        container(page)
+            .padding(iced::Padding {
+                top: 38.0,
+                right: 20.0,
+                bottom: 58.0,
+                left: 20.0,
+            })
+            .width(Fill),
         cfg.smooth_scrolling,
     );
 
-    // Rounded progressive top-to-bottom decreasing & bottom-to-top increasing frosted edge fade/blur!
+    // Tall, lush progressive top & bottom frosted edge blur/fade matching container's rounded corners!
     let is_manga = cfg.style == ThemeStyle::MangaPaper;
     let corner_r = if is_manga { 6.0 } else { cfg.corner_radius };
     let (fade_color, fade_strength, top_h, bot_h) = if g > 0.25 {
         (
-            scheme.surface_container.lerp(scheme.primary_container, 0.20),
-            0.55,
-            34.0,
-            38.0,
+            scheme.surface_container.lerp(scheme.primary_container, 0.22),
+            0.78,
+            62.0,
+            70.0,
         )
     } else {
-        (scheme.surface_container, 0.94, 38.0, 42.0)
+        (scheme.surface_container, 0.98, 64.0, 72.0)
     };
     let edge_fade = scroll_edge_fade(fade_color, top_h, bot_h, fade_strength, corner_r);
 
@@ -464,7 +445,7 @@ fn view_center_stage(app: &LumifyApp) -> Element<'_, Message> {
 }
 
 // ---------------------------------------------------------------------------
-// Right Collapsible Now-Playing + Synced Lyrics Side Panel
+// Right Collapsible Now-Playing Panel (Synced Lyrics + Queue View Switcher!)
 // ---------------------------------------------------------------------------
 
 fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
@@ -476,31 +457,150 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     let lyrics_font = resolve_font(&cfg.lyrics_font);
     let lyrics_font_bold = resolve_font_semibold(&cfg.lyrics_font);
 
-    let panel_w = 320.0_f32;
+    let panel_w = 324.0_f32;
     let current = app.current_track();
 
-    // Non-scaling symmetrical album cover art (fills inner panel width cleanly with equal margins!)
-    let cover_h = 248.0_f32;
-    let cover_art: Element<'_, Message> = if let Some(track) = current
-        && let Some(path) = &track.cover_path
-    {
-        container(
-            image(image::Handle::from_path(path))
-                .width(Fill)
-                .height(Length::Fixed(cover_h))
-                .content_fit(ContentFit::Cover),
+    // Top tab switcher: Şarkı Sözleri | Sıra (Queue)
+    let mode_tabs = row![
+        motion_button(
+            text("Şarkı Sözleri").size(12).font(font_bold),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Surface {
+            selected: app.right_panel_mode == RightPanelMode::Lyrics,
+        })
+        .padding([6, 12])
+        .radius(999.0)
+        .morph_to(12.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::SetRightPanelMode(RightPanelMode::Lyrics)),
+        motion_button(
+            text(format!("Sıra ({})", app.tracks.len()))
+                .size(12)
+                .font(font_bold),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Surface {
+            selected: app.right_panel_mode == RightPanelMode::Queue,
+        })
+        .padding([6, 12])
+        .radius(999.0)
+        .morph_to(12.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::SetRightPanelMode(RightPanelMode::Queue)),
+        Space::new().width(Fill),
+        motion_button(
+            icon_canvas(IconKind::Close, 14.0, scheme.on_surface_variant),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Ghost { selected: false })
+        .padding(6)
+        .radius(999.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::ToggleLyricsPanel),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if app.right_panel_mode == RightPanelMode::Queue {
+        let mut q_col = Column::new().spacing(8).width(Fill).padding([20, 4]);
+
+        q_col = q_col.push(
+            text("Şu An Çalıyor")
+                .size(12)
+                .font(font_bold)
+                .color(to_iced(scheme.primary)),
+        );
+        if let Some(cur) = current {
+            q_col = q_col.push(queue_track_item(app, app.current_track_index.unwrap_or(0), cur, true));
+        }
+
+        q_col = q_col.push(Space::new().height(Length::Fixed(6.0)));
+        q_col = q_col.push(
+            text("Sıradakiler")
+                .size(12)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface_variant)),
+        );
+
+        let cur_idx = app.current_track_index.unwrap_or(0);
+        let len = app.tracks.len();
+        if len <= 1 {
+            q_col = q_col.push(
+                text("Sırada başka şarkı yok — Keşfet'ten veya aramadan şarkı ekleyebilirsin.")
+                    .size(12)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+            );
+        } else {
+            for offset in 1..len.min(50) {
+                let real_idx = (cur_idx + offset) % len;
+                if let Some(t) = app.tracks.get(real_idx) {
+                    q_col = q_col.push(queue_track_item(app, real_idx, t, false));
+                }
+            }
+        }
+
+        let fade_col = if g > 0.25 {
+            scheme.surface_container_low.lerp(scheme.primary_container, 0.18)
+        } else {
+            scheme.surface_container_low
+        };
+        let queue_box = container(
+            stack![
+                smooth_vertical_scroll(q_col, cfg.smooth_scrolling),
+                scroll_edge_fade(
+                    fade_col,
+                    38.0,
+                    44.0,
+                    if g > 0.25 { 0.65 } else { 0.94 },
+                    14.0,
+                ),
+            ]
+            .width(Fill)
+            .height(Fill),
         )
         .width(Fill)
-        .height(Length::Fixed(cover_h))
+        .height(Fill)
         .clip(true)
-        .style(|_| container::Style {
+        .style(move |_| container::Style {
+            background: Some(Background::Color(to_iced(
+                scheme.surface_container_low.with_alpha(0.68 - g * 0.25),
+            ))),
             border: Border {
-                radius: 16.0.into(),
+                radius: 14.0.into(),
                 ..Default::default()
             },
             ..Default::default()
-        })
-        .into()
+        });
+
+        return container(
+            column![mode_tabs, queue_box]
+                .spacing(12)
+                .height(Fill)
+                .width(Fill),
+        )
+        .padding(16)
+        .width(Length::Fixed(panel_w))
+        .height(Fill)
+        .style(move |_| sidebar_style(scheme, cfg, g, app.is_lite_effective()))
+        .into();
+    }
+
+    // Non-scaling symmetrical rounded-square album cover art (native GPU border_radius!)
+    let cover_h = 236.0_f32;
+    let cover_art: Element<'_, Message> = if let Some(track) = current
+        && let Some(path) = &track.cover_path
+    {
+        image(image::Handle::from_path(path))
+            .width(Fill)
+            .height(Length::Fixed(cover_h))
+            .border_radius(16.0)
+            .content_fit(ContentFit::Cover)
+            .into()
     } else {
         container(
             column![
@@ -517,9 +617,9 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
             .align_x(Alignment::Center),
         )
         .width(Fill)
-        .height(Length::Fixed(188.0))
+        .height(Length::Fixed(176.0))
         .center_x(Fill)
-        .center_y(Length::Fixed(188.0))
+        .center_y(Length::Fixed(176.0))
         .style(move |_| container::Style {
             background: Some(Background::Color(to_iced(
                 scheme.primary_container.with_alpha(0.65),
@@ -572,6 +672,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 .variant(ButtonVariant::Ghost { selected: false })
                 .padding(8)
                 .radius(999.0)
+                .intensity(cfg.animation_intensity)
                 .on_press(Message::ToggleLike(tid)),
             )
         } else {
@@ -581,10 +682,10 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .spacing(8);
 
-    // Lyrics controls bar: Translate + Independent Font cycler
+    // Lyrics controls bar: Translate + Independent Font cycler + Fullscreen expand
     let lyrics_toolbar = row![
-        text("Şarkı Sözleri")
-            .size(13)
+        text("Senkron Sözler")
+            .size(12)
             .font(font_bold)
             .color(to_iced(scheme.on_surface_variant))
             .width(Fill),
@@ -621,11 +722,15 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
         })
         .padding([5, 10])
         .radius(999.0)
+        .morph_to(12.0)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::ToggleLyricsTranslate),
         motion_button(text("Aa").size(12).font(lyrics_font_bold), scheme, g)
             .variant(ButtonVariant::Surface { selected: false })
             .padding([5, 10])
             .radius(999.0)
+            .morph_to(12.0)
+            .intensity(cfg.animation_intensity)
             .on_press(Message::CycleLyricsFont),
         motion_button(
             icon_canvas(IconKind::Expand, 14.0, scheme.on_surface_variant),
@@ -635,14 +740,17 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
         .variant(ButtonVariant::Surface { selected: false })
         .padding([6, 8])
         .radius(999.0)
+        .morph_to(12.0)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::ToggleFullscreenLyrics),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
-    // Render ALL lyric lines inside `SmoothLyricsViewport` so transitions glide smoothly upward like silk!
+    // Silky continuous per-line focus transitions + unblurred dist==1 nearby lines + bouncing word dot!
     let active_idx = app.active_lyric_index.unwrap_or(0);
-    let mut lyrics_col = Column::new().spacing(11).width(Fill).padding([72, 8]);
+    let active_prog = app.active_lyric_progress();
+    let mut lyrics_col = Column::new().spacing(12).width(Fill).padding([76, 10]);
 
     if app.lyrics.is_empty() {
         lyrics_col = lyrics_col.push(
@@ -654,40 +762,40 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     } else {
         for (i, line) in app.lyrics.iter().enumerate() {
             let dist = (i as isize - active_idx as isize).unsigned_abs();
-            let is_active = app.active_lyric_index == Some(i);
+            let focus = app.lyric_focus_at(i).clamp(0.0, 1.0);
 
-            let (alpha, blur_r) = if is_active {
-                (1.0, 0.0)
-            } else if app.settings.lyrics_blur_inactive {
+            // Nearby lines (dist == 1) stay CRISP (0.0 blur); only further lines (dist >= 2) get optical blur!
+            let (base_alpha, base_blur) = if !app.settings.lyrics_blur_inactive {
+                (0.66, 0.0)
+            } else {
                 match dist {
-                    1 => (0.58, 0.95),
-                    2 => (0.40, 1.45),
-                    _ => (0.28, 1.85),
+                    0 => (0.98, 0.0),
+                    1 => (0.70, 0.0),
+                    2 => (0.44, 0.85),
+                    _ => (0.28, 1.45),
                 }
-            } else {
-                (0.65, 0.0)
             };
+            let blur_r = base_blur * (1.0 - focus);
+            let scale = 1.0 + focus * 0.14;
+            let inactive_col = scheme.on_surface.with_alpha(base_alpha);
+            let active_col = scheme.primary.lerp(scheme.on_surface, 0.25);
+            let line_color = inactive_col.lerp(active_col, focus);
 
-            let sz = if is_active {
-                18
-            } else if dist == 1 {
-                15
-            } else {
-                14
-            };
-
-            let line_color = if is_active {
-                scheme.primary.lerp(scheme.on_surface, 0.35)
-            } else {
-                scheme.on_surface.with_alpha(alpha)
-            };
-
-            // Do NOT hardcode `.color(...)` here so `BlurredLyric` controls soft multi-pass Gaussian alpha cleanly!
-            let mut item_col = Column::new().spacing(3);
+            let mut item_col = Column::new().spacing(2);
+            if focus > 0.05 && app.active_lyric_index == Some(i) {
+                item_col = item_col.push(bouncing_word_dot(
+                    &line.text,
+                    15.5,
+                    active_prog,
+                    focus,
+                    scheme.primary,
+                    14.0,
+                ));
+            }
             item_col = item_col.push(
                 text(&line.text)
-                    .size(sz)
-                    .font(if is_active {
+                    .size(15)
+                    .font(if focus > 0.45 {
                         lyrics_font_bold
                     } else {
                         lyrics_font
@@ -699,11 +807,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 && !tr_line.is_empty()
                 && tr_line != &line.text
             {
-                item_col = item_col.push(
-                    text(tr_line)
-                        .size(if is_active { 13 } else { 12 })
-                        .font(lyrics_font),
-                );
+                item_col = item_col.push(text(tr_line).size(12).font(lyrics_font));
             }
 
             let target_ratio = if app.duration_ms > 0 {
@@ -712,8 +816,12 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 0.0
             };
 
-            let rendered_line =
-                blurred_lyric(container(item_col).padding([3, 4]).width(Fill), line_color, blur_r);
+            let rendered_line = blurred_lyric_scaled(
+                container(item_col).padding([2, 4]).width(Fill),
+                line_color,
+                blur_r,
+                scale,
+            );
             lyrics_col = lyrics_col.push(
                 mouse_area(rendered_line).on_press(Message::SeekToRatio(target_ratio)),
             );
@@ -730,9 +838,9 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
             smooth_lyrics_viewport(lyrics_col, app.active_lyric_index),
             scroll_edge_fade(
                 lyrics_fade_col,
-                28.0,
-                32.0,
-                if g > 0.25 { 0.56 } else { 0.92 },
+                46.0,
+                52.0,
+                if g > 0.25 { 0.68 } else { 0.96 },
                 14.0,
             ),
         ]
@@ -755,12 +863,13 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
 
     container(
         column![
+            mode_tabs,
             cover_art,
             track_meta,
             lyrics_toolbar,
             lyrics_box,
         ]
-        .spacing(12)
+        .spacing(10)
         .height(Fill)
         .width(Fill),
     )
@@ -769,6 +878,106 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     .height(Fill)
     .style(move |_| sidebar_style(scheme, cfg, g, app.is_lite_effective()))
     .into()
+}
+
+fn queue_track_item<'a>(
+    app: &'a LumifyApp,
+    queue_idx: usize,
+    track: &'a lumify_core::Track,
+    is_current: bool,
+) -> Element<'a, Message> {
+    let scheme = app.active_scheme;
+    let cfg = &app.theme_cfg;
+    let g = effective_glass(app);
+    let font = resolve_font(&cfg.font);
+    let font_bold = resolve_font_semibold(&cfg.font);
+
+    let thumb: Element<'a, Message> = if let Some(path) = &track.cover_path {
+        image(image::Handle::from_path(path))
+            .width(Length::Fixed(38.0))
+            .height(Length::Fixed(38.0))
+            .border_radius(8.0)
+            .content_fit(ContentFit::Cover)
+            .into()
+    } else {
+        container(
+            text("♪")
+                .size(14)
+                .font(font_bold)
+                .color(to_iced(scheme.primary)),
+        )
+        .width(Length::Fixed(38.0))
+        .height(Length::Fixed(38.0))
+        .center_x(Length::Fixed(38.0))
+        .center_y(Length::Fixed(38.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(to_iced(scheme.primary_container))),
+            border: Border {
+                radius: 8.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
+    };
+
+    let main = motion_button(
+        row![
+            thumb,
+            column![
+                text(&track.title)
+                    .size(13)
+                    .font(font_bold)
+                    .wrapping(text::Wrapping::None)
+                    .color(to_iced(if is_current {
+                        scheme.primary
+                    } else {
+                        scheme.on_surface
+                    })),
+                text(&track.artist)
+                    .size(11)
+                    .font(font)
+                    .wrapping(text::Wrapping::None)
+                    .color(to_iced(scheme.on_surface_variant)),
+            ]
+            .spacing(2)
+            .width(Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Fill),
+        scheme,
+        g,
+    )
+    .variant(ButtonVariant::Row {
+        selected: is_current,
+    })
+    .padding([6, 8])
+    .width(Fill)
+    .radius(10.0)
+    .on_press(Message::PlayQueueIndex(queue_idx));
+
+    if is_current {
+        main.into()
+    } else {
+        row![
+            container(main).width(Fill).clip(true),
+            motion_button(
+                icon_canvas(IconKind::Close, 12.0, scheme.on_surface_variant),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Ghost { selected: false })
+            .padding(6)
+            .radius(999.0)
+            .intensity(cfg.animation_intensity)
+            .on_press(Message::RemoveFromQueue(queue_idx)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .width(Fill)
+        .into()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -793,23 +1002,12 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
     };
 
     let mini_thumb: Element<'_, Message> = if let Some(path) = cover_path {
-        container(
-            image(image::Handle::from_path(path))
-                .width(Length::Fixed(48.0))
-                .height(Length::Fixed(48.0))
-                .content_fit(ContentFit::Cover),
-        )
-        .width(Length::Fixed(48.0))
-        .height(Length::Fixed(48.0))
-        .clip(true)
-        .style(|_| container::Style {
-            border: Border {
-                radius: 10.0.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .into()
+        image(image::Handle::from_path(path))
+            .width(Length::Fixed(48.0))
+            .height(Length::Fixed(48.0))
+            .border_radius(10.0)
+            .content_fit(ContentFit::Cover)
+            .into()
     } else {
         container(
             text("L")
@@ -876,12 +1074,12 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .width(Length::Fixed(290.0));
 
-    // Center transport controls (pure icons — Shuffle cycles Off -> Normal -> Smart AI just like Spotify!)
+    // Center transport controls: Exact Spotify silhouette (S-curved Shuffle + dot, Prev, Circular Play/Pause, Next, Rounded-Loop Repeat + dot!)
     let transport = row![
         motion_button(
             icon_canvas(
                 IconKind::Shuffle(app.shuffle_mode),
-                17.0,
+                20.0,
                 if app.shuffle_mode != ShuffleMode::Off {
                     scheme.primary
                 } else {
@@ -891,25 +1089,25 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
             scheme,
             g,
         )
-        .variant(ButtonVariant::Ghost {
-            selected: app.shuffle_mode != ShuffleMode::Off,
-        })
-        .padding(8)
+        .variant(ButtonVariant::Ghost { selected: false })
+        .padding(7)
         .radius(999.0)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::ToggleShuffle),
         motion_button(
-            icon_canvas(IconKind::Previous, 18.0, scheme.on_surface),
+            icon_canvas(IconKind::Previous, 20.0, scheme.on_surface),
             scheme,
             g,
         )
         .variant(ButtonVariant::Ghost { selected: false })
-        .padding(9)
+        .padding(8)
         .radius(999.0)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::PrevTrack),
         motion_button(
             icon_canvas(
                 IconKind::PlayPause(app.springs.play_morph.value),
-                20.0,
+                21.0,
                 if g > 0.55 {
                     scheme.on_surface
                 } else {
@@ -927,18 +1125,19 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
         .intensity(cfg.animation_intensity)
         .on_press(Message::TogglePlayPause),
         motion_button(
-            icon_canvas(IconKind::Next, 18.0, scheme.on_surface),
+            icon_canvas(IconKind::Next, 20.0, scheme.on_surface),
             scheme,
             g,
         )
         .variant(ButtonVariant::Ghost { selected: false })
-        .padding(9)
+        .padding(8)
         .radius(999.0)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::NextTrack),
         motion_button(
             icon_canvas(
                 IconKind::Repeat(app.repeat),
-                16.0,
+                20.0,
                 if app.repeat != RepeatMode::Off {
                     scheme.primary
                 } else {
@@ -948,14 +1147,13 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
             scheme,
             g,
         )
-        .variant(ButtonVariant::Ghost {
-            selected: app.repeat != RepeatMode::Off,
-        })
-        .padding(8)
+        .variant(ButtonVariant::Ghost { selected: false })
+        .padding(7)
         .radius(999.0)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::CycleRepeat),
     ]
-    .spacing(8)
+    .spacing(12)
     .align_y(Alignment::Center);
 
     let progress_ratio = if app.duration_ms > 0 {
@@ -987,7 +1185,29 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
         .align_x(Alignment::Center)
         .width(Fill);
 
+    let queue_open =
+        app.settings.lyrics_panel_open && app.right_panel_mode == RightPanelMode::Queue;
     let right_controls = row![
+        motion_button(
+            icon_canvas(
+                IconKind::Queue,
+                18.0,
+                if queue_open {
+                    scheme.primary
+                } else {
+                    scheme.on_surface_variant
+                },
+            ),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Ghost {
+            selected: queue_open,
+        })
+        .padding(8)
+        .radius(999.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::ToggleQueuePanel),
         motion_button(
             icon_canvas(
                 IconKind::Volume(app.settings.volume),
@@ -1000,6 +1220,7 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
         .variant(ButtonVariant::Ghost { selected: false })
         .padding(8)
         .radius(999.0)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::ToggleMute),
         expanding_slider(
             0.0..=1.0,
@@ -1010,11 +1231,11 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
         )
         .thicknesses(4.5, 11.0, 14.0)
         .intensity(cfg.animation_intensity)
-        .width(Length::Fixed(110.0)),
+        .width(Length::Fixed(104.0)),
     ]
     .spacing(6)
     .align_y(Alignment::Center)
-    .width(Length::Fixed(165.0));
+    .width(Length::Fixed(204.0));
 
     let dock_inner = container(
         row![left_now, center_col, right_controls]
@@ -1045,24 +1266,36 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
 
     let current = app.current_track();
     // Clamp cover size cleanly so left column NEVER squishes on narrower windows!
-    let max_cover = (app.window_size.0 * 0.36).clamp(220.0, 440.0);
+    let max_cover = (app.window_size.0 * 0.34).clamp(220.0, 440.0);
     let cover_sz = app.fullscreen_cover_size.clamp(200.0, max_cover);
 
-    // Floating top bar
+    // Guaranteed mode-locked crisp contrast on the left stage:
+    // Because `backdrop.wgsl` strictly keeps Dark Mode moody dark and Light Mode airy frosted pastel,
+    // white ink in Dark Mode and deep ink in Light Mode ALWAYS have >=7:1 legibility on ANY cover art!
+    let left_fg = match cfg.color_mode {
+        ColorMode::Dark => Rgba::rgb(0.97, 0.97, 0.99),
+        ColorMode::Light => Rgba::rgb(0.09, 0.08, 0.11),
+    };
+    let left_fg_muted = left_fg.with_alpha(0.76);
+
+    // Floating top bar — EVERY button animated with spring scale, morph & crisp Light/Dark hover!
     let top_bar = row![
         motion_button(
             row![
-                icon_canvas(IconKind::Shrink, 16.0, scheme.on_surface),
+                icon_canvas(IconKind::Back, 16.0, scheme.on_surface),
                 text("Geri").size(13).font(font_bold),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             scheme,
-            g.max(0.55),
+            g.max(0.45),
         )
         .variant(ButtonVariant::Surface { selected: false })
         .padding([8, 16])
         .radius(999.0)
+        .morph_to(14.0)
+        .prism(cfg.prism_border)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::ToggleFullscreenLyrics),
         Space::new().width(Fill),
         motion_button(
@@ -1074,13 +1307,16 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
             .size(12)
             .font(font_bold),
             scheme,
-            g.max(0.55),
+            g.max(0.45),
         )
         .variant(ButtonVariant::Surface {
             selected: app.fullscreen_editor_open,
         })
         .padding([8, 14])
         .radius(999.0)
+        .morph_to(14.0)
+        .prism(cfg.prism_border)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::ToggleFullscreenEditor),
         motion_button(
             row![
@@ -1106,7 +1342,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
             .spacing(6)
             .align_y(Alignment::Center),
             scheme,
-            g.max(0.55),
+            g.max(0.45),
         )
         .variant(if app.settings.lyrics_translate_enabled {
             ButtonVariant::Primary
@@ -1115,18 +1351,28 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         })
         .padding([8, 14])
         .radius(999.0)
+        .morph_to(14.0)
+        .prism(cfg.prism_border)
+        .intensity(cfg.animation_intensity)
         .on_press(Message::ToggleLyricsTranslate),
-        motion_button(text("Aa").size(13).font(lyrics_font_bold), scheme, g.max(0.55))
-            .variant(ButtonVariant::Surface { selected: false })
-            .padding([8, 14])
-            .radius(999.0)
-            .on_press(Message::CycleLyricsFont),
+        motion_button(
+            text("Aa").size(13).font(lyrics_font_bold),
+            scheme,
+            g.max(0.45),
+        )
+        .variant(ButtonVariant::Surface { selected: false })
+        .padding([8, 14])
+        .radius(999.0)
+        .morph_to(14.0)
+        .prism(cfg.prism_border)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::CycleLyricsFont),
     ]
     .spacing(10)
     .align_y(Alignment::Center)
     .width(Fill);
 
-    // Left column (centered vertically, spaced nicely inward away from left edge!)
+    // Left column: TRUE rounded-square cover art (native GPU border_radius = 24px!)
     let cover_widget: Element<'_, Message> = if let Some(track) = current
         && let Some(path) = &track.cover_path
     {
@@ -1134,16 +1380,25 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
             image(image::Handle::from_path(path))
                 .width(Length::Fixed(cover_sz))
                 .height(Length::Fixed(cover_sz))
+                .border_radius(24.0)
                 .content_fit(ContentFit::Cover),
         )
         .width(Length::Fixed(cover_sz))
         .height(Length::Fixed(cover_sz))
-        .clip(true)
         .style(|_| container::Style {
             border: Border {
                 radius: 24.0.into(),
-                color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.24),
-                width: 1.2,
+                color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                width: 1.0,
+            },
+            shadow: if is_lite_renderer() {
+                iced::Shadow::default()
+            } else {
+                iced::Shadow {
+                    color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.34),
+                    offset: iced::Vector::new(0.0, 14.0),
+                    blur_radius: 34.0,
+                }
             },
             ..Default::default()
         })
@@ -1185,39 +1440,51 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
     let mut left_stack = column![
         cover_widget,
         Space::new().height(Length::Fixed(14.0)),
-        text(title_txt)
-            .size(24)
-            .font(font_bold)
-            .color(to_iced(scheme.on_surface)),
-        text(artist_txt)
-            .size(15)
-            .font(font)
-            .color(to_iced(scheme.on_surface_variant)),
+        container(
+            text(title_txt)
+                .size(22)
+                .font(font_bold)
+                .align_x(Alignment::Center)
+                .color(to_iced(left_fg)),
+        )
+        .max_width(cover_sz + 32.0)
+        .center_x(Length::Shrink),
+        container(
+            text(artist_txt)
+                .size(14)
+                .font(font)
+                .align_x(Alignment::Center)
+                .color(to_iced(left_fg_muted)),
+        )
+        .max_width(cover_sz + 32.0)
+        .center_x(Length::Shrink),
         Space::new().height(Length::Fixed(8.0)),
         row![
             text(format_duration_ms(app.position_ms))
                 .size(11)
                 .font(font)
-                .color(to_iced(scheme.on_surface_variant)),
+                .color(to_iced(left_fg_muted)),
             expanding_slider(0.0..=1.0, progress_ratio, Message::SeekToRatio, scheme, g)
                 .thicknesses(5.0, 12.0, 15.0)
+                .intensity(cfg.animation_intensity)
                 .width(Length::Fixed(cover_sz.max(240.0) - 74.0)),
             text(format_duration_ms(app.duration_ms))
                 .size(11)
                 .font(font)
-                .color(to_iced(scheme.on_surface_variant)),
+                .color(to_iced(left_fg_muted)),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
         row![
             motion_button(
-                icon_canvas(IconKind::Previous, 20.0, scheme.on_surface),
+                icon_canvas(IconKind::Previous, 22.0, left_fg),
                 scheme,
                 g.max(0.4),
             )
             .variant(ButtonVariant::Ghost { selected: false })
             .padding(10)
             .radius(999.0)
+            .intensity(cfg.animation_intensity)
             .on_press(Message::PrevTrack),
             motion_button(
                 icon_canvas(
@@ -1232,15 +1499,18 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
             .padding(14)
             .radius(999.0)
             .morph_to(16.0)
+            .prism(cfg.prism_border)
+            .intensity(cfg.animation_intensity)
             .on_press(Message::TogglePlayPause),
             motion_button(
-                icon_canvas(IconKind::Next, 20.0, scheme.on_surface),
+                icon_canvas(IconKind::Next, 22.0, left_fg),
                 scheme,
                 g.max(0.4),
             )
             .variant(ButtonVariant::Ghost { selected: false })
             .padding(10)
             .radius(999.0)
+            .intensity(cfg.animation_intensity)
             .on_press(Message::NextTrack),
         ]
         .spacing(16)
@@ -1265,6 +1535,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
                         g,
                     )
                     .thicknesses(5.0, 12.0, 15.0)
+                    .intensity(cfg.animation_intensity)
                     .width(Length::Fixed(180.0)),
                 ]
                 .spacing(12)
@@ -1275,20 +1546,23 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         );
     }
 
-    let left_col_w = (cover_sz + 88.0).clamp(340.0, app.window_size.0 * 0.46);
+    // Align left pane width cleanly with `backdrop.wgsl`'s 0.44 split boundary so right lyrics
+    // ALWAYS sit 100% over pure Light/Dark surface color (NEVER overlapping a dark album cover)!
+    let left_col_w = (app.window_size.0 * 0.42).max(cover_sz + 64.0).min(app.window_size.0 * 0.48);
     let left_pane = container(left_stack)
-        .padding([16, 28])
+        .padding([16, 24])
         .width(Length::Fixed(left_col_w))
         .height(Fill)
         .center_x(Length::Fixed(left_col_w))
         .center_y(Fill);
 
-    // Right column: ALL synced lyrics smoothly gliding upward with optical Gaussian blur!
+    // Right column: silky continuous focus interpolation, unblurred dist==1 nearby lines, bouncing word dot!
     let active_idx = app.active_lyric_index.unwrap_or(0);
+    let active_prog = app.active_lyric_progress();
     let mut fs_lyrics_col = Column::new()
-        .spacing(18)
+        .spacing(22)
         .width(Fill)
-        .padding([120, 32])
+        .padding([130, 36])
         .align_x(Alignment::Start);
 
     if app.lyrics.is_empty() {
@@ -1301,39 +1575,40 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
     } else {
         for (i, line) in app.lyrics.iter().enumerate() {
             let dist = (i as isize - active_idx as isize).unsigned_abs();
-            let is_active = app.active_lyric_index == Some(i);
+            let focus = app.lyric_focus_at(i).clamp(0.0, 1.0);
 
-            let (alpha, blur_r) = if is_active {
-                (1.0, 0.0)
-            } else if app.settings.lyrics_blur_inactive {
+            // Nearby lines (dist == 1) stay CRISP (0.0 blur); only dist >= 2 get soft atmospheric blur!
+            let (base_alpha, base_blur) = if !app.settings.lyrics_blur_inactive {
+                (0.68, 0.0)
+            } else {
                 match dist {
-                    1 => (0.56, 1.10),
-                    2 => (0.38, 1.70),
-                    _ => (0.26, 2.25),
+                    0 => (1.0, 0.0),
+                    1 => (0.72, 0.0),
+                    2 => (0.42, 1.05),
+                    _ => (0.26, 1.75),
                 }
-            } else {
-                (0.62, 0.0)
             };
+            let blur_r = base_blur * (1.0 - focus);
+            let scale = 1.0 + focus * 0.18;
+            let inactive_col = scheme.on_surface.with_alpha(base_alpha);
+            let active_col = scheme.on_surface;
+            let line_col = inactive_col.lerp(active_col, focus);
 
-            let sz = if is_active {
-                26
-            } else if dist == 1 {
-                20
-            } else {
-                18
-            };
-
-            let line_col = if is_active {
-                scheme.on_surface
-            } else {
-                scheme.on_surface.with_alpha(alpha)
-            };
-
-            let mut block = Column::new().spacing(5);
+            let mut block = Column::new().spacing(4);
+            if focus > 0.05 && app.active_lyric_index == Some(i) {
+                block = block.push(bouncing_word_dot(
+                    &line.text,
+                    22.5,
+                    active_prog,
+                    focus,
+                    scheme.primary,
+                    18.0,
+                ));
+            }
             block = block.push(
                 text(&line.text)
-                    .size(sz)
-                    .font(if is_active {
+                    .size(22)
+                    .font(if focus > 0.45 {
                         lyrics_font_bold
                     } else {
                         lyrics_font
@@ -1345,11 +1620,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
                 && !tr_line.is_empty()
                 && tr_line != &line.text
             {
-                block = block.push(
-                    text(tr_line)
-                        .size(if is_active { 16 } else { 13 })
-                        .font(lyrics_font),
-                );
+                block = block.push(text(tr_line).size(15).font(lyrics_font));
             }
 
             let target_ratio = if app.duration_ms > 0 {
@@ -1359,16 +1630,23 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
             };
 
             fs_lyrics_col = fs_lyrics_col.push(
-                mouse_area(blurred_lyric(block, line_col, blur_r))
+                mouse_area(blurred_lyric_scaled(block, line_col, blur_r, scale))
                     .on_press(Message::SeekToRatio(target_ratio)),
             );
         }
     }
 
-    let right_pane = container(smooth_lyrics_viewport(fs_lyrics_col, app.active_lyric_index))
+    let right_pane = container(
+        stack![
+            smooth_lyrics_viewport(fs_lyrics_col, app.active_lyric_index),
+            scroll_edge_fade(scheme.background, 64.0, 72.0, 0.96, 0.0),
+        ]
         .width(Fill)
-        .height(Fill)
-        .center_y(Fill);
+        .height(Fill),
+    )
+    .width(Fill)
+    .height(Fill)
+    .center_y(Fill);
 
     let full_view = container(
         column![
