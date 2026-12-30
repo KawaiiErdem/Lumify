@@ -70,12 +70,12 @@ pub fn demo_soundcheck_track() -> Track {
 
 pub fn demo_soundcheck_lrc() -> &'static str {
     "\
-[00:00.50]Lumify ses motoru hazir - saf Rust akisi basladi
-[00:04.20]Material 3 yuzeyleri nefes aliyor, her piksel dengede
-[00:08.50]Liquid Glass acildiginda isik kenarlarda kirilir
-[00:13.00]Yay fizigi her dokunusta canli tepki verir
-[00:17.50]Discord uzerinde canli sarki sozleri senkronize akar
-[00:22.00]Kendi muzik klasorunu ekle ya da servislerini bagla
+[00:00.50]Lumify ses motoru hazır — saf Rust akışı başladı
+[00:04.20]Lumi'nin ana rengi Sakura yumuşakça nefes alıyor
+[00:08.50]Müziğin ritmiyle arka plandaki bulanıklık dans eder
+[00:13.00]Yay fiziği her dokunuşta canlı ve yumuşak tepki verir
+[00:17.50]Discord üzerinde anlık şarkı sözleri senkronize akar
+[00:22.00]Kendi müzik klasörünü ekle veya servislerini bağla
 "
 }
 

@@ -6,8 +6,6 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-thiserror.workspace = true
 serde.workspace = true
 reqwest.workspace = true
-tracing.workspace = true
 lumify-core.workspace = true

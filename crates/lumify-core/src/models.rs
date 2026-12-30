@@ -146,6 +146,8 @@ impl Default for UpdaterConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub onboarding_completed: bool,
+    #[serde(default = "default_language")]
+    pub language: String,
     pub performance_mode: PerformanceMode,
     pub music_folders: Vec<String>,
     pub discord: DiscordConfig,
@@ -154,6 +156,10 @@ pub struct AppSettings {
     pub volume: f32,
     pub show_ram_telemetry: bool,
     pub downloads_dir: Option<String>,
+}
+
+fn default_language() -> String {
+    "tr".to_string()
 }
 
 impl Default for AppSettings {
@@ -170,13 +176,14 @@ impl Default for AppSettings {
 
         Self {
             onboarding_completed: false,
+            language: default_language(),
             performance_mode: PerformanceMode::Full,
             music_folders: folders,
             discord: DiscordConfig::default(),
             spotify: SpotifyAccountConfig::default(),
             updater: UpdaterConfig::default(),
             volume: 0.85,
-            show_ram_telemetry: true,
+            show_ram_telemetry: false,
             downloads_dir,
         }
     }

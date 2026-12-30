@@ -14,14 +14,24 @@ use lumify_core::{
     LumifyStore, PerformanceMode, PlaybackStatus, RepeatMode, current_process_memory,
 };
 use lumify_discord::DiscordPresenceManager;
+use lumify_i18n::Language;
 use lumify_lyrics::{active_line_at, parse_lrc};
 use lumify_providers::{demo_soundcheck_lrc, demo_soundcheck_track, scan_local_folders};
 use lumify_theme::{BackgroundSource, ColorMode, FontChoice, ThemeConfig, ThemeStyle};
 
 use crate::shaders::BackdropProgram;
-use crate::state::{LumifyApp, Message, NavTab, OnboardingStep, SpringBank, load_wallpaper_texture};
-use crate::style::to_iced;
+use crate::state::{
+    LumifyApp, Message, NavTab, OnboardingStep, SpringBank, StudioTab, load_wallpaper_texture,
+};
+use crate::style::{resolve_font, to_iced};
 use crate::views::{onboarding::view_onboarding, shell::view_shell};
+
+const FONT_FREDOKA_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Fredoka-SemiBold.ttf");
+const FONT_MPLUS_ROUNDED_MEDIUM: &[u8] =
+    include_bytes!("../assets/fonts/MPLUSRounded1c-Medium.ttf");
+const FONT_OUTFIT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Outfit-Regular.ttf");
+const FONT_OUTFIT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Outfit-Medium.ttf");
+const FONT_OUTFIT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Outfit-SemiBold.ttf");
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -44,30 +54,31 @@ fn main() -> iced::Result {
             std::env::set_var("ICED_BACKEND", "tiny-skia");
         }
     } else if !use_lite_backend && std::env::var_os("WGPU_POWER_PREFERENCE").is_none() {
-        // Prefer low-power/low-VRAM GPU allocation profile for strict memory discipline.
         unsafe {
             std::env::set_var("WGPU_POWER_PREFERENCE", "low");
         }
     }
 
-    iced::application(
-        move || boot(use_lite_backend),
-        update,
-        view,
-    )
-    .title(|app: &LumifyApp| {
-        if let Some(t) = app.current_track() {
-            format!("Lumify — {} - {}", t.title, t.artist)
-        } else {
-            "Lumify".to_string()
-        }
-    })
-    .subscription(subscription)
-    .theme(theme)
-    .window_size((1260.0, 810.0))
-    .centered()
-    .antialiasing(false)
-    .run()
+    iced::application(move || boot(use_lite_backend), update, view)
+        .title(|app: &LumifyApp| {
+            if let Some(t) = app.current_track() {
+                format!("Lumify — {} - {}", t.title, t.artist)
+            } else {
+                "Lumify".to_string()
+            }
+        })
+        .font(FONT_FREDOKA_SEMIBOLD)
+        .font(FONT_MPLUS_ROUNDED_MEDIUM)
+        .font(FONT_OUTFIT_REGULAR)
+        .font(FONT_OUTFIT_MEDIUM)
+        .font(FONT_OUTFIT_SEMIBOLD)
+        .default_font(resolve_font(&FontChoice::Outfit))
+        .subscription(subscription)
+        .theme(theme)
+        .window_size((1260.0, 810.0))
+        .centered()
+        .antialiasing(false)
+        .run()
 }
 
 fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
@@ -81,11 +92,13 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
         settings.performance_mode = PerformanceMode::UltraLite;
     }
 
+    let language = Language::from_code(&settings.language);
+
     let theme_cfg = store
         .as_ref()
         .and_then(|s| s.load_kv("theme_config_toml").ok().flatten())
         .and_then(|raw| ThemeConfig::from_toml(&raw).ok())
-        .unwrap_or_else(ThemeConfig::material3_default);
+        .unwrap_or_else(ThemeConfig::material3_sakura);
 
     let cover_dir = LumifyStore::default_data_dir().join("covers");
     let mut tracks = store
@@ -115,15 +128,15 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
         _ => None,
     };
 
-    let initial_glass = match theme_cfg.style {
-        ThemeStyle::Material3 => 0.0,
-        ThemeStyle::LiquidGlass => 1.0,
+    let initial_glass = if is_lite_runtime {
+        0.0
+    } else {
+        theme_cfg.target_glass_mix()
     };
     let scheme = theme_cfg.scheme();
     let audio = AudioEngine::spawn(settings.volume);
     let discord = DiscordPresenceManager::new(settings.discord.clone());
     let onboarding_active = !settings.onboarding_completed;
-    let seed_hex_input = theme_cfg.seed_hex.clone();
     let spotify_username_input = settings.spotify.username.clone().unwrap_or_default();
 
     let mut startup_tasks = Vec::new();
@@ -136,14 +149,15 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
     let app = LumifyApp {
         store,
         settings,
+        language,
         theme_cfg,
-        presets: ThemeConfig::builtin_presets(),
         active_scheme: scheme,
         target_scheme: scheme,
         springs: SpringBank::new(initial_glass),
         is_lite_runtime,
         pending_restart_for_mode: false,
         active_tab: NavTab::Library,
+        studio_tab: StudioTab::Surface,
         onboarding_active,
         onboarding_step: OnboardingStep::Welcome,
         audio,
@@ -163,7 +177,6 @@ fn boot(is_lite_runtime: bool) -> (LumifyApp, Task<Message>) {
         discord_preview: None,
         wallpaper,
         wallpaper_version: 1,
-        seed_hex_input,
         notice: None,
         latest_release: None,
         checking_updates: false,
@@ -186,11 +199,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             app.springs.step(dt, app.theme_cfg.animation_intensity);
 
-            // Smooth spring-like palette interpolation
             let color_t = (dt * 9.0).clamp(0.0, 1.0);
             app.active_scheme = app.active_scheme.lerp(app.target_scheme, color_t);
 
-            // Poll lightweight audio telemetry
             sync_audio_telemetry(app);
             Task::none()
         }
@@ -202,6 +213,18 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::SelectTab(tab) => {
             app.active_tab = tab;
             app.springs.press_pulse.impulse(6.5);
+            Task::none()
+        }
+        Message::SelectStudioTab(tab) => {
+            app.studio_tab = tab;
+            app.springs.press_pulse.impulse(5.0);
+            Task::none()
+        }
+        Message::SelectLanguage(lang) => {
+            app.language = lang;
+            app.settings.language = lang.code().to_string();
+            app.springs.press_pulse.impulse(5.0);
+            app.persist_all();
             Task::none()
         }
         Message::OnboardingNext => {
@@ -218,11 +241,6 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 app.springs.step_progress.set_target(prev.index() as f32);
                 app.springs.press_pulse.impulse(5.0);
             }
-            Task::none()
-        }
-        Message::OnboardingJump(step) => {
-            app.onboarding_step = step;
-            app.springs.step_progress.set_target(step.index() as f32);
             Task::none()
         }
         Message::CompleteOnboarding => {
@@ -320,7 +338,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::PickMusicFolder => Task::perform(
             async {
                 rfd::AsyncFileDialog::new()
-                    .set_title("Muzik Klasoru Sec")
+                    .set_title("Müzik Klasörü Seç")
                     .pick_folder()
                     .await
                     .map(|h| h.path().to_string_lossy().to_string())
@@ -333,16 +351,13 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 app.persist_all();
             }
             rescan_local_library(app);
-            app.notice = Some(format!("Klasor eklendi ve tarandi: {folder}"));
+            app.notice = Some(format!("Klasör eklendi: {folder}"));
             Task::none()
         }
         Message::MusicFolderPicked(None) => Task::none(),
         Message::RescanLibrary => {
             rescan_local_library(app);
-            app.notice = Some(format!(
-                "Kutuphane guncellendi: {} parca bulundu.",
-                app.tracks.len()
-            ));
+            app.notice = Some(format!("{} {}", app.tracks.len(), app.tr().tracks_indexed));
             Task::none()
         }
         Message::SpotifyUsernameChanged(v) => {
@@ -351,15 +366,11 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::ConnectSpotifyPremium => {
             let trimmed = app.spotify_username_input.trim();
-            if trimmed.is_empty() {
-                app.notice = Some("Lutfen Spotify Premium kullanici adini gir.".into());
-            } else {
+            if !trimmed.is_empty() {
                 app.settings.spotify.connected = true;
                 app.settings.spotify.username = Some(trimmed.to_string());
                 app.persist_all();
-                app.notice = Some(format!(
-                    "Spotify Premium profili kaydedildi ({trimmed}). Faz 2 librespot oturumu icin hazir."
-                ));
+                app.notice = Some(format!("Spotify Premium: {trimmed}"));
             }
             Task::none()
         }
@@ -367,27 +378,10 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.settings.spotify.connected = false;
             app.settings.spotify.username = None;
             app.persist_all();
-            app.notice = Some("Spotify Premium baglantisi kesildi.".into());
-            Task::none()
-        }
-        Message::ApplyPreset(idx) => {
-            if let Some(preset) = app.presets.get(idx).cloned() {
-                let existing_bg = match &app.theme_cfg.background {
-                    BackgroundSource::CustomImage(p) => Some(BackgroundSource::CustomImage(p.clone())),
-                    _ => None,
-                };
-                app.theme_cfg = preset;
-                if let Some(bg) = existing_bg {
-                    app.theme_cfg.background = bg;
-                }
-                app.seed_hex_input = app.theme_cfg.seed_hex.clone();
-                apply_theme_targets(app);
-                app.persist_all();
-            }
             Task::none()
         }
         Message::SetThemeStyle(style) => {
-            app.theme_cfg.style = style;
+            app.theme_cfg.apply_surface_style(style);
             app.springs.press_pulse.impulse(8.0);
             apply_theme_targets(app);
             app.persist_all();
@@ -402,13 +396,100 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.persist_all();
             Task::none()
         }
-        Message::SetSeedHex(hex) => {
-            app.seed_hex_input = hex.clone();
-            if lumify_theme::Rgba::from_hex(&hex).is_some() {
-                app.theme_cfg.seed_hex = hex;
-                apply_theme_targets(app);
-                app.persist_all();
+        Message::SetGlassRefraction(v) => {
+            app.theme_cfg.glass_refraction = v.clamp(0.0, 1.0);
+            if app.theme_cfg.style == ThemeStyle::Material3 && v > 0.05 {
+                app.theme_cfg.style = ThemeStyle::Custom;
             }
+            apply_theme_targets(app);
+            app.persist_all();
+            Task::none()
+        }
+        Message::SetGlassDispersion(v) => {
+            app.theme_cfg.glass_dispersion = v.clamp(0.0, 1.0);
+            app.persist_all();
+            Task::none()
+        }
+        Message::SetGlassRimGlow(v) => {
+            app.theme_cfg.glass_rim_glow = v.clamp(0.0, 1.0);
+            app.persist_all();
+            Task::none()
+        }
+        Message::SetGlassOpacity(v) => {
+            app.theme_cfg.glass_opacity = v.clamp(0.10, 0.96);
+            apply_theme_targets(app);
+            app.persist_all();
+            Task::none()
+        }
+        Message::SetBorderWidth(v) => {
+            app.theme_cfg.border_width = v.clamp(0.0, 2.5);
+            app.persist_all();
+            Task::none()
+        }
+        Message::SetCornerRadius(v) => {
+            app.theme_cfg.corner_radius = v.clamp(8.0, 30.0);
+            app.persist_all();
+            Task::none()
+        }
+        Message::SetAnimationIntensity(v) => {
+            app.theme_cfg.animation_intensity = v.clamp(0.4, 1.6);
+            app.springs.press_pulse.impulse(6.0);
+            app.persist_all();
+            Task::none()
+        }
+        Message::SelectPalette(idx) => {
+            app.theme_cfg.palette_index = idx;
+            app.theme_cfg.use_custom_palette = false;
+            app.springs.press_pulse.impulse(6.0);
+            apply_theme_targets(app);
+            app.persist_all();
+            Task::none()
+        }
+        Message::ToggleCustomPalette(enabled) => {
+            app.theme_cfg.use_custom_palette = enabled;
+            apply_theme_targets(app);
+            app.persist_all();
+            Task::none()
+        }
+        Message::CustomPrimaryChanged(hex) => {
+            app.theme_cfg.custom_palette.primary_hex = hex;
+            app.theme_cfg.use_custom_palette = true;
+            apply_theme_targets(app);
+            app.persist_all();
+            Task::none()
+        }
+        Message::CustomSecondaryChanged(hex) => {
+            app.theme_cfg.custom_palette.secondary_hex = hex;
+            app.theme_cfg.use_custom_palette = true;
+            apply_theme_targets(app);
+            app.persist_all();
+            Task::none()
+        }
+        Message::CustomTertiaryChanged(hex) => {
+            app.theme_cfg.custom_palette.tertiary_hex = hex;
+            app.theme_cfg.use_custom_palette = true;
+            apply_theme_targets(app);
+            app.persist_all();
+            Task::none()
+        }
+        Message::CustomBackgroundChanged(hex) => {
+            app.theme_cfg.custom_palette.background_hex = hex;
+            app.theme_cfg.use_custom_palette = true;
+            apply_theme_targets(app);
+            app.persist_all();
+            Task::none()
+        }
+        Message::CustomSurfaceChanged(hex) => {
+            app.theme_cfg.custom_palette.surface_hex = hex;
+            app.theme_cfg.use_custom_palette = true;
+            apply_theme_targets(app);
+            app.persist_all();
+            Task::none()
+        }
+        Message::SetBlurLayout(layout) => {
+            app.theme_cfg.blur_layout = layout;
+            app.springs.press_pulse.impulse(6.0);
+            app.persist_all();
             Task::none()
         }
         Message::SetBlur(v) => {
@@ -421,32 +502,38 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.persist_all();
             Task::none()
         }
-        Message::SetGlassRefraction(v) => {
-            app.theme_cfg.glass_refraction = v.clamp(0.0, 1.0);
+        Message::SetBlurAnchorX(v) => {
+            app.theme_cfg.blur_anchor_x = v.clamp(0.0, 1.0);
+            app.theme_cfg.blur_layout = lumify_theme::BlurLayout::CustomAnchor;
             app.persist_all();
             Task::none()
         }
-        Message::SetGlassOpacity(v) => {
-            app.theme_cfg.glass_opacity = v.clamp(0.10, 0.85);
+        Message::SetBlurAnchorY(v) => {
+            app.theme_cfg.blur_anchor_y = v.clamp(0.0, 1.0);
+            app.theme_cfg.blur_layout = lumify_theme::BlurLayout::CustomAnchor;
             app.persist_all();
             Task::none()
         }
-        Message::SetCornerRadius(v) => {
-            app.theme_cfg.corner_radius = v.clamp(8.0, 30.0);
+        Message::SetBlurSpread(v) => {
+            app.theme_cfg.blur_spread = v.clamp(0.15, 1.0);
             app.persist_all();
             Task::none()
         }
-        Message::SetAnimationIntensity(v) => {
-            app.theme_cfg.animation_intensity = v.clamp(0.5, 1.5);
-            app.springs.press_pulse.impulse(6.0);
+        Message::SetBlurMotionSpeed(v) => {
+            app.theme_cfg.blur_motion_speed = v.clamp(0.0, 2.0);
+            app.persist_all();
+            Task::none()
+        }
+        Message::SetMusicReactivity(v) => {
+            app.theme_cfg.music_reactivity = v.clamp(0.0, 1.5);
             app.persist_all();
             Task::none()
         }
         Message::PickBackgroundImage => Task::perform(
             async {
                 rfd::AsyncFileDialog::new()
-                    .set_title("Arka Plan Gorseli Sec")
-                    .add_filter("Gorseller", &["png", "jpg", "jpeg", "webp"])
+                    .set_title("Arka Plan Görseli Seç")
+                    .add_filter("Görseller", &["png", "jpg", "jpeg", "webp"])
                     .pick_file()
                     .await
                     .map(|h| h.path().to_string_lossy().to_string())
@@ -460,7 +547,6 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     app.wallpaper = Some(tex);
                     app.theme_cfg.background = BackgroundSource::CustomImage(path);
                     app.persist_all();
-                    app.notice = Some("Ozel arka plan gorseli yuklendi.".into());
                 }
                 Err(err) => {
                     app.notice = Some(err);
@@ -483,7 +569,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::PickCustomFont => Task::perform(
             async {
                 rfd::AsyncFileDialog::new()
-                    .set_title("Yazi Tipi Dosyasi Sec")
+                    .set_title("Yazı Tipi Dosyası Seç")
                     .add_filter("Font", &["ttf", "otf"])
                     .pick_file()
                     .await
@@ -502,14 +588,13 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 Ok(bytes) => {
                     app.theme_cfg.font = FontChoice::CustomFile {
                         path,
-                        family_name: family.clone(),
+                        family_name: family,
                     };
                     app.persist_all();
-                    app.notice = Some(format!("Ozel yazi tipi yuklendi: {family}"));
                     iced::font::load(bytes).map(Message::FontLoaded)
                 }
                 Err(err) => {
-                    app.notice = Some(format!("Font okunamadi: {err}"));
+                    app.notice = Some(format!("Font okunamadı: {err}"));
                     Task::none()
                 }
             }
@@ -526,10 +611,10 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 .and_then(|s| Ok(std::fs::write(&out_path, s)?))
             {
                 Ok(()) => {
-                    app.notice = Some(format!("Tema kaydedildi: {}", out_path.display()));
+                    app.notice = Some(format!("{}", out_path.display()));
                 }
                 Err(err) => {
-                    app.notice = Some(format!("Tema disa aktarilamadi: {err}"));
+                    app.notice = Some(format!("{err}"));
                 }
             }
             Task::none()
@@ -544,12 +629,6 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             app.pending_restart_for_mode = mode.is_lite() != app.is_lite_runtime;
             app.persist_all();
-            if app.pending_restart_for_mode {
-                app.notice = Some(
-                    "Cizici motoru (wgpu <-> tiny-skia) degisimi icin Ayarlar'dan yeniden baslatabilirsin."
-                        .into(),
-                );
-            }
             Task::none()
         }
         Message::RelaunchForRenderer => {
@@ -562,7 +641,6 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     return iced::exit();
                 }
             }
-            app.notice = Some("Yeniden baslatma basarisiz oldu, uygulamayi elle acabilirsin.".into());
             Task::none()
         }
         Message::ToggleDiscordEnabled(v) => {
@@ -590,7 +668,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 async move {
                     lumify_updater::check_for_updates(&repo, &ver)
                         .await
-                        .map_err(|e| format!("Guncelleme denetlenemedi: {e}"))
+                        .map_err(|e| format!("{e}"))
                 },
                 Message::UpdateCheckFinished,
             )
@@ -599,16 +677,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.checking_updates = false;
             match res {
                 Ok(info) => {
-                    app.latest_release = info.clone();
-                    if let Some(r) = info {
-                        app.notice = Some(if r.is_newer {
-                            format!("Yeni Lumify surumu hazir: {}", r.tag_name)
-                        } else {
-                            format!("Lumify guncel ({})", r.tag_name)
-                        });
-                    } else {
-                        app.notice = Some("Henuz yayinlanmis GitHub surumu bulunamadi.".into());
-                    }
+                    app.latest_release = info;
                 }
                 Err(err) => {
                     app.notice = Some(err);
@@ -637,7 +706,6 @@ fn start_track(app: &mut LumifyApp, idx: usize) {
     if track.source_uri == DEMO_SOUNDCHECK_URI {
         app.lyrics = parse_lrc(demo_soundcheck_lrc());
     } else {
-        // Check sidecar `.lrc` file next to the local audio file
         let lrc_path = PathBuf::from(&track.source_uri).with_extension("lrc");
         if let Ok(raw) = std::fs::read_to_string(&lrc_path) {
             app.lyrics = parse_lrc(&raw);
@@ -656,11 +724,13 @@ fn sync_audio_telemetry(app: &mut LumifyApp) {
     if snap.duration_ms > 0 {
         app.duration_ms = snap.duration_ms;
     }
-    app.springs.play_morph.set_target(if snap.status == PlaybackStatus::Playing {
-        1.0
-    } else {
-        0.0
-    });
+    app.springs
+        .play_morph
+        .set_target(if snap.status == PlaybackStatus::Playing {
+            1.0
+        } else {
+            0.0
+        });
     app.springs.audio_energy.set_target(snap.energy);
 
     if let Some(err) = snap.last_error {
@@ -716,10 +786,7 @@ fn apply_theme_targets(app: &mut LumifyApp) {
     let target_glass = if app.is_lite_effective() {
         0.0
     } else {
-        match app.theme_cfg.style {
-            ThemeStyle::Material3 => 0.0,
-            ThemeStyle::LiquidGlass => 1.0,
-        }
+        app.theme_cfg.target_glass_mix()
     };
     app.springs.glass_mix.set_target(target_glass);
 }
@@ -729,8 +796,8 @@ fn subscription(app: &LumifyApp) -> Subscription<Message> {
 
     let needs_frame_loop = app.springs.any_active()
         || app.active_scheme != app.target_scheme
-        || (!app.is_lite_effective() && app.playback_status == PlaybackStatus::Playing)
-        || (!app.is_lite_effective() && app.theme_cfg.style == ThemeStyle::LiquidGlass);
+        || (!app.is_lite_effective() && app.theme_cfg.blur_motion_speed > 0.01)
+        || (!app.is_lite_effective() && app.playback_status == PlaybackStatus::Playing);
 
     if needs_frame_loop {
         Subscription::batch([slow, window::frames().map(Message::FrameTick)])
@@ -771,6 +838,11 @@ fn view(app: &LumifyApp) -> Element<'_, Message> {
         darkness: app.theme_cfg.darkness,
         glass_mix: app.springs.glass_mix.value.clamp(0.0, 1.0),
         audio_energy: app.springs.audio_energy.value.clamp(0.0, 1.0),
+        blur_layout: app.theme_cfg.blur_layout,
+        anchor: [app.theme_cfg.blur_anchor_x, app.theme_cfg.blur_anchor_y],
+        blur_spread: app.theme_cfg.blur_spread,
+        motion_speed: app.theme_cfg.blur_motion_speed,
+        music_reactivity: app.theme_cfg.music_reactivity,
         primary: app.active_scheme.primary,
         secondary: app.active_scheme.secondary,
         tertiary: app.active_scheme.tertiary,

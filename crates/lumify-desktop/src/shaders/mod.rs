@@ -5,7 +5,7 @@ use iced::mouse;
 use iced::wgpu;
 use iced::widget::shader::{Action, Pipeline, Primitive, Program, Viewport};
 use iced::{Event, Rectangle};
-use lumify_theme::Rgba;
+use lumify_theme::{BlurLayout, Rgba};
 
 #[derive(Debug, Clone)]
 pub struct WallpaperTexture {
@@ -20,14 +20,17 @@ pub struct WallpaperTexture {
 struct BackdropUniforms {
     resolution: [f32; 2],
     image_size: [f32; 2],
+    anchor: [f32; 2],
     time: f32,
     blur_intensity: f32,
     darkness: f32,
     glass_mix: f32,
     has_wallpaper: f32,
     audio_energy: f32,
-    _pad0: f32,
-    _pad1: f32,
+    blur_layout: u32,
+    blur_spread: f32,
+    motion_speed: f32,
+    music_reactivity: f32,
     primary_color: [f32; 4],
     secondary_color: [f32; 4],
     tertiary_color: [f32; 4],
@@ -41,6 +44,11 @@ pub struct BackdropProgram {
     pub darkness: f32,
     pub glass_mix: f32,
     pub audio_energy: f32,
+    pub blur_layout: BlurLayout,
+    pub anchor: [f32; 2],
+    pub blur_spread: f32,
+    pub motion_speed: f32,
+    pub music_reactivity: f32,
     pub primary: Rgba,
     pub secondary: Rgba,
     pub tertiary: Rgba,
@@ -154,9 +162,14 @@ impl Pipeline for BackdropPipeline {
             ..Default::default()
         });
 
-        let (texture, texture_view) = create_rgba_texture(device, queue, 1, 1, &[20, 20, 24, 255]);
-        let bind_group =
-            create_backdrop_bind_group(device, &bind_group_layout, &uniform_buffer, &texture_view, &sampler);
+        let (texture, texture_view) = create_rgba_texture(device, queue, 1, 1, &[24, 17, 21, 255]);
+        let bind_group = create_backdrop_bind_group(
+            device,
+            &bind_group_layout,
+            &uniform_buffer,
+            &texture_view,
+            &sampler,
+        );
 
         Self {
             pipeline,
@@ -298,14 +311,17 @@ impl<Message> Program<Message> for BackdropProgram {
             uniforms: BackdropUniforms {
                 resolution: [bounds.width.max(1.0), bounds.height.max(1.0)],
                 image_size: img_size,
+                anchor: self.anchor,
                 time: self.time,
                 blur_intensity: self.blur_intensity,
                 darkness: self.darkness,
                 glass_mix: self.glass_mix,
                 has_wallpaper: has_wp,
                 audio_energy: self.audio_energy,
-                _pad0: 0.0,
-                _pad1: 0.0,
+                blur_layout: self.blur_layout.shader_id(),
+                blur_spread: self.blur_spread,
+                motion_speed: self.motion_speed,
+                music_reactivity: self.music_reactivity,
                 primary_color: self.primary.to_array(),
                 secondary_color: self.secondary.to_array(),
                 tertiary_color: self.tertiary.to_array(),
@@ -317,7 +333,7 @@ impl<Message> Program<Message> for BackdropProgram {
 }
 
 // ---------------------------------------------------------------------------
-// Optical Liquid Glass Surface Shader
+// Optical Surface / Liquid Glass Shader
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
@@ -328,11 +344,15 @@ struct GlassUniforms {
     corner_radius: f32,
     glass_mix: f32,
     refraction: f32,
+    dispersion: f32,
+    rim_glow: f32,
     opacity: f32,
+    border_width: f32,
     press_spring: f32,
     hover_spring: f32,
     time: f32,
-    _pad: f32,
+    _pad0: f32,
+    _pad1: f32,
     surface_color: [f32; 4],
     primary_color: [f32; 4],
     rim_color: [f32; 4],
@@ -343,7 +363,10 @@ pub struct LiquidGlassProgram {
     pub corner_radius: f32,
     pub glass_mix: f32,
     pub refraction: f32,
+    pub dispersion: f32,
+    pub rim_glow: f32,
     pub opacity: f32,
+    pub border_width: f32,
     pub press_spring: f32,
     pub time: f32,
     pub surface_color: Rgba,
@@ -463,6 +486,7 @@ impl Primitive for LiquidGlassPrimitive {
         let mut uniforms = self.uniforms;
         uniforms.size = [(bounds.width * scale).max(1.0), (bounds.height * scale).max(1.0)];
         uniforms.corner_radius *= scale;
+        uniforms.border_width *= scale;
         queue.write_buffer(&pipeline.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }
 
@@ -518,11 +542,15 @@ impl<Message> Program<Message> for LiquidGlassProgram {
                 corner_radius: self.corner_radius,
                 glass_mix: self.glass_mix,
                 refraction: self.refraction,
+                dispersion: self.dispersion,
+                rim_glow: self.rim_glow,
                 opacity: self.opacity,
+                border_width: self.border_width,
                 press_spring: self.press_spring,
                 hover_spring: if state.hovered { 1.0 } else { 0.0 },
                 time: self.time,
-                _pad: 0.0,
+                _pad0: 0.0,
+                _pad1: 0.0,
                 surface_color: self.surface_color.to_array(),
                 primary_color: self.primary_color.to_array(),
                 rim_color: self.rim_color.to_array(),

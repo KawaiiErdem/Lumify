@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/lumify-core",
+    "crates/lumify-i18n",
     "crates/lumify-theme",
     "crates/lumify-audio",
     "crates/lumify-providers",
@@ -37,6 +38,7 @@ rfd = "0.18.0"
 iced = { version = "0.14.0", features = ["wgpu", "tiny-skia", "tokio", "image", "svg", "canvas", "advanced", "crisp", "fira-sans"] }
 
 lumify-core = { path = "crates/lumify-core" }
+lumify-i18n = { path = "crates/lumify-i18n" }
 lumify-theme = { path = "crates/lumify-theme" }
 lumify-audio = { path = "crates/lumify-audio" }
 lumify-providers = { path = "crates/lumify-providers" }

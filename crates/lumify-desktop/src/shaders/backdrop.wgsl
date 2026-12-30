@@ -1,20 +1,28 @@
-// Lumify Full-Window Backdrop Shader
-// Supports:
-//  1) Custom user wallpaper (aspect-fill) with 16-tap Golden-Angle Poisson blur
-//  2) Editorial Material 3 / Liquid Glass organic mesh light-field when no wallpaper is set
-//  3) Configurable darkness (scrim dimming) & subtle dithering to eliminate 8-bit banding
+// Lumify Animated Music-Reactive Backdrop & Blur Placement Shader
+// Supports 8 animated spatial blur layouts in a single GPU pass with zero extra VRAM:
+//   0 = FullCanvas     (full-screen flowing blur)
+//   1 = CoverHalo      (animated halo around right cover art)
+//   2 = DualDiagonal   (upper-left soft blur + right cover counter-orbiting blur)
+//   3 = SplitStage     (calm left workspace, deep animated blur on right side)
+//   4 = AmbientFrame   (cinematic glow flowing inward from all 4 borders)
+//   5 = DockBloom      (light & blur rising from bottom player dock)
+//   6 = DriftingOrbs   (organic drifting silk clouds moving to the music)
+//   7 = CustomAnchor   (user-defined X/Y anchor + spread + speed + music reactivity)
 
 struct Uniforms {
     resolution: vec2<f32>,
     image_size: vec2<f32>,
+    anchor: vec2<f32>,
     time: f32,
     blur_intensity: f32,
     darkness: f32,
     glass_mix: f32,
     has_wallpaper: f32,
     audio_energy: f32,
-    _pad0: f32,
-    _pad1: f32,
+    blur_layout: u32,
+    blur_spread: f32,
+    motion_speed: f32,
+    music_reactivity: f32,
     primary_color: vec4<f32>,
     secondary_color: vec4<f32>,
     tertiary_color: vec4<f32>,
@@ -37,7 +45,6 @@ struct VertexOutput {
 
 @vertex
 fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
-    // Fullscreen triangle (3 vertices, zero vertex buffers needed)
     var pos = array<vec2<f32>, 3>(
         vec2<f32>(-1.0, -3.0),
         vec2<f32>(-1.0, 1.0),
@@ -68,15 +75,14 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-fn sample_blurred_wallpaper(uv: vec2<f32>) -> vec3<f32> {
+fn sample_blurred_wallpaper(uv: vec2<f32>, local_blur: f32) -> vec3<f32> {
     let base_uv = cover_uv(uv, u.resolution, u.image_size);
-    if (u.blur_intensity < 0.01) {
+    if (local_blur < 0.01) {
         return textureSample(wallpaper_tex, wallpaper_sampler, clamp(base_uv, vec2<f32>(0.002), vec2<f32>(0.998))).rgb;
     }
 
-    // 16-tap Golden-Angle Vogel disk blur (smooth isotropic blur at minimal texture bandwidth)
     let golden_angle = 2.39996323;
-    let radius_px = u.blur_intensity * u.blur_intensity * 42.0 + u.blur_intensity * 6.0;
+    let radius_px = local_blur * local_blur * 44.0 + local_blur * 6.0;
     let texel = vec2<f32>(1.0 / max(u.resolution.x, 1.0), 1.0 / max(u.resolution.y, 1.0));
     let jitter = hash12(uv * u.resolution) * 6.2831853;
 
@@ -95,54 +101,141 @@ fn sample_blurred_wallpaper(uv: vec2<f32>) -> vec3<f32> {
     return acc / max(weight_sum, 0.001);
 }
 
-fn editorial_ambient_field(uv: vec2<f32>) -> vec3<f32> {
-    let t = u.time * 0.18;
-    let breath = 1.0 + u.audio_energy * 0.14;
-
-    // Three organic softly drifting light lobes tuned to the Material 3 tonal palette
-    let p1 = vec2<f32>(0.22 + sin(t * 0.7) * 0.08, 0.24 + cos(t * 0.5) * 0.07);
-    let p2 = vec2<f32>(0.78 + cos(t * 0.6) * 0.09, 0.32 + sin(t * 0.8) * 0.08);
-    let p3 = vec2<f32>(0.50 + sin(t * 0.45) * 0.11, 0.82 + cos(t * 0.65) * 0.06);
-
+// Returns vec4(primary_weight, secondary_weight, tertiary_weight, blur_mask)
+fn evaluate_layout_field(uv: vec2<f32>) -> vec4<f32> {
+    let t = u.time * (0.22 + u.motion_speed * 0.55);
+    let beat = u.audio_energy * u.music_reactivity;
+    let breath = 1.0 + beat * 0.38;
+    let spread = (0.45 + u.blur_spread * 0.95) * breath;
     let aspect = vec2<f32>(u.resolution.x / max(u.resolution.y, 1.0), 1.0);
+
+    if (u.blur_layout == 1u) {
+        // CoverHalo: right cover centerpiece with breathing multi-ring halo
+        let c1 = vec2<f32>(0.74 + sin(t * 0.65) * 0.045, 0.43 + cos(t * 0.52) * 0.045);
+        let c2 = vec2<f32>(0.68 + cos(t * 0.50) * 0.06, 0.52 + sin(t * 0.60) * 0.05);
+        let d1 = length((uv - c1) * aspect);
+        let d2 = length((uv - c2) * aspect);
+        let w1 = exp(-d1 * d1 / (0.24 * spread));
+        let w2 = exp(-d2 * d2 / (0.34 * spread));
+        let w3 = exp(-d1 * d1 / (0.58 * spread)) * 0.55;
+        return vec4<f32>(w1, w2 * 0.85, w3, clamp(w1 + w2 * 0.6, 0.12, 1.0));
+    }
+
+    if (u.blur_layout == 2u) {
+        // DualDiagonal: gentle upper-left blur + animated cover-side blur on right
+        let tl = vec2<f32>(0.15 + sin(t * 0.55) * 0.05, 0.16 + cos(t * 0.48) * 0.045);
+        let rc = vec2<f32>(0.77 + cos(t * 0.62) * 0.055, 0.48 + sin(t * 0.58) * 0.06);
+        let br = vec2<f32>(0.62 + sin(t * 0.40) * 0.06, 0.78 + cos(t * 0.44) * 0.04);
+        let d_tl = length((uv - tl) * aspect);
+        let d_rc = length((uv - rc) * aspect);
+        let d_br = length((uv - br) * aspect);
+        let w1 = exp(-d_rc * d_rc / (0.26 * spread));
+        let w2 = exp(-d_tl * d_tl / (0.22 * spread)) * 0.92;
+        let w3 = exp(-d_br * d_br / (0.32 * spread)) * 0.55;
+        return vec4<f32>(w1 + w2 * 0.35, w2 + w1 * 0.25, w3, clamp(w1 + w2, 0.18, 1.0));
+    }
+
+    if (u.blur_layout == 3u) {
+        // SplitStage: clean calm left side, deep animated blur blooming on the right
+        let side_mask = smoothstep(0.32, 0.84, uv.x);
+        let p1 = vec2<f32>(0.78 + sin(t * 0.6) * 0.06, 0.38 + cos(t * 0.5) * 0.07);
+        let p2 = vec2<f32>(0.72 + cos(t * 0.5) * 0.07, 0.66 + sin(t * 0.65) * 0.06);
+        let d1 = length((uv - p1) * aspect);
+        let d2 = length((uv - p2) * aspect);
+        let w1 = exp(-d1 * d1 / (0.32 * spread)) * side_mask;
+        let w2 = exp(-d2 * d2 / (0.38 * spread)) * side_mask;
+        let w3 = side_mask * (0.24 + beat * 0.18);
+        return vec4<f32>(w1, w2, w3, clamp(side_mask * 0.95, 0.06, 1.0));
+    }
+
+    if (u.blur_layout == 4u) {
+        // AmbientFrame: soft cinematic border vignette glow
+        let edge_x = abs(uv.x - 0.5) * 2.0;
+        let edge_y = abs(uv.y - 0.5) * 2.0;
+        let border = smoothstep(0.36 / spread, 1.05, max(edge_x, edge_y));
+        let wave1 = 0.5 + 0.5 * sin(uv.x * 4.0 + t * 0.8);
+        let wave2 = 0.5 + 0.5 * cos(uv.y * 4.0 - t * 0.7);
+        let w1 = border * wave1 * (0.8 + beat * 0.35);
+        let w2 = border * wave2 * 0.85;
+        let w3 = border * (1.0 - wave1 * 0.5) * 0.6;
+        return vec4<f32>(w1, w2, w3, clamp(border * 0.95 + 0.15, 0.15, 1.0));
+    }
+
+    if (u.blur_layout == 5u) {
+        // DockBloom: rising warm blur from bottom player dock
+        let rise = exp(-pow(1.0 - uv.y, 2.0) / (0.22 * spread));
+        let sway = 0.5 + 0.5 * sin((uv.x - 0.5) * 3.8 + t * 0.75);
+        let w1 = rise * (0.65 + sway * 0.35) * (0.85 + beat * 0.35);
+        let w2 = rise * (1.0 - sway * 0.45) * 0.78;
+        let w3 = exp(-pow(1.0 - uv.y, 2.0) / (0.48 * spread)) * 0.35;
+        return vec4<f32>(w1, w2, w3, clamp(rise, 0.15, 1.0));
+    }
+
+    if (u.blur_layout == 6u) {
+        // DriftingOrbs: four freely gliding silk clouds reacting to music
+        let o1 = vec2<f32>(0.5 + sin(t * 0.55) * 0.32, 0.5 + cos(t * 0.42) * 0.28);
+        let o2 = vec2<f32>(0.5 + cos(t * 0.47 + 1.4) * 0.34, 0.5 + sin(t * 0.61) * 0.26);
+        let o3 = vec2<f32>(0.5 + sin(t * 0.39 + 2.8) * 0.30, 0.5 + cos(t * 0.53 + 1.1) * 0.30);
+        let d1 = length((uv - o1) * aspect);
+        let d2 = length((uv - o2) * aspect);
+        let d3 = length((uv - o3) * aspect);
+        let w1 = exp(-d1 * d1 / (0.22 * spread));
+        let w2 = exp(-d2 * d2 / (0.25 * spread));
+        let w3 = exp(-d3 * d3 / (0.28 * spread));
+        return vec4<f32>(w1, w2, w3, clamp(w1 + w2 + w3, 0.18, 1.0));
+    }
+
+    if (u.blur_layout == 7u) {
+        // CustomAnchor: user-controlled X/Y position + subtle orbital breathing
+        let orbit = vec2<f32>(sin(t * 0.7) * 0.035, cos(t * 0.55) * 0.035) * u.motion_speed;
+        let c = clamp(u.anchor + orbit, vec2<f32>(0.02), vec2<f32>(0.98));
+        let c_sec = clamp(vec2<f32>(1.0 - c.x, 1.0 - c.y) * 0.45 + c * 0.55, vec2<f32>(0.05), vec2<f32>(0.95));
+        let d1 = length((uv - c) * aspect);
+        let d2 = length((uv - c_sec) * aspect);
+        let w1 = exp(-d1 * d1 / (0.24 * spread));
+        let w2 = exp(-d2 * d2 / (0.36 * spread)) * 0.72;
+        let w3 = exp(-d1 * d1 / (0.55 * spread)) * 0.45;
+        return vec4<f32>(w1, w2, w3, clamp(w1 + w2 * 0.5, 0.12, 1.0));
+    }
+
+    // 0 = FullCanvas: balanced smooth full-window ambient field
+    let p1 = vec2<f32>(0.24 + sin(t * 0.55) * 0.09, 0.24 + cos(t * 0.45) * 0.08);
+    let p2 = vec2<f32>(0.78 + cos(t * 0.50) * 0.09, 0.34 + sin(t * 0.62) * 0.08);
+    let p3 = vec2<f32>(0.50 + sin(t * 0.40) * 0.11, 0.80 + cos(t * 0.52) * 0.07);
     let d1 = length((uv - p1) * aspect);
     let d2 = length((uv - p2) * aspect);
     let d3 = length((uv - p3) * aspect);
-
-    let spread = mix(0.65, 1.05, u.blur_intensity);
-    let w1 = exp(-d1 * d1 / (0.38 * spread * breath));
-    let w2 = exp(-d2 * d2 / (0.46 * spread));
-    let w3 = exp(-d3 * d3 / (0.52 * spread * breath));
-
-    // Material 3 stays restrained and tonal; Liquid Glass elevates atmospheric light depth
-    let intensity = mix(0.16, 0.44, u.glass_mix);
-
-    var col = u.surface_color.rgb;
-    col = mix(col, u.primary_color.rgb, clamp(w1 * intensity, 0.0, 0.58));
-    col = mix(col, u.secondary_color.rgb, clamp(w2 * intensity * 0.82, 0.0, 0.48));
-    col = mix(col, u.tertiary_color.rgb, clamp(w3 * intensity * 0.68, 0.0, 0.40));
-    return col;
+    let w1 = exp(-d1 * d1 / (0.36 * spread));
+    let w2 = exp(-d2 * d2 / (0.44 * spread));
+    let w3 = exp(-d3 * d3 / (0.50 * spread));
+    return vec4<f32>(w1, w2, w3, 1.0);
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let field = evaluate_layout_field(in.uv);
+    let beat_boost = 1.0 + u.audio_energy * u.music_reactivity * 0.35;
+    let glow_gain = mix(0.24, 0.54, u.glass_mix) * beat_boost;
+
     var color: vec3<f32>;
 
     if (u.has_wallpaper > 0.5) {
-        let wp = sample_blurred_wallpaper(in.uv);
-        // Apply configurable darkness/scrim toward tonal surface so typography stays crisp
+        let spatial_blur = u.blur_intensity * mix(0.22, 1.0, field.w);
+        let wp = sample_blurred_wallpaper(in.uv, spatial_blur);
         let scrim = clamp(u.darkness, 0.0, 0.94);
-        color = mix(wp, u.surface_color.rgb * 0.65, scrim);
-        // Soft ambient vignette around edges for depth
-        let edge_dist = length(in.uv - vec2<f32>(0.5, 0.5));
-        color *= 1.0 - smoothstep(0.45, 0.95, edge_dist) * 0.16;
+        color = mix(wp, u.surface_color.rgb * 0.72, scrim);
+        // Subtle reactive color mist layered gently on top of wallpaper
+        color = mix(color, u.primary_color.rgb, clamp(field.x * glow_gain * 0.32, 0.0, 0.30));
+        color = mix(color, u.secondary_color.rgb, clamp(field.y * glow_gain * 0.24, 0.0, 0.24));
     } else {
-        let field = editorial_ambient_field(in.uv);
-        let scrim = clamp(u.darkness * 0.42, 0.0, 0.55);
-        color = mix(field, u.surface_color.rgb, scrim);
+        var col = u.surface_color.rgb;
+        col = mix(col, u.primary_color.rgb, clamp(field.x * glow_gain, 0.0, 0.62));
+        col = mix(col, u.secondary_color.rgb, clamp(field.y * glow_gain * 0.85, 0.0, 0.50));
+        col = mix(col, u.tertiary_color.rgb, clamp(field.z * glow_gain * 0.72, 0.0, 0.42));
+        let scrim = clamp(u.darkness * 0.40, 0.0, 0.56);
+        color = mix(col, u.surface_color.rgb, scrim);
     }
 
-    // Fine dithering to prevent 8-bit gradient banding
     let dither = (hash12(in.uv * u.resolution + vec2<f32>(u.time * 13.0, 0.0)) - 0.5) / 255.0;
     color = clamp(color + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
 

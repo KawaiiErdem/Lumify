@@ -16,6 +16,7 @@ rfd.workspace = true
 iced.workspace = true
 bytemuck = { version = "1.21", features = ["derive"] }
 lumify-core.workspace = true
+lumify-i18n.workspace = true
 lumify-theme.workspace = true
 lumify-audio.workspace = true
 lumify-providers.workspace = true

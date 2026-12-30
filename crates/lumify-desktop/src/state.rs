@@ -8,7 +8,10 @@ use lumify_core::{
     RepeatMode, SyncedLyricLine, Track, current_process_memory,
 };
 use lumify_discord::{DiscordPresenceManager, PresenceSnapshot};
-use lumify_theme::{FontChoice, MaterialScheme, Spring, SpringConfig, ThemeConfig, ThemeStyle};
+use lumify_i18n::{Language, Strings, strings};
+use lumify_theme::{
+    BlurLayout, FontChoice, MaterialScheme, Spring, SpringConfig, ThemeConfig, ThemeStyle,
+};
 use lumify_updater::ReleaseInfo;
 
 use crate::shaders::WallpaperTexture;
@@ -17,58 +20,66 @@ use crate::shaders::WallpaperTexture;
 pub enum NavTab {
     Library,
     NowPlaying,
-    ThemeStudio,
+    Appearance,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StudioTab {
+    Surface,
+    Colors,
+    Backdrop,
+    Fonts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnboardingStep {
     Welcome,
+    Appearance,
     Sources,
-    ThemeLab,
-    Tour,
+    Ready,
 }
 
 impl OnboardingStep {
     pub fn index(self) -> usize {
         match self {
             Self::Welcome => 0,
-            Self::Sources => 1,
-            Self::ThemeLab => 2,
-            Self::Tour => 3,
+            Self::Appearance => 1,
+            Self::Sources => 2,
+            Self::Ready => 3,
         }
     }
 
     pub fn next(self) -> Option<Self> {
         match self {
-            Self::Welcome => Some(Self::Sources),
-            Self::Sources => Some(Self::ThemeLab),
-            Self::ThemeLab => Some(Self::Tour),
-            Self::Tour => None,
+            Self::Welcome => Some(Self::Appearance),
+            Self::Appearance => Some(Self::Sources),
+            Self::Sources => Some(Self::Ready),
+            Self::Ready => None,
         }
     }
 
     pub fn prev(self) -> Option<Self> {
         match self {
             Self::Welcome => None,
-            Self::Sources => Some(Self::Welcome),
-            Self::ThemeLab => Some(Self::Sources),
-            Self::Tour => Some(Self::ThemeLab),
+            Self::Appearance => Some(Self::Welcome),
+            Self::Sources => Some(Self::Appearance),
+            Self::Ready => Some(Self::Sources),
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    // Tick & Telemetry
     FrameTick(Instant),
     SlowTick,
 
-    // Navigation & Onboarding
+    // Navigation & Language & Onboarding
     SelectTab(NavTab),
+    SelectStudioTab(StudioTab),
+    SelectLanguage(Language),
     OnboardingNext,
     OnboardingPrev,
-    OnboardingJump(OnboardingStep),
     CompleteOnboarding,
     ReopenOnboarding,
 
@@ -93,20 +104,40 @@ pub enum Message {
     ConnectSpotifyPremium,
     DisconnectSpotifyPremium,
 
-    // Theme & Visual Studio
-    ApplyPreset(usize),
+    // Surface Theme & Glass / Custom Controls
     SetThemeStyle(ThemeStyle),
     ToggleColorMode,
-    SetSeedHex(String),
-    SetBlur(f32),
-    SetDarkness(f32),
     SetGlassRefraction(f32),
+    SetGlassDispersion(f32),
+    SetGlassRimGlow(f32),
     SetGlassOpacity(f32),
+    SetBorderWidth(f32),
     SetCornerRadius(f32),
     SetAnimationIntensity(f32),
+
+    // Independent 20 Color Palettes + Full Custom Colors
+    SelectPalette(usize),
+    ToggleCustomPalette(bool),
+    CustomPrimaryChanged(String),
+    CustomSecondaryChanged(String),
+    CustomTertiaryChanged(String),
+    CustomBackgroundChanged(String),
+    CustomSurfaceChanged(String),
+
+    // Backdrop & Animated Music-Reactive Blur Placement
+    SetBlurLayout(BlurLayout),
+    SetBlur(f32),
+    SetDarkness(f32),
+    SetBlurAnchorX(f32),
+    SetBlurAnchorY(f32),
+    SetBlurSpread(f32),
+    SetBlurMotionSpeed(f32),
+    SetMusicReactivity(f32),
     PickBackgroundImage,
     BackgroundImagePicked(Option<String>),
     ClearBackgroundImage,
+
+    // Fonts & Export
     SelectFont(FontChoice),
     PickCustomFont,
     CustomFontPicked(Option<String>),
@@ -163,8 +194,8 @@ impl SpringBank {
 pub struct LumifyApp {
     pub store: Option<LumifyStore>,
     pub settings: AppSettings,
+    pub language: Language,
     pub theme_cfg: ThemeConfig,
-    pub presets: Vec<ThemeConfig>,
     pub active_scheme: MaterialScheme,
     pub target_scheme: MaterialScheme,
     pub springs: SpringBank,
@@ -172,6 +203,7 @@ pub struct LumifyApp {
     pub is_lite_runtime: bool,
     pub pending_restart_for_mode: bool,
     pub active_tab: NavTab,
+    pub studio_tab: StudioTab,
     pub onboarding_active: bool,
     pub onboarding_step: OnboardingStep,
 
@@ -195,7 +227,6 @@ pub struct LumifyApp {
 
     pub wallpaper: Option<WallpaperTexture>,
     pub wallpaper_version: u64,
-    pub seed_hex_input: String,
     pub notice: Option<String>,
     pub latest_release: Option<ReleaseInfo>,
     pub checking_updates: bool,
@@ -206,6 +237,10 @@ pub struct LumifyApp {
 }
 
 impl LumifyApp {
+    pub fn tr(&self) -> &'static Strings {
+        strings(self.language)
+    }
+
     pub fn is_lite_effective(&self) -> bool {
         self.is_lite_runtime || self.settings.performance_mode.is_lite()
     }
@@ -255,9 +290,8 @@ impl LumifyApp {
     }
 }
 
-/// Loads and downscales a user wallpaper to max 1280px longest edge so VRAM stays low (~3-4 MB).
 pub fn load_wallpaper_texture(path: &Path, version: u64) -> Result<WallpaperTexture, String> {
-    let img = image::open(path).map_err(|e| format!("Gorsel acilamadi: {e}"))?;
+    let img = image::open(path).map_err(|e| format!("Görsel açılamadı: {e}"))?;
     let max_dim = 1280u32;
     let resized = if img.width() > max_dim || img.height() > max_dim {
         img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
