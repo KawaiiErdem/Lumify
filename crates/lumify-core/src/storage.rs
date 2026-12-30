@@ -95,6 +95,10 @@ impl LumifyStore {
                 ON play_history(played_at DESC);
             ",
         )?;
+        // Idempotent migration: add playlist cover_path column if missing on existing databases
+        let _ = self
+            .conn
+            .execute("ALTER TABLE playlists ADD COLUMN cover_path TEXT", []);
         Ok(())
     }
 
@@ -299,10 +303,19 @@ impl LumifyStore {
             .unwrap_or(0);
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO playlists (id, name, description, created_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description",
-            params![playlist.id, playlist.name, playlist.description, now],
+            "INSERT INTO playlists (id, name, description, cover_path, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                cover_path = COALESCE(excluded.cover_path, playlists.cover_path)",
+            params![
+                playlist.id,
+                playlist.name,
+                playlist.description,
+                playlist.cover_path,
+                now
+            ],
         )?;
         tx.execute(
             "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
@@ -323,18 +336,19 @@ impl LumifyStore {
 
     pub fn list_playlists(&self) -> Result<Vec<Playlist>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, description FROM playlists ORDER BY created_at DESC",
+            "SELECT id, name, description, cover_path FROM playlists ORDER BY created_at DESC",
         )?;
         let base_rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
             ))
         })?;
         let mut playlists = Vec::new();
         for row in base_rows {
-            let (id, name, description) = row?;
+            let (id, name, description, cover_path) = row?;
             let mut tstmt = self.conn.prepare(
                 "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC",
             )?;
@@ -347,9 +361,18 @@ impl LumifyStore {
                 name,
                 description,
                 track_ids: tids,
+                cover_path,
             });
         }
         Ok(playlists)
+    }
+
+    pub fn update_playlist_cover(&self, playlist_id: &str, cover_path: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE playlists SET cover_path = ?2 WHERE id = ?1",
+            params![playlist_id, cover_path],
+        )?;
+        Ok(())
     }
 
     pub fn delete_playlist(&self, playlist_id: &str) -> Result<()> {

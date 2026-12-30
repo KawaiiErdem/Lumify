@@ -571,3 +571,362 @@ impl<Message> Program<Message> for LiquidGlassProgram {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Dedicated Right-Panel Cover Bleed Shader + Lumiya Modal Frosted Blur Shader
+// (Each uses its own Pipeline singleton so textures/uniforms NEVER collide!)
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct CoverBleedUniforms {
+    resolution: [f32; 2],
+    image_size: [f32; 2],
+    corner_radius: f32,
+    has_image: f32,
+    fade: f32,
+    mode: u32,
+    surface_color: [f32; 4],
+    primary_color: [f32; 4],
+    secondary_color: [f32; 4],
+}
+
+fn create_cover_bleed_pipeline_parts(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    format: wgpu::TextureFormat,
+    label_prefix: &str,
+) -> (
+    wgpu::RenderPipeline,
+    wgpu::Buffer,
+    wgpu::BindGroupLayout,
+    wgpu::BindGroup,
+    wgpu::Sampler,
+    wgpu::Texture,
+) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label_prefix),
+        source: wgpu::ShaderSource::Wgsl(include_str!("cover_bleed.wgsl").into()),
+    });
+
+    let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label_prefix),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label_prefix),
+        bind_group_layouts: &[&bind_group_layout],
+        push_constant_ranges: &[],
+    });
+
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label_prefix),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    });
+
+    let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label_prefix),
+        size: std::mem::size_of::<CoverBleedUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(label_prefix),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        ..Default::default()
+    });
+
+    let (texture, view) = create_rgba_texture(device, queue, 1, 1, &[24, 17, 21, 255]);
+    let bind_group =
+        create_backdrop_bind_group(device, &bind_group_layout, &uniform_buffer, &view, &sampler);
+
+    (
+        pipeline,
+        uniform_buffer,
+        bind_group_layout,
+        bind_group,
+        sampler,
+        texture,
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct CoverBleedProgram {
+    pub corner_radius: f32,
+    pub surface_color: Rgba,
+    pub primary_color: Rgba,
+    pub secondary_color: Rgba,
+    pub cover: Option<WallpaperTexture>,
+}
+
+#[derive(Debug)]
+pub struct CoverBleedPrimitive {
+    uniforms: CoverBleedUniforms,
+    cover: Option<WallpaperTexture>,
+}
+
+pub struct CoverBleedPipeline {
+    pipeline: wgpu::RenderPipeline,
+    uniform_buffer: wgpu::Buffer,
+    bind_group_layout: wgpu::BindGroupLayout,
+    bind_group: wgpu::BindGroup,
+    sampler: wgpu::Sampler,
+    _texture: wgpu::Texture,
+    uploaded_version: u64,
+}
+
+impl Pipeline for CoverBleedPipeline {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let (pipeline, uniform_buffer, bind_group_layout, bind_group, sampler, texture) =
+            create_cover_bleed_pipeline_parts(device, queue, format, "lumify.cover_bleed");
+        Self {
+            pipeline,
+            uniform_buffer,
+            bind_group_layout,
+            bind_group,
+            sampler,
+            _texture: texture,
+            uploaded_version: 0,
+        }
+    }
+}
+
+impl Primitive for CoverBleedPrimitive {
+    type Pipeline = CoverBleedPipeline;
+
+    fn prepare(
+        &self,
+        pipeline: &mut Self::Pipeline,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bounds: &Rectangle,
+        viewport: &Viewport,
+    ) {
+        if let Some(tex) = &self.cover
+            && tex.version != pipeline.uploaded_version
+            && tex.rgba.len() == (tex.width * tex.height * 4) as usize
+        {
+            let (gpu_tex, view) = create_rgba_texture(device, queue, tex.width, tex.height, &tex.rgba);
+            pipeline.bind_group = create_backdrop_bind_group(
+                device,
+                &pipeline.bind_group_layout,
+                &pipeline.uniform_buffer,
+                &view,
+                &pipeline.sampler,
+            );
+            pipeline._texture = gpu_tex;
+            pipeline.uploaded_version = tex.version;
+        }
+        let scale = viewport.scale_factor();
+        let mut u = self.uniforms;
+        u.resolution = [(bounds.width * scale).max(1.0), (bounds.height * scale).max(1.0)];
+        u.corner_radius *= scale;
+        queue.write_buffer(&pipeline.uniform_buffer, 0, bytemuck::bytes_of(&u));
+    }
+
+    fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
+        render_pass.set_pipeline(&pipeline.pipeline);
+        render_pass.set_bind_group(0, &pipeline.bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+        true
+    }
+}
+
+impl<Message> Program<Message> for CoverBleedProgram {
+    type State = ();
+    type Primitive = CoverBleedPrimitive;
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _cursor: mouse::Cursor,
+        bounds: Rectangle,
+    ) -> Self::Primitive {
+        let (has_image, img_size) = match &self.cover {
+            Some(c) => (1.0, [c.width as f32, c.height as f32]),
+            None => (0.0, [1.0, 1.0]),
+        };
+        CoverBleedPrimitive {
+            uniforms: CoverBleedUniforms {
+                resolution: [bounds.width.max(1.0), bounds.height.max(1.0)],
+                image_size: img_size,
+                corner_radius: self.corner_radius,
+                has_image,
+                fade: 1.0,
+                mode: 0,
+                surface_color: self.surface_color.to_array(),
+                primary_color: self.primary_color.to_array(),
+                secondary_color: self.secondary_color.to_array(),
+            },
+            cover: self.cover.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ModalBlurProgram {
+    pub fade: f32,
+    pub surface_color: Rgba,
+    pub primary_color: Rgba,
+    pub secondary_color: Rgba,
+    pub snapshot: Option<WallpaperTexture>,
+}
+
+#[derive(Debug)]
+pub struct ModalBlurPrimitive {
+    uniforms: CoverBleedUniforms,
+    snapshot: Option<WallpaperTexture>,
+}
+
+pub struct ModalBlurPipeline {
+    pipeline: wgpu::RenderPipeline,
+    uniform_buffer: wgpu::Buffer,
+    bind_group_layout: wgpu::BindGroupLayout,
+    bind_group: wgpu::BindGroup,
+    sampler: wgpu::Sampler,
+    _texture: wgpu::Texture,
+    uploaded_version: u64,
+}
+
+impl Pipeline for ModalBlurPipeline {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let (pipeline, uniform_buffer, bind_group_layout, bind_group, sampler, texture) =
+            create_cover_bleed_pipeline_parts(device, queue, format, "lumify.modal_blur");
+        Self {
+            pipeline,
+            uniform_buffer,
+            bind_group_layout,
+            bind_group,
+            sampler,
+            _texture: texture,
+            uploaded_version: 0,
+        }
+    }
+}
+
+impl Primitive for ModalBlurPrimitive {
+    type Pipeline = ModalBlurPipeline;
+
+    fn prepare(
+        &self,
+        pipeline: &mut Self::Pipeline,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bounds: &Rectangle,
+        viewport: &Viewport,
+    ) {
+        if let Some(tex) = &self.snapshot
+            && tex.version != pipeline.uploaded_version
+            && tex.rgba.len() == (tex.width * tex.height * 4) as usize
+        {
+            let (gpu_tex, view) = create_rgba_texture(device, queue, tex.width, tex.height, &tex.rgba);
+            pipeline.bind_group = create_backdrop_bind_group(
+                device,
+                &pipeline.bind_group_layout,
+                &pipeline.uniform_buffer,
+                &view,
+                &pipeline.sampler,
+            );
+            pipeline._texture = gpu_tex;
+            pipeline.uploaded_version = tex.version;
+        }
+        let scale = viewport.scale_factor();
+        let mut u = self.uniforms;
+        u.resolution = [(bounds.width * scale).max(1.0), (bounds.height * scale).max(1.0)];
+        queue.write_buffer(&pipeline.uniform_buffer, 0, bytemuck::bytes_of(&u));
+    }
+
+    fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
+        render_pass.set_pipeline(&pipeline.pipeline);
+        render_pass.set_bind_group(0, &pipeline.bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+        true
+    }
+}
+
+impl<Message> Program<Message> for ModalBlurProgram {
+    type State = ();
+    type Primitive = ModalBlurPrimitive;
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _cursor: mouse::Cursor,
+        bounds: Rectangle,
+    ) -> Self::Primitive {
+        let (has_image, img_size) = match &self.snapshot {
+            Some(c) => (1.0, [c.width as f32, c.height as f32]),
+            None => (0.0, [1.0, 1.0]),
+        };
+        ModalBlurPrimitive {
+            uniforms: CoverBleedUniforms {
+                resolution: [bounds.width.max(1.0), bounds.height.max(1.0)],
+                image_size: img_size,
+                corner_radius: 0.0,
+                has_image,
+                fade: self.fade,
+                mode: 1,
+                surface_color: self.surface_color.to_array(),
+                primary_color: self.primary_color.to_array(),
+                secondary_color: self.secondary_color.to_array(),
+            },
+            snapshot: self.snapshot.clone(),
+        }
+    }
+}

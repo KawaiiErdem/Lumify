@@ -5,7 +5,7 @@ use iced::{Alignment, Background, Border, ContentFit, Element, Fill, Length};
 use lumify_core::{RepeatMode, ShuffleMode, format_duration_ms};
 use lumify_theme::{ColorMode, Rgba, ThemeStyle};
 
-use crate::shaders::LiquidGlassProgram;
+use crate::shaders::{CoverBleedProgram, LiquidGlassProgram, ModalBlurProgram};
 use crate::state::{LumifyApp, Message, NavTab, RightPanelMode, SettingsTab};
 use crate::style::{
     input_style, is_lite_renderer, lumi_studio_font, lumify_brand_font, resolve_font,
@@ -327,24 +327,36 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
     for pl in app.playlists.iter().take(4) {
         let sel = app.selected_playlist_id.as_deref() == Some(pl.id.as_str())
             && app.active_tab == NavTab::Library;
-        pl_col = pl_col.push(
-            motion_button(
-                icon_canvas(
-                    IconKind::Playlist,
-                    18.0,
-                    if sel {
-                        scheme.primary
-                    } else {
-                        scheme.on_surface_variant
-                    },
-                ),
-                scheme,
-                g,
+        let cov_opt = pl.cover_path.clone().or_else(|| {
+            pl.track_ids
+                .iter()
+                .find_map(|tid| app.tracks.iter().find(|t| &t.id == tid)?.cover_path.clone())
+        });
+        let item_visual: Element<'_, Message> = if let Some(cpath) = cov_opt {
+            image(image::Handle::from_path(cpath))
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0))
+                .border_radius(9.0)
+                .content_fit(ContentFit::Cover)
+                .into()
+        } else {
+            icon_canvas(
+                IconKind::Playlist,
+                18.0,
+                if sel {
+                    scheme.primary
+                } else {
+                    scheme.on_surface_variant
+                },
             )
-            .variant(ButtonVariant::Ghost { selected: sel })
-            .padding(10)
-            .radius(14.0)
-            .on_press(Message::SelectPlaylist(Some(pl.id.clone()))),
+        };
+        pl_col = pl_col.push(
+            motion_button(item_visual, scheme, g)
+                .variant(ButtonVariant::Ghost { selected: sel })
+                .padding(if pl.cover_path.is_some() { 4 } else { 8 })
+                .radius(12.0)
+                .intensity(cfg.animation_intensity)
+                .on_press(Message::SelectPlaylist(Some(pl.id.clone()))),
         );
     }
 
@@ -363,6 +375,7 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
     .padding([12, 10])
     .width(Length::Fixed(68.0))
     .height(Fill)
+    .clip(true)
     .style(move |_| sidebar_style(scheme, cfg, g, app.is_lite_effective()))
     .into()
 }
@@ -492,13 +505,14 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
         .on_press(Message::SetRightPanelMode(RightPanelMode::Queue)),
         Space::new().width(Fill),
         motion_button(
-            icon_canvas(IconKind::Close, 14.0, scheme.on_surface_variant),
+            icon_canvas(IconKind::Close, 13.0, scheme.on_surface),
             scheme,
             g,
         )
-        .variant(ButtonVariant::Ghost { selected: false })
-        .padding(6)
+        .variant(ButtonVariant::Surface { selected: false })
+        .padding(7)
         .radius(999.0)
+        .morph_to(10.0)
         .intensity(cfg.animation_intensity)
         .on_press(Message::ToggleLyricsPanel),
     ]
@@ -586,26 +600,79 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
         .padding(16)
         .width(Length::Fixed(panel_w))
         .height(Fill)
+        .clip(true)
         .style(move |_| sidebar_style(scheme, cfg, g, app.is_lite_effective()))
         .into();
     }
 
-    // Non-scaling symmetrical rounded-square album cover art (native GPU border_radius!)
-    let cover_h = 236.0_f32;
-    let cover_art: Element<'_, Message> = if let Some(track) = current
+    // FULL-BLEED TOP ALBUM COVER HERO (exact 1:1 width match = 324x324, ZERO overhang in GPU or Lite!)
+    let hero_h = panel_w;
+    let is_manga = cfg.style == ThemeStyle::MangaPaper;
+    let panel_corner_r = if is_manga { 6.0 } else { cfg.corner_radius + 2.0 };
+    let panel_bg_alpha = if is_manga {
+        0.97
+    } else {
+        0.92 + (cfg.glass_opacity.clamp(0.12, 0.58) - 0.92) * g
+    };
+
+    let (title_txt, artist_txt, track_id_opt) = match current {
+        Some(t) => (t.title.as_str(), t.artist.as_str(), Some(t.id.clone())),
+        None => ("Şarkı seç", "Lumify", None),
+    };
+    let liked = track_id_opt
+        .as_deref()
+        .is_some_and(|id| app.is_liked(id));
+
+    let hero_bg: Element<'_, Message> = if !is_lite_renderer() && !app.is_lite_effective() {
+        // Real 16-tap GPU Gaussian bottom blur + seamless color bleed into panel surface!
+        shader(CoverBleedProgram {
+            corner_radius: panel_corner_r,
+            surface_color: scheme.surface_container_low.with_alpha(panel_bg_alpha),
+            primary_color: scheme.primary,
+            secondary_color: scheme.secondary,
+            cover: app.active_cover_texture.clone(),
+        })
+        .width(Fill)
+        .height(Length::Fixed(hero_h))
+        .into()
+    } else if let Some(track) = current
         && let Some(path) = &track.cover_path
     {
-        image(image::Handle::from_path(path))
+        // Ultra-Lite mode: full-bleed top cover + smooth multi-stop bottom color bleed gradient
+        let bleed_grad = container(Space::new().width(Fill).height(Length::Fixed(hero_h)))
             .width(Fill)
-            .height(Length::Fixed(cover_h))
-            .border_radius(16.0)
-            .content_fit(ContentFit::Cover)
-            .into()
+            .height(Length::Fixed(hero_h))
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                        .add_stop(0.0, to_iced(scheme.surface_container_low.with_alpha(0.24)))
+                        .add_stop(0.42, iced::Color::TRANSPARENT)
+                        .add_stop(0.70, to_iced(scheme.surface_container_low.with_alpha(0.78)))
+                        .add_stop(0.88, to_iced(scheme.surface_container_low))
+                        .add_stop(1.0, to_iced(scheme.surface_container_low)),
+                ))),
+                ..Default::default()
+            });
+        stack![
+            container(
+                image(image::Handle::from_path(path))
+                    .width(Fill)
+                    .height(Length::Fixed(hero_h))
+                    .content_fit(ContentFit::Cover),
+            )
+            .width(Fill)
+            .height(Length::Fixed(hero_h))
+            .clip(true),
+            bleed_grad,
+        ]
+        .width(Fill)
+        .height(Length::Fixed(hero_h))
+        .into()
     } else {
         container(
             column![
                 text("Lumify")
-                    .size(40)
+                    .size(44)
                     .font(lumify_brand_font())
                     .color(to_iced(scheme.primary)),
                 text("Lumi Studio")
@@ -617,34 +684,24 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
             .align_x(Alignment::Center),
         )
         .width(Fill)
-        .height(Length::Fixed(176.0))
+        .height(Length::Fixed(hero_h))
         .center_x(Fill)
-        .center_y(Length::Fixed(176.0))
+        .center_y(Length::Fixed(hero_h))
         .style(move |_| container::Style {
-            background: Some(Background::Color(to_iced(
-                scheme.primary_container.with_alpha(0.65),
+            background: Some(Background::Gradient(iced::Gradient::Linear(
+                iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                    .add_stop(0.0, to_iced(scheme.primary_container.with_alpha(0.65)))
+                    .add_stop(1.0, to_iced(scheme.surface_container_low)),
             ))),
-            border: Border {
-                radius: 16.0.into(),
-                ..Default::default()
-            },
             ..Default::default()
         })
         .into()
     };
 
-    let (title_txt, artist_txt, track_id_opt) = match current {
-        Some(t) => (t.title.as_str(), t.artist.as_str(), Some(t.id.clone())),
-        None => ("Şarkı seç", "Lumify", None),
-    };
-    let liked = track_id_opt
-        .as_deref()
-        .is_some_and(|id| app.is_liked(id));
-
     let track_meta = row![
         column![
             text(title_txt)
-                .size(16)
+                .size(17)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface)),
             text(artist_txt)
@@ -681,6 +738,29 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     ]
     .align_y(Alignment::Center)
     .spacing(8);
+
+    // Overlay floating tabs at top + title/artist melting smoothly over the lower blurred color bleed!
+    let hero_overlay = container(
+        column![
+            mode_tabs,
+            Space::new().height(Fill),
+            track_meta,
+        ]
+        .width(Fill)
+        .height(Fill),
+    )
+    .padding(iced::Padding {
+        top: 12.0,
+        right: 14.0,
+        bottom: 10.0,
+        left: 14.0,
+    })
+    .width(Fill)
+    .height(Length::Fixed(hero_h));
+
+    let full_bleed_hero = stack![hero_bg, hero_overlay]
+        .width(Fill)
+        .height(Length::Fixed(hero_h));
 
     // Lyrics controls bar: Translate + Independent Font cycler + Fullscreen expand
     let lyrics_toolbar = row![
@@ -863,19 +943,30 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
 
     container(
         column![
-            mode_tabs,
-            cover_art,
-            track_meta,
-            lyrics_toolbar,
-            lyrics_box,
+            full_bleed_hero,
+            container(
+                column![lyrics_toolbar, lyrics_box]
+                    .spacing(10)
+                    .height(Fill)
+                    .width(Fill),
+            )
+            .padding(iced::Padding {
+                top: 4.0,
+                right: 14.0,
+                bottom: 14.0,
+                left: 14.0,
+            })
+            .width(Fill)
+            .height(Fill),
         ]
-        .spacing(10)
+        .spacing(0)
         .height(Fill)
         .width(Fill),
     )
-    .padding(16)
+    .padding(0)
     .width(Length::Fixed(panel_w))
     .height(Fill)
+    .clip(true)
     .style(move |_| sidebar_style(scheme, cfg, g, app.is_lite_effective()))
     .into()
 }
@@ -1720,7 +1811,6 @@ fn view_easter_egg_modal(app: &LumifyApp) -> Element<'_, Message> {
         snap: false,
     });
 
-    // Positioned slightly above vertical center with strong frosted scrim so background never bleeds through!
     let positioned = column![
         Space::new().height(Length::FillPortion(3)),
         container(card).center_x(Fill),
@@ -1729,17 +1819,37 @@ fn view_easter_egg_modal(app: &LumifyApp) -> Element<'_, Message> {
     .width(Fill)
     .height(Fill);
 
-    mouse_area(
-        container(positioned)
-            .width(Fill)
-            .height(Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(to_iced(
-                    scheme.background.with_alpha(0.84 * fade),
-                ))),
-                ..Default::default()
-            }),
-    )
-    .on_press(Message::CloseEasterEgg)
-    .into()
+    if !is_lite_renderer() && !app.is_lite_effective() {
+        // TRUE 24-tap GPU Gaussian optical blur of the actual live Lumify screen behind the Lumiya card!
+        let blur_layer = shader(ModalBlurProgram {
+            fade,
+            surface_color: scheme.background,
+            primary_color: scheme.primary,
+            secondary_color: scheme.secondary,
+            snapshot: app
+                .easter_blur_texture
+                .clone()
+                .or_else(|| app.active_cover_texture.clone()),
+        })
+        .width(Fill)
+        .height(Fill);
+
+        mouse_area(stack![blur_layer, positioned].width(Fill).height(Fill))
+            .on_press(Message::CloseEasterEgg)
+            .into()
+    } else {
+        mouse_area(
+            container(positioned)
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(to_iced(
+                        scheme.background.with_alpha(0.88 * fade),
+                    ))),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::CloseEasterEgg)
+        .into()
+    }
 }

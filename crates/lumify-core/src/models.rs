@@ -57,6 +57,8 @@ pub struct Playlist {
     pub name: String,
     pub description: String,
     pub track_ids: Vec<String>,
+    #[serde(default)]
+    pub cover_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

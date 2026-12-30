@@ -122,6 +122,7 @@ pub enum Message {
     ReopenOnboarding,
     LogoClicked,
     CloseEasterEgg,
+    EasterBackdropCaptured(iced::window::Screenshot),
 
     // Audio, Queue, EQ & AI Smart Mix
     PlayTrack(Track),
@@ -173,13 +174,23 @@ pub enum Message {
     SpotifyImportInputChanged(String),
     ImportSpotifyPlaylist,
     ImportSpotifyPlaylistById(String),
-    SpotifyImportCompleted(Result<(String, Vec<Track>), String>),
+    SpotifyImportCompleted(Result<(String, Option<String>, Vec<Track>), String>),
     SpotifyClientIdChanged(String),
     OpenSpotifyLogin,
     StartSpotifyOAuth,
     SpotifyOAuthCompleted(Result<lumify_providers::SpotifyAuthSession, String>),
     DisconnectSpotifyPremium,
     SelectPlaylist(Option<String>),
+    ToggleCreatePlaylistBox,
+    ToggleSpotifyImportBox,
+    PlaylistSearchChanged(String),
+    PlayCurrentPlaylist,
+    PickPlaylistCover(String),
+    PlaylistCoverPicked(String, Option<String>),
+    PlaylistCoverDownloaded {
+        playlist_id: String,
+        cover_path: String,
+    },
     NewPlaylistNameChanged(String),
     CreatePlaylist,
     DeletePlaylist(String),
@@ -371,10 +382,11 @@ pub struct LumifyApp {
     pub onboarding_active: bool,
     pub onboarding_step: OnboardingStep,
 
-    // L Logo Easter Egg
+    // L Logo Easter Egg + Live GPU Frosted Backdrop Blur Texture
     pub logo_clicks: u8,
     pub last_logo_click: Option<Instant>,
     pub easter_egg_open: bool,
+    pub easter_blur_texture: Option<WallpaperTexture>,
 
     pub window_size: (f32, f32),
 
@@ -391,6 +403,9 @@ pub struct LumifyApp {
     pub liked_ids: Vec<String>,
     pub playlists: Vec<Playlist>,
     pub selected_playlist_id: Option<String>,
+    pub show_create_playlist: bool,
+    pub show_spotify_import: bool,
+    pub playlist_search: String,
 
     pub current_track_index: Option<usize>,
     pub play_request_seq: u64,
@@ -509,27 +524,31 @@ impl LumifyApp {
         })
     }
 
-    /// Computes horizontal pixel offset for Waterfall ("Şelale") transitions per row index.
-    /// Wider stagger & smoother quintic glide so every single song row cascades cleanly one by one.
-    pub fn waterfall_offset(&self, row_idx: usize) -> f32 {
-        if !self.theme_cfg.waterfall_transitions || self.prev_tab.is_none() || self.is_lite_effective() {
-            return 0.0;
+    /// Computes `(offset_x, opacity)` for silky, cohesive, strictly-clipped Waterfall ("Şelale") transitions.
+    /// Tight top-to-bottom cascade with graceful fade-out/in so items dissolve cleanly inside the center pane
+    /// and NEVER detach or bleed onto the right music panel!
+    pub fn waterfall_motion(&self, row_idx: usize) -> (f32, f32) {
+        if !self.theme_cfg.waterfall_transitions
+            || self.prev_tab.is_none()
+            || self.is_lite_effective()
+        {
+            return (0.0, 1.0);
         }
-        let clamped_idx = row_idx.min(18) as f32;
+        let clamped_idx = row_idx.min(14) as f32;
         let t = self.tab_transition;
-        if t < 0.44 {
-            // Outgoing phase: staggered top-to-bottom glide out to the right
-            let delay = clamped_idx * 0.022;
-            let local = ((t - delay) / 0.24).clamp(0.0, 1.0);
-            let ease = local * local * local * (local * (local * 6.0 - 15.0) + 10.0);
-            ease * 480.0
+        if t < 0.38 {
+            // Outgoing phase: top-to-bottom smooth glide right (+115px) while fading smoothly to 0
+            let delay = clamped_idx * 0.013;
+            let local = ((t - delay) / 0.22).clamp(0.0, 1.0);
+            let ease = local * local * (3.0 - 2.0 * local);
+            (ease * 115.0, (1.0 - ease).clamp(0.0, 1.0))
         } else {
-            // Incoming phase: staggered top-to-bottom silky glide in from left (clipped inside stage!)
-            let delay = clamped_idx * 0.028;
-            let local = (((t - 0.44) - delay) / 0.34).clamp(0.0, 1.0);
+            // Incoming phase: top-to-bottom smooth glide in from left (-90px -> 0) while fading smoothly in
+            let delay = clamped_idx * 0.017;
+            let local = (((t - 0.38) - delay) / 0.34).clamp(0.0, 1.0);
             let inv = 1.0 - local;
             let ease = inv * inv * inv;
-            -ease * 380.0
+            (-ease * 90.0, local.sqrt().clamp(0.0, 1.0))
         }
     }
 
@@ -538,7 +557,7 @@ impl LumifyApp {
         if let Some(prev) = self.prev_tab
             && self.theme_cfg.waterfall_transitions
             && !self.is_lite_effective()
-            && self.tab_transition < 0.44
+            && self.tab_transition < 0.38
         {
             prev
         } else {

@@ -61,7 +61,11 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
                 .on_press(Message::SelectHomeFilter(f)),
         );
     }
-    sections = sections.push(waterfall_item(pill_row, app.waterfall_offset(wf_idx)));
+    sections = sections.push(waterfall_item(
+        pill_row,
+        app.waterfall_motion(wf_idx),
+        scheme.surface_container,
+    ));
     wf_idx += 1;
 
     // 2. Responsive Spotify-style Quick-Access Mix Grid (2x4 on wide screens, 4x2 on narrow half-screen!)
@@ -131,7 +135,11 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
         }
         grid = grid.push(r);
     }
-    sections = sections.push(waterfall_item(grid, app.waterfall_offset(wf_idx)));
+    sections = sections.push(waterfall_item(
+        grid,
+        app.waterfall_motion(wf_idx),
+        scheme.surface_container,
+    ));
     wf_idx += 1;
 
     // 3. "Bugün senin için önerilenler" horizontal wheel-scrollable album card shelf
@@ -161,7 +169,11 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
     ]
     .align_y(Alignment::End);
 
-    sections = sections.push(waterfall_item(rec_header, app.waterfall_offset(wf_idx)));
+    sections = sections.push(waterfall_item(
+        rec_header,
+        app.waterfall_motion(wf_idx),
+        scheme.surface_container,
+    ));
     wf_idx += 1;
 
     if rec_source.is_empty() {
@@ -174,7 +186,8 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
             .size(13)
             .font(font)
             .color(to_iced(scheme.on_surface_variant)),
-            app.waterfall_offset(wf_idx),
+            app.waterfall_motion(wf_idx),
+            scheme.surface_container,
         ));
     } else {
         let mut shelf = Row::new().spacing(14).padding([4, 4]);
@@ -183,7 +196,8 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
         }
         sections = sections.push(waterfall_item(
             horizontal_wheel_row(shelf),
-            app.waterfall_offset(wf_idx),
+            app.waterfall_motion(wf_idx),
+            scheme.surface_container,
         ));
     }
     wf_idx += 1;
@@ -203,7 +217,11 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
         ]
         .align_y(Alignment::Center);
 
-        sections = sections.push(waterfall_item(disc_header, app.waterfall_offset(wf_idx)));
+        sections = sections.push(waterfall_item(
+            disc_header,
+            app.waterfall_motion(wf_idx),
+            scheme.surface_container,
+        ));
         wf_idx += 1;
 
         let mut disc_shelf = Row::new().spacing(14).padding([4, 4]);
@@ -212,7 +230,8 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
         }
         sections = sections.push(waterfall_item(
             horizontal_wheel_row(disc_shelf),
-            app.waterfall_offset(wf_idx),
+            app.waterfall_motion(wf_idx),
+            scheme.surface_container,
         ));
         wf_idx += 1;
     }
@@ -230,7 +249,11 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
             .color(to_iced(scheme.on_surface_variant)),
     ]
     .align_y(Alignment::Center);
-    sections = sections.push(waterfall_item(list_header, app.waterfall_offset(wf_idx)));
+    sections = sections.push(waterfall_item(
+        list_header,
+        app.waterfall_motion(wf_idx),
+        scheme.surface_container,
+    ));
     wf_idx += 1;
 
     // Each individual song cascades out & in one by one in the Waterfall ("Şelale")!
@@ -238,7 +261,8 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
     for (idx, track) in app.tracks.iter().take(20).enumerate() {
         rows_col = rows_col.push(waterfall_item(
             track_row(app, idx + 1, track),
-            app.waterfall_offset(wf_idx + idx),
+            app.waterfall_motion(wf_idx + idx),
+            scheme.surface_container,
         ));
     }
     sections = sections.push(rows_col);
@@ -271,7 +295,8 @@ pub fn view_discover(app: &LumifyApp) -> Element<'_, Message> {
                 .color(to_iced(scheme.on_surface_variant)),
         ]
         .spacing(4),
-        app.waterfall_offset(0),
+        app.waterfall_motion(0),
+        scheme.surface_container,
     ));
 
     // Horizontal wheel-scrollable category pills
@@ -290,7 +315,8 @@ pub fn view_discover(app: &LumifyApp) -> Element<'_, Message> {
     }
     col = col.push(waterfall_item(
         horizontal_wheel_row(cat_row),
-        app.waterfall_offset(1),
+        app.waterfall_motion(1),
+        scheme.surface_container,
     ));
 
     // Responsive Genre Browse Cards (5 columns wide, 2 columns narrow — zero text overflow!)
@@ -351,7 +377,11 @@ pub fn view_discover(app: &LumifyApp) -> Element<'_, Message> {
         }
         browse_grid = browse_grid.push(r);
     }
-    col = col.push(waterfall_item(browse_grid, app.waterfall_offset(2)));
+    col = col.push(waterfall_item(
+        browse_grid,
+        app.waterfall_motion(2),
+        scheme.surface_container,
+    ));
 
     // Live discovered tracks
     if app.searching_online {
@@ -360,7 +390,8 @@ pub fn view_discover(app: &LumifyApp) -> Element<'_, Message> {
                 .size(14)
                 .font(font)
                 .color(to_iced(scheme.primary)),
-            app.waterfall_offset(3),
+            app.waterfall_motion(3),
+            scheme.surface_container,
         ));
     }
 
@@ -371,14 +402,16 @@ pub fn view_discover(app: &LumifyApp) -> Element<'_, Message> {
         }
         col = col.push(waterfall_item(
             horizontal_wheel_row(shelf),
-            app.waterfall_offset(3),
+            app.waterfall_motion(3),
+            scheme.surface_container,
         ));
 
         let mut list = Column::new().spacing(4).width(Fill);
         for (idx, track) in app.discover_tracks.iter().enumerate() {
             list = list.push(waterfall_item(
                 track_row(app, idx + 1, track),
-                app.waterfall_offset(4 + idx),
+                app.waterfall_motion(4 + idx),
+                scheme.surface_container,
             ));
         }
         col = col.push(list);
@@ -441,7 +474,7 @@ fn view_search_results(app: &LumifyApp) -> Element<'_, Message> {
 }
 
 // ---------------------------------------------------------------------------
-// Library Page ("Kitaplığın" — Liked, Downloads, Playlists & Spotify Importer)
+// Spotify-Grade Playlist & Library Page ("Kitaplığın" — Hero Cover, Gradient, Actions, Clean Table!)
 // ---------------------------------------------------------------------------
 
 pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
@@ -451,25 +484,157 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
     let font = resolve_font(&cfg.font);
     let font_bold = resolve_font_semibold(&cfg.font);
 
-    let mut col = Column::new().spacing(18).width(Fill);
+    let mut col = Column::new().spacing(16).width(Fill);
+    let mut wf = 0usize;
+
+    // 1. Sleek Top Switcher Strip: Playlist pills (with mini covers!) + compact "+ Oluştur" & "Spotify Aktar" buttons
+    let mut pl_row = Row::new().spacing(8).padding([3, 2]);
+    pl_row = pl_row.push(
+        motion_button(text("Tüm Parçalar").size(12).font(font_bold), scheme, g)
+            .variant(ButtonVariant::Surface {
+                selected: app.selected_playlist_id.is_none(),
+            })
+            .padding([7, 14])
+            .radius(999.0)
+            .morph_to(12.0)
+            .intensity(cfg.animation_intensity)
+            .on_press(Message::SelectPlaylist(None)),
+    );
+    pl_row = pl_row.push(
+        motion_button(
+            row![
+                icon_canvas(
+                    IconKind::Heart(true),
+                    13.0,
+                    if app.selected_playlist_id.as_deref() == Some("__liked__") {
+                        scheme.on_primary_container
+                    } else {
+                        scheme.primary
+                    }
+                ),
+                text(format!("Beğenilenler ({})", app.liked_ids.len()))
+                    .size(12)
+                    .font(font_bold),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Surface {
+            selected: app.selected_playlist_id.as_deref() == Some("__liked__"),
+        })
+        .padding([7, 14])
+        .radius(999.0)
+        .morph_to(12.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::SelectPlaylist(Some("__liked__".into()))),
+    );
+    pl_row = pl_row.push(
+        motion_button(text("İndirilenler").size(12).font(font_bold), scheme, g)
+            .variant(ButtonVariant::Surface {
+                selected: app.selected_playlist_id.as_deref() == Some("__downloaded__"),
+            })
+            .padding([7, 14])
+            .radius(999.0)
+            .morph_to(12.0)
+            .intensity(cfg.animation_intensity)
+            .on_press(Message::SelectPlaylist(Some("__downloaded__".into()))),
+    );
+    for pl in &app.playlists {
+        let sel = app.selected_playlist_id.as_deref() == Some(pl.id.as_str());
+        let mini_cover = pl.cover_path.clone().or_else(|| {
+            pl.track_ids
+                .iter()
+                .find_map(|tid| app.tracks.iter().find(|t| &t.id == tid)?.cover_path.clone())
+        });
+        let pill_content: Element<'_, Message> = if let Some(cpath) = mini_cover {
+            row![
+                image(image::Handle::from_path(cpath))
+                    .width(Length::Fixed(18.0))
+                    .height(Length::Fixed(18.0))
+                    .border_radius(5.0)
+                    .content_fit(ContentFit::Cover),
+                text(format!("{} ({})", pl.name, pl.track_ids.len()))
+                    .size(12)
+                    .font(font_bold),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            text(format!("{} ({})", pl.name, pl.track_ids.len()))
+                .size(12)
+                .font(font_bold)
+                .into()
+        };
+        pl_row = pl_row.push(
+            motion_button(pill_content, scheme, g)
+                .variant(ButtonVariant::Surface { selected: sel })
+                .padding([6, 13])
+                .radius(999.0)
+                .morph_to(12.0)
+                .intensity(cfg.animation_intensity)
+                .on_press(Message::SelectPlaylist(Some(pl.id.clone()))),
+        );
+    }
+
+    let top_bar = row![
+        container(horizontal_wheel_row(pl_row)).width(Fill),
+        motion_button(
+            row![
+                icon_canvas(IconKind::Plus, 13.0, scheme.on_surface),
+                text("Oluştur").size(12).font(font_bold),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Surface {
+            selected: app.show_create_playlist,
+        })
+        .padding([7, 13])
+        .radius(999.0)
+        .morph_to(12.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::ToggleCreatePlaylistBox),
+        motion_button(
+            text(if app.importing_spotify {
+                "Aktarılıyor..."
+            } else {
+                "Spotify Aktar"
+            })
+            .size(12)
+            .font(font_bold),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Surface {
+            selected: app.show_spotify_import,
+        })
+        .padding([7, 13])
+        .radius(999.0)
+        .morph_to(12.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::ToggleSpotifyImportBox),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Fill);
 
     col = col.push(waterfall_item(
-        text("Kitaplığın")
-            .size(28)
-            .font(font_bold)
-            .color(to_iced(scheme.on_surface)),
-        app.waterfall_offset(0),
+        top_bar,
+        app.waterfall_motion(wf),
+        scheme.surface_container,
     ));
+    wf += 1;
 
-    // Custom Playlist Creator + Spotify Importer side-by-side!
-    let create_pl_card = container(
-        column![
-            text("Yeni Çalma Listesi Oluştur")
-                .size(15)
-                .font(font_bold)
-                .color(to_iced(scheme.on_surface)),
+    // Optional clean collapsible Create Playlist / Spotify Import bar (ONLY visible when toggled!)
+    if app.show_create_playlist {
+        let create_bar = container(
             row![
-                text_input("Çalma listesi adı...", &app.new_playlist_name)
+                text_input("Yeni çalma listesi adı...", &app.new_playlist_name)
                     .on_input(Message::NewPlaylistNameChanged)
                     .on_submit(Message::CreatePlaylist)
                     .padding(10)
@@ -477,27 +642,24 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                     .style(move |_, status| input_style(scheme, g, status)),
                 motion_button(text("Oluştur").size(13).font(font_bold), scheme, g)
                     .variant(ButtonVariant::Primary)
-                    .padding([10, 18])
+                    .padding([10, 20])
                     .radius(999.0)
+                    .morph_to(12.0)
+                    .intensity(cfg.animation_intensity)
                     .on_press(Message::CreatePlaylist),
             ]
-            .spacing(8),
-        ]
-        .spacing(8),
-    )
-    .padding(16)
-    .width(Fill)
-    .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective()));
-
-    let import_card = container(
-        column![
-            text("Spotify'dan Çalma Listesi Aktar")
-                .size(15)
-                .font(font_bold)
-                .color(to_iced(scheme.on_surface)),
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding([10, 14])
+        .width(Fill)
+        .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective()));
+        col = col.push(create_bar);
+    } else if app.show_spotify_import {
+        let import_bar = container(
             row![
                 text_input(
-                    "https://open.spotify.com/playlist/...",
+                    "Spotify çalma listesi linki: https://open.spotify.com/playlist/...",
                     &app.spotify_import_input
                 )
                 .on_input(Message::SpotifyImportInputChanged)
@@ -517,100 +679,36 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                     g,
                 )
                 .variant(ButtonVariant::Primary)
-                .padding([10, 18])
+                .padding([10, 20])
                 .radius(999.0)
+                .morph_to(12.0)
+                .intensity(cfg.animation_intensity)
                 .on_press(Message::ImportSpotifyPlaylist),
             ]
-            .spacing(8),
-        ]
-        .spacing(8),
-    )
-    .padding(16)
-    .width(Fill)
-    .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective()));
-
-    col = col.push(waterfall_item(
-        row![create_pl_card, import_card].spacing(12).width(Fill),
-        app.waterfall_offset(1),
-    ));
-
-    // Playlist pills (All, Liked, Downloaded, + Imported/Custom Playlists)
-    let mut pl_row = Row::new().spacing(8).padding([4, 4]);
-    pl_row = pl_row.push(
-        motion_button(text("Tüm Parçalar").size(12).font(font_bold), scheme, g)
-            .variant(ButtonVariant::Surface {
-                selected: app.selected_playlist_id.is_none(),
-            })
-            .padding([8, 14])
-            .radius(999.0)
-            .on_press(Message::SelectPlaylist(None)),
-    );
-    pl_row = pl_row.push(
-        motion_button(
-            text(format!("Beğenilenler ({})", app.liked_ids.len()))
-                .size(12)
-                .font(font_bold),
-            scheme,
-            g,
+            .spacing(10)
+            .align_y(Alignment::Center),
         )
-        .variant(ButtonVariant::Surface {
-            selected: app.selected_playlist_id.as_deref() == Some("__liked__"),
-        })
-        .padding([8, 14])
-        .radius(999.0)
-        .on_press(Message::SelectPlaylist(Some("__liked__".into()))),
-    );
-    pl_row = pl_row.push(
-        motion_button(text("İndirilenler").size(12).font(font_bold), scheme, g)
-            .variant(ButtonVariant::Surface {
-                selected: app.selected_playlist_id.as_deref() == Some("__downloaded__"),
-            })
-            .padding([8, 14])
-            .radius(999.0)
-            .on_press(Message::SelectPlaylist(Some("__downloaded__".into()))),
-    );
-    for pl in &app.playlists {
-        let sel = app.selected_playlist_id.as_deref() == Some(pl.id.as_str());
-        pl_row = pl_row.push(
-            motion_button(
-                text(format!("{} ({})", pl.name, pl.track_ids.len()))
-                    .size(12)
-                    .font(font_bold),
-                scheme,
-                g,
-            )
-            .variant(ButtonVariant::Surface { selected: sel })
-            .padding([8, 14])
-            .radius(999.0)
-            .on_press(Message::SelectPlaylist(Some(pl.id.clone()))),
-        );
+        .padding([10, 14])
+        .width(Fill)
+        .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective()));
+        col = col.push(import_bar);
     }
-    let mut pl_header_row = Row::new().spacing(8).align_y(Alignment::Center);
-    pl_header_row = pl_header_row.push(horizontal_wheel_row(pl_row));
-    if let Some(pid) = &app.selected_playlist_id
-        && pid != "__liked__"
-        && pid != "__downloaded__"
-    {
-        pl_header_row = pl_header_row.push(
-            motion_button(text("Listeyi Sil").size(12).font(font), scheme, g)
-                .variant(ButtonVariant::Ghost { selected: false })
-                .padding([7, 12])
-                .radius(999.0)
-                .on_press(Message::DeletePlaylist(pid.clone())),
-        );
-    }
-    col = col.push(waterfall_item(pl_header_row, app.waterfall_offset(2)));
 
-    // Filtered tracks for selected playlist
-    let shown: Vec<&Track> = match app.selected_playlist_id.as_deref() {
+    // Resolve active playlist metadata + filtered track list
+    let active_custom_pl = app
+        .selected_playlist_id
+        .as_deref()
+        .and_then(|pid| app.playlists.iter().find(|p| p.id == pid));
+
+    let all_in_view: Vec<&Track> = match app.selected_playlist_id.as_deref() {
         Some("__liked__") => app
             .tracks
             .iter()
             .filter(|t| app.is_liked(&t.id))
             .collect(),
         Some("__downloaded__") => app.tracks.iter().filter(|t| t.is_downloaded).collect(),
-        Some(pid) => {
-            if let Some(pl) = app.playlists.iter().find(|p| p.id == pid) {
+        Some(_) => {
+            if let Some(pl) = active_custom_pl {
                 pl.track_ids
                     .iter()
                     .filter_map(|tid| app.tracks.iter().find(|t| &t.id == tid))
@@ -622,20 +720,360 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
         None => app.tracks.iter().collect(),
     };
 
-    if shown.is_empty() {
-        col = col.push(waterfall_item(
-            text("Bu bölümde henüz şarkı yok. Keşfet'ten veya aramadan şarkı beğenip indirebilirsin.")
+    let filter_q = app.playlist_search.trim().to_lowercase();
+    let shown: Vec<&Track> = if filter_q.is_empty() {
+        all_in_view.clone()
+    } else {
+        all_in_view
+            .iter()
+            .copied()
+            .filter(|t| {
+                t.title.to_lowercase().contains(&filter_q)
+                    || t.artist.to_lowercase().contains(&filter_q)
+                    || t.album.to_lowercase().contains(&filter_q)
+            })
+            .collect()
+    };
+
+    let total_ms: u64 = all_in_view.iter().map(|t| t.duration_ms).sum();
+    let total_mins = total_ms / 60_000;
+    let dur_label = if total_mins >= 60 {
+        format!("{} sa {} dk", total_mins / 60, total_mins % 60)
+    } else {
+        format!("{total_mins} dk")
+    };
+
+    let (eyebrow, hero_title, hero_cover_path) = match app.selected_playlist_id.as_deref() {
+        Some("__liked__") => ("Koleksiyon", "Beğenilen Şarkılar", None),
+        Some("__downloaded__") => ("Çevrimdışı", "İndirilenler", None),
+        Some(_) => {
+            if let Some(pl) = active_custom_pl {
+                let cov = pl.cover_path.clone().or_else(|| {
+                    all_in_view.iter().find_map(|t| t.cover_path.clone())
+                });
+                (
+                    if pl.description.is_empty() {
+                        "Çalma Listesi"
+                    } else {
+                        pl.description.as_str()
+                    },
+                    pl.name.as_str(),
+                    cov,
+                )
+            } else {
+                ("Kitaplığın", "Tüm Parçalar", None)
+            }
+        }
+        None => (
+            "Kitaplığın",
+            "Tüm Parçalar",
+            all_in_view.iter().find_map(|t| t.cover_path.clone()),
+        ),
+    };
+
+    // 2. Spotify-Style Hero Banner: 176x176 rounded Cover Art + Large Bold Title + Soft Theme Gradient!
+    let hero_art_sz = 172.0_f32;
+    let hero_cover_inner: Element<'_, Message> = if let Some(path) = &hero_cover_path {
+        image(image::Handle::from_path(path))
+            .width(Length::Fixed(hero_art_sz))
+            .height(Length::Fixed(hero_art_sz))
+            .border_radius(16.0)
+            .content_fit(ContentFit::Cover)
+            .into()
+    } else if app.selected_playlist_id.as_deref() == Some("__liked__") {
+        container(icon_canvas(IconKind::Heart(true), 64.0, scheme.on_primary))
+            .width(Length::Fixed(hero_art_sz))
+            .height(Length::Fixed(hero_art_sz))
+            .center_x(Length::Fixed(hero_art_sz))
+            .center_y(Length::Fixed(hero_art_sz))
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(iced::Radians(2.35))
+                        .add_stop(0.0, to_iced(scheme.primary))
+                        .add_stop(1.0, to_iced(scheme.tertiary)),
+                ))),
+                border: Border {
+                    radius: 16.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
+    } else if app.selected_playlist_id.as_deref() == Some("__downloaded__") {
+        container(icon_canvas(IconKind::Download(true), 58.0, scheme.on_primary))
+            .width(Length::Fixed(hero_art_sz))
+            .height(Length::Fixed(hero_art_sz))
+            .center_x(Length::Fixed(hero_art_sz))
+            .center_y(Length::Fixed(hero_art_sz))
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(iced::Radians(2.35))
+                        .add_stop(0.0, to_iced(scheme.secondary))
+                        .add_stop(1.0, to_iced(scheme.primary)),
+                ))),
+                border: Border {
+                    radius: 16.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
+    } else {
+        container(
+            column![
+                text("L")
+                    .size(54)
+                    .font(lumify_brand_font())
+                    .color(to_iced(scheme.primary)),
+                text("Lumify")
+                    .size(12)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_surface_variant)),
+            ]
+            .spacing(2)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fixed(hero_art_sz))
+        .height(Length::Fixed(hero_art_sz))
+        .center_x(Length::Fixed(hero_art_sz))
+        .center_y(Length::Fixed(hero_art_sz))
+        .style(move |_| container::Style {
+            background: Some(Background::Gradient(iced::Gradient::Linear(
+                iced::gradient::Linear::new(iced::Radians(2.35))
+                    .add_stop(0.0, to_iced(scheme.primary_container))
+                    .add_stop(1.0, to_iced(scheme.surface_container_highest)),
+            ))),
+            border: Border {
+                radius: 16.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
+    };
+
+    let hero_cover: Element<'_, Message> = if let Some(pl) = active_custom_pl {
+        iced::widget::mouse_area(hero_cover_inner)
+            .on_press(Message::PickPlaylistCover(pl.id.clone()))
+            .into()
+    } else {
+        hero_cover_inner
+    };
+
+    let hero_banner = container(
+        row![
+            hero_cover,
+            column![
+                text(eyebrow)
+                    .size(12)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_surface_variant)),
+                text(hero_title)
+                    .size(46)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_surface)),
+                Space::new().height(Length::Fixed(6.0)),
+                text(format!(
+                    "Lumify  •  {} parça  •  {}",
+                    all_in_view.len(),
+                    dur_label
+                ))
                 .size(13)
                 .font(font)
                 .color(to_iced(scheme.on_surface_variant)),
-            app.waterfall_offset(3),
+            ]
+            .spacing(4)
+            .width(Fill),
+        ]
+        .spacing(22)
+        .align_y(Alignment::End)
+        .width(Fill),
+    )
+    .padding([22, 22])
+    .width(Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Gradient(iced::Gradient::Linear(
+            iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                .add_stop(
+                    0.0,
+                    to_iced(scheme.primary_container.with_alpha(0.72 - g * 0.25)),
+                )
+                .add_stop(
+                    1.0,
+                    to_iced(scheme.surface_container.with_alpha(0.18)),
+                ),
+        ))),
+        border: Border {
+            color: to_iced(scheme.outline_variant.with_alpha(0.22)),
+            width: 1.0,
+            radius: 20.0.into(),
+        },
+        ..Default::default()
+    });
+
+    col = col.push(waterfall_item(
+        hero_banner,
+        app.waterfall_motion(wf),
+        scheme.surface_container,
+    ));
+    wf += 1;
+
+    // 3. Spotify-Style Action Bar: Big Primary Play Button + Shuffle + Cover Picker + Delete + Inline Filter!
+    let mut action_row = Row::new().spacing(10).align_y(Alignment::Center).width(Fill);
+    action_row = action_row.push(
+        motion_button(
+            icon_canvas(IconKind::PlayPause(0.0), 22.0, scheme.on_primary),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Primary)
+        .padding(14)
+        .radius(999.0)
+        .morph_to(16.0)
+        .prism(cfg.prism_border)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::PlayCurrentPlaylist),
+    );
+    action_row = action_row.push(
+        motion_button(
+            icon_canvas(
+                IconKind::Shuffle(app.shuffle_mode),
+                20.0,
+                if app.shuffle_mode != lumify_core::ShuffleMode::Off {
+                    scheme.primary
+                } else {
+                    scheme.on_surface_variant
+                },
+            ),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Ghost { selected: false })
+        .padding(10)
+        .radius(999.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::ToggleShuffle),
+    );
+
+    if let Some(pl) = active_custom_pl {
+        action_row = action_row.push(
+            motion_button(text("Kapak Seç").size(12).font(font_bold), scheme, g)
+                .variant(ButtonVariant::Surface { selected: false })
+                .padding([8, 14])
+                .radius(999.0)
+                .morph_to(12.0)
+                .intensity(cfg.animation_intensity)
+                .on_press(Message::PickPlaylistCover(pl.id.clone())),
+        );
+        action_row = action_row.push(
+            motion_button(text("Listeyi Sil").size(12).font(font), scheme, g)
+                .variant(ButtonVariant::Ghost { selected: false })
+                .padding([8, 13])
+                .radius(999.0)
+                .intensity(cfg.animation_intensity)
+                .on_press(Message::DeletePlaylist(pl.id.clone())),
+        );
+    }
+
+    action_row = action_row.push(Space::new().width(Fill));
+    action_row = action_row.push(
+        container(
+            row![
+                icon_canvas(IconKind::Search, 14.0, scheme.on_surface_variant),
+                text_input("Listede ara...", &app.playlist_search)
+                    .on_input(Message::PlaylistSearchChanged)
+                    .padding([6, 4])
+                    .size(12)
+                    .font(font)
+                    .width(Length::Fixed(155.0))
+                    .style(move |_, s| {
+                        let mut st = input_style(scheme, g, s);
+                        st.background = Background::Color(iced::Color::TRANSPARENT);
+                        st.border.width = 0.0;
+                        st
+                    }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 10])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(to_iced(
+                scheme.surface_container_high.with_alpha(0.65 - g * 0.25),
+            ))),
+            border: Border {
+                color: to_iced(scheme.outline_variant.with_alpha(0.28)),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        }),
+    );
+
+    col = col.push(waterfall_item(
+        action_row,
+        app.waterfall_motion(wf),
+        scheme.surface_container,
+    ));
+    wf += 1;
+
+    // 4. Spotify-Style Table Column Header (# | Başlık | Süre) + Hairline Divider
+    let table_header = column![
+        row![
+            text("#")
+                .size(11)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface_variant))
+                .width(Length::Fixed(28.0)),
+            text("Başlık")
+                .size(11)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface_variant))
+                .width(Fill),
+            text("Süre")
+                .size(11)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface_variant))
+                .width(Length::Fixed(124.0)),
+        ]
+        .padding([0, 10])
+        .spacing(12)
+        .align_y(Alignment::Center),
+        container(Space::new().height(Length::Fixed(1.0)).width(Fill)).style(move |_| {
+            container::Style {
+                background: Some(Background::Color(to_iced(
+                    scheme.outline_variant.with_alpha(0.32),
+                ))),
+                ..Default::default()
+            }
+        }),
+    ]
+    .spacing(6)
+    .width(Fill);
+
+    col = col.push(waterfall_item(
+        table_header,
+        app.waterfall_motion(wf),
+        scheme.surface_container,
+    ));
+    wf += 1;
+
+    if shown.is_empty() {
+        col = col.push(waterfall_item(
+            text("Bu çalma listesinde henüz şarkı yok. Keşfet'ten, aramadan veya Spotify'dan şarkı ekleyebilirsin.")
+                .size(13)
+                .font(font)
+                .color(to_iced(scheme.on_surface_variant)),
+            app.waterfall_motion(wf),
+            scheme.surface_container,
         ));
     } else {
         let mut list = Column::new().spacing(4).width(Fill);
         for (idx, track) in shown.iter().enumerate() {
             list = list.push(waterfall_item(
                 track_row(app, idx + 1, track),
-                app.waterfall_offset(3 + idx),
+                app.waterfall_motion(wf + idx),
+                scheme.surface_container,
             ));
         }
         col = col.push(list);

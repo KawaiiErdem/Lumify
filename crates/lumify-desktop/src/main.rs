@@ -180,10 +180,22 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         .as_ref()
         .and_then(|s| s.list_liked_ids().ok())
         .unwrap_or_default();
-    let playlists = store
+    let mut playlists = store
         .as_ref()
         .and_then(|s| s.list_playlists().ok())
         .unwrap_or_default();
+    for pl in &mut playlists {
+        if let Some(p) = &pl.cover_path {
+            let pb = PathBuf::from(p);
+            if pb.exists() {
+                if let Some(rounded) = ensure_rounded_cover_sync(&pb) {
+                    pl.cover_path = Some(rounded);
+                }
+            } else {
+                pl.cover_path = None;
+            }
+        }
+    }
     let top_artists = store
         .as_ref()
         .and_then(|s| s.top_artists(4).ok())
@@ -296,6 +308,7 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         logo_clicks: 0,
         last_logo_click: None,
         easter_egg_open: false,
+        easter_blur_texture: None,
         window_size: (1340.0, 840.0),
         audio,
         tracks,
@@ -309,6 +322,9 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         liked_ids,
         playlists,
         selected_playlist_id: None,
+        show_create_playlist: false,
+        show_spotify_import: false,
+        playlist_search: String::new(),
         current_track_index: Some(0),
         play_request_seq: 0,
         playback_status: PlaybackStatus::Stopped,
@@ -375,9 +391,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             app.springs.step(dt, app.theme_cfg.animation_intensity);
 
-            // Slower, wider-spaced, silky-smooth Waterfall ("Şelale") tab transition
+            // Crisp, silky-smooth Waterfall ("Şelale") tab transition
             if app.prev_tab.is_some() {
-                app.tab_transition += dt * (1.35 * app.theme_cfg.animation_intensity.clamp(0.6, 1.5));
+                app.tab_transition += dt * (1.58 * app.theme_cfg.animation_intensity.clamp(0.6, 1.5));
                 if app.tab_transition >= 1.0 {
                     app.tab_transition = 1.0;
                     app.prev_tab = None;
@@ -535,12 +551,48 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 app.logo_clicks = 0;
                 app.easter_egg_open = true;
                 app.springs.easter_fade.set_target(1.0);
+                if !app.is_lite_effective() {
+                    return window::latest().then(|opt| match opt {
+                        Some(id) => window::screenshot(id).map(Message::EasterBackdropCaptured),
+                        None => Task::none(),
+                    });
+                }
             }
             Task::none()
         }
         Message::CloseEasterEgg => {
             app.easter_egg_open = false;
             app.springs.easter_fade.set_target(0.0);
+            Task::none()
+        }
+        Message::EasterBackdropCaptured(shot) => {
+            if shot.size.width > 8 && shot.size.height > 8 {
+                let sw = shot.size.width as usize;
+                let sh = shot.size.height as usize;
+                let step = if sw > 900 { 2usize } else { 1usize };
+                let dw = (sw / step).max(1);
+                let dh = (sh / step).max(1);
+                let mut down = vec![0u8; dw * dh * 4];
+                let raw = shot.rgba.as_ref();
+                if raw.len() >= sw * sh * 4 {
+                    for y in 0..dh {
+                        let sy = (y * step).min(sh - 1);
+                        for x in 0..dw {
+                            let sx = (x * step).min(sw - 1);
+                            let si = (sy * sw + sx) * 4;
+                            let di = (y * dw + x) * 4;
+                            down[di..di + 4].copy_from_slice(&raw[si..si + 4]);
+                        }
+                    }
+                    app.wallpaper_version += 1;
+                    app.easter_blur_texture = Some(crate::shaders::WallpaperTexture {
+                        version: app.wallpaper_version,
+                        width: dw as u32,
+                        height: dh as u32,
+                        rgba: std::sync::Arc::new(down),
+                    });
+                }
+            }
             Task::none()
         }
         Message::PlayTrack(track) => play_track_async(app, track),
@@ -994,13 +1046,15 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::SpotifyImportCompleted(res) => {
             app.importing_spotify = false;
             match res {
-                Ok((name, tracks)) => {
+                Ok((name, cover_url, tracks)) => {
                     let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+                    let pl_id = format!("sp:{}", ids.first().cloned().unwrap_or_else(|| name.clone()));
                     let pl = Playlist {
-                        id: format!("sp:{}", ids.first().cloned().unwrap_or_else(|| name.clone())),
+                        id: pl_id.clone(),
                         name: name.clone(),
                         description: "Spotify'dan aktarıldı".to_string(),
                         track_ids: ids,
+                        cover_path: None,
                     };
                     if let Some(st) = app.store.as_mut() {
                         let _ = st.upsert_tracks(&tracks);
@@ -1015,11 +1069,29 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     app.playlists.insert(0, pl.clone());
                     app.selected_playlist_id = Some(pl.id);
                     app.spotify_import_input.clear();
-                    app.notice = Some(format!(
-                        "\"{name}\" çalma listesi {} parça ile aktarıldı!",
-                        tracks.len()
-                    ));
-                    return spawn_cover_fetches(&tracks);
+                    app.show_spotify_import = false;
+
+                    let mut tasks = vec![spawn_cover_fetches(&tracks)];
+                    if let Some(url) = cover_url {
+                        let dir = LumifyStore::default_data_dir().join("covers");
+                        let pid = pl_id.clone();
+                        tasks.push(Task::perform(
+                            async move {
+                                fetch_and_cache_cover(&url, &format!("pl:{pid}"), &dir)
+                                    .await
+                                    .ok()
+                                    .map(|p| (pid, p))
+                            },
+                            |opt| match opt {
+                                Some((playlist_id, cover_path)) => Message::PlaylistCoverDownloaded {
+                                    playlist_id,
+                                    cover_path,
+                                },
+                                None => Message::ClearNotice,
+                            },
+                        ));
+                    }
+                    return Task::batch(tasks);
                 }
                 Err(err) => {
                     app.notice = Some(err);
@@ -1084,8 +1156,83 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::SelectPlaylist(pid) => {
             app.selected_playlist_id = pid;
+            app.playlist_search.clear();
             if app.active_tab != NavTab::Library {
                 return update(app, Message::SelectTab(NavTab::Library));
+            }
+            Task::none()
+        }
+        Message::ToggleCreatePlaylistBox => {
+            app.show_create_playlist = !app.show_create_playlist;
+            if app.show_create_playlist {
+                app.show_spotify_import = false;
+            }
+            Task::none()
+        }
+        Message::ToggleSpotifyImportBox => {
+            app.show_spotify_import = !app.show_spotify_import;
+            if app.show_spotify_import {
+                app.show_create_playlist = false;
+            }
+            Task::none()
+        }
+        Message::PlaylistSearchChanged(q) => {
+            app.playlist_search = q;
+            Task::none()
+        }
+        Message::PlayCurrentPlaylist => {
+            let first: Option<Track> = match app.selected_playlist_id.as_deref() {
+                Some("__liked__") => app.tracks.iter().find(|t| app.is_liked(&t.id)).cloned(),
+                Some("__downloaded__") => app.tracks.iter().find(|t| t.is_downloaded).cloned(),
+                Some(pid) => app
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .and_then(|pl| {
+                        pl.track_ids
+                            .iter()
+                            .find_map(|tid| app.tracks.iter().find(|t| &t.id == tid).cloned())
+                    }),
+                None => app.tracks.first().cloned(),
+            };
+            if let Some(tr) = first {
+                return play_track_async(app, tr);
+            }
+            Task::none()
+        }
+        Message::PickPlaylistCover(pid) => Task::perform(
+            async move {
+                let picked = rfd::AsyncFileDialog::new()
+                    .set_title("Çalma Listesi Kapağı Seç")
+                    .add_filter("Görseller", &["png", "jpg", "jpeg", "webp"])
+                    .pick_file()
+                    .await
+                    .map(|h| h.path().to_string_lossy().to_string());
+                (pid, picked)
+            },
+            |(pid, path)| Message::PlaylistCoverPicked(pid, path),
+        ),
+        Message::PlaylistCoverPicked(pid, Some(src_path)) => {
+            let rounded = ensure_rounded_cover_sync(PathBuf::from(&src_path).as_path())
+                .unwrap_or(src_path);
+            if let Some(st) = &app.store {
+                let _ = st.update_playlist_cover(&pid, &rounded);
+            }
+            if let Some(pl) = app.playlists.iter_mut().find(|p| p.id == pid) {
+                pl.cover_path = Some(rounded);
+            }
+            Task::none()
+        }
+        Message::PlaylistCoverPicked(_, None) => Task::none(),
+        Message::PlaylistCoverDownloaded {
+            playlist_id,
+            cover_path,
+        } => {
+            if let Some(st) = &app.store {
+                let _ = st.update_playlist_cover(&playlist_id, &cover_path);
+            }
+            if let Some(pl) = app.playlists.iter_mut().find(|p| p.id == playlist_id) {
+                pl.cover_path = Some(cover_path);
             }
             Task::none()
         }
@@ -1107,6 +1254,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 name: name.clone(),
                 description: "Özel çalma listesi".to_string(),
                 track_ids: Vec::new(),
+                cover_path: None,
             };
             if let Some(st) = app.store.as_mut() {
                 let _ = st.upsert_playlist(&pl);
@@ -1114,7 +1262,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.selected_playlist_id = Some(pl.id.clone());
             app.playlists.insert(0, pl);
             app.new_playlist_name.clear();
-            app.notice = Some(format!("\"{name}\" çalma listesi oluşturuldu!"));
+            app.show_create_playlist = false;
             Task::none()
         }
         Message::DeletePlaylist(pid) => {
@@ -1125,7 +1273,6 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             if app.selected_playlist_id.as_deref() == Some(pid.as_str()) {
                 app.selected_playlist_id = None;
             }
-            app.notice = Some("Çalma listesi silindi.".to_string());
             Task::none()
         }
         Message::AddTrackToPlaylist(track_id) => {
@@ -1135,12 +1282,12 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     name: "Favori Listem".to_string(),
                     description: "Lumify çalma listesi".to_string(),
                     track_ids: vec![track_id.clone()],
+                    cover_path: None,
                 };
                 if let Some(st) = app.store.as_mut() {
                     let _ = st.upsert_playlist(&pl);
                 }
                 app.playlists.push(pl);
-                app.notice = Some("Şarkı \"Favori Listem\" çalma listesine eklendi!".to_string());
                 return Task::none();
             }
             let target_idx = app
@@ -1684,102 +1831,22 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
     // Two-phase state machine: even stages switch UI & let Iced render; odd stages capture real compositor pixels!
     match stage {
         0 => {
-            app.onboarding_active = true;
-            app.onboarding_step = OnboardingStep::Appearance;
-            app.springs.step_progress.value = 1.0;
-            app.springs.step_progress.set_target(1.0);
-            app.springs.onboarding_fade.value = 1.0;
-            app.springs.onboarding_fade.set_target(1.0);
-            if let Some(vs) = app.verify_suite.as_mut() {
-                vs.stage = 1;
-            }
-            Task::none()
-        }
-        1 => {
-            if let Some(vs) = app.verify_suite.as_mut() {
-                vs.awaiting_capture = true;
-            }
-            capture_real_window(out_dir.join(format!("{mode_tag}_01_onboarding_appearance.png")))
-        }
-        2 => {
+            // Stage 1: Spotify-style Playlist Hero Page + Full-Bleed Blurred Right Panel Cover + Rounded Bottom Mini Thumb!
             app.onboarding_active = false;
-            app.active_tab = NavTab::Home;
+            app.active_tab = NavTab::Library;
             app.prev_tab = None;
+            app.springs.nav_pill_y.value = NavTab::Library.index() as f32 * 54.0;
+            app.springs.nav_pill_y.set_target(NavTab::Library.index() as f32 * 54.0);
             app.settings.lyrics_panel_open = true;
-            app.right_panel_mode = RightPanelMode::Queue;
-            app.theme_cfg.apply_surface_style(ThemeStyle::Material3);
-            app.theme_cfg.color_mode = ColorMode::Dark;
-            app.theme_cfg.palette_index = 0;
-            apply_theme_targets(app);
-            app.active_scheme = app.target_scheme;
-            if let Some(vs) = app.verify_suite.as_mut() {
-                vs.stage = 3;
-            }
-            Task::none()
-        }
-        3 => {
-            if let Some(vs) = app.verify_suite.as_mut() {
-                vs.awaiting_capture = true;
-            }
-            capture_real_window(out_dir.join(format!("{mode_tag}_02_home_queue_spotify.png")))
-        }
-        4 => {
-            app.active_tab = NavTab::Home;
             app.right_panel_mode = RightPanelMode::Lyrics;
-            app.prev_tab = None;
-            app.theme_cfg.apply_surface_style(ThemeStyle::MangaPaper);
-            app.theme_cfg.color_mode = ColorMode::Light;
-            app.theme_cfg.palette_index = 15; // Okyanus blue-teal on MangaPaper to verify color palette tinting!
-            apply_theme_targets(app);
-            app.active_scheme = app.target_scheme;
-            if let Some(vs) = app.verify_suite.as_mut() {
-                vs.stage = 5;
-            }
-            Task::none()
-        }
-        5 => {
-            if let Some(vs) = app.verify_suite.as_mut() {
-                vs.awaiting_capture = true;
-            }
-            capture_real_window(out_dir.join(format!("{mode_tag}_03_manga_ocean_light.png")))
-        }
-        6 => {
-            app.active_tab = NavTab::Settings;
-            app.settings_tab = SettingsTab::AudioEq;
-            app.prev_tab = None;
-            app.springs.nav_pill_y.value = NavTab::Settings.index() as f32 * 54.0;
-            app.springs.nav_pill_y.set_target(NavTab::Settings.index() as f32 * 54.0);
-            app.theme_cfg.palette_index = 0;
-            app.theme_cfg.color_mode = ColorMode::Dark;
-            if !app.is_lite_runtime {
-                app.theme_cfg.apply_surface_style(ThemeStyle::LiquidGlass);
-                apply_theme_targets(app);
-                app.springs.glass_mix.value = 1.0;
-            } else {
-                app.theme_cfg.apply_surface_style(ThemeStyle::Material3);
-                apply_theme_targets(app);
-            }
-            app.active_scheme = app.target_scheme;
-            if let Some(vs) = app.verify_suite.as_mut() {
-                vs.stage = 7;
-            }
-            Task::none()
-        }
-        7 => {
-            if let Some(vs) = app.verify_suite.as_mut() {
-                vs.awaiting_capture = true;
-            }
-            capture_real_window(out_dir.join(format!("{mode_tag}_04_settings_liquid_glass.png")))
-        }
-        8 => {
-            // Test Fullscreen Lyrics in LIGHT MODE with a real cached cover (if available) + bouncing dot!
-            app.fullscreen_lyrics = true;
-            app.fullscreen_editor_open = false;
             app.theme_cfg.apply_surface_style(ThemeStyle::Material3);
-            app.theme_cfg.color_mode = ColorMode::Light;
+            app.theme_cfg.color_mode = ColorMode::Dark;
             app.theme_cfg.palette_index = 0;
             apply_theme_targets(app);
             app.active_scheme = app.target_scheme;
+            if let Some(first_pl) = app.playlists.first() {
+                app.selected_playlist_id = Some(first_pl.id.clone());
+            }
             if let Some((idx, path)) = app
                 .tracks
                 .iter()
@@ -1802,6 +1869,84 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             app.active_lyric_index = Some(2);
             app.position_ms = 10_200;
             app.duration_ms = 28_000;
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.stage = 1;
+            }
+            Task::none()
+        }
+        1 => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = true;
+            }
+            capture_real_window(out_dir.join(format!("{mode_tag}_01_playlist_hero_right_bleed.png")))
+        }
+        2 => {
+            // Stage 2: Same Playlist Hero + Right Panel Cover Bleed in LIGHT MODE!
+            app.theme_cfg.color_mode = ColorMode::Light;
+            apply_theme_targets(app);
+            app.active_scheme = app.target_scheme;
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.stage = 3;
+            }
+            Task::none()
+        }
+        3 => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = true;
+            }
+            capture_real_window(out_dir.join(format!("{mode_tag}_02_playlist_hero_light.png")))
+        }
+        4 => {
+            // Stage 3: Mid-Waterfall transition (frozen at outgoing slide t=0.20) to PROVE ZERO right-panel overlap!
+            app.prev_tab = Some(NavTab::Library);
+            app.active_tab = NavTab::Home;
+            app.tab_transition = 0.20;
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.stage = 5;
+            }
+            Task::none()
+        }
+        5 => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = true;
+            }
+            capture_real_window(out_dir.join(format!("{mode_tag}_03_waterfall_mid_clip.png")))
+        }
+        6 => {
+            // Stage 4: Lumiya Easter Egg Modal with TRUE GPU Frosted Backdrop Blur!
+            app.prev_tab = None;
+            app.tab_transition = 1.0;
+            app.active_tab = NavTab::Library;
+            app.easter_egg_open = true;
+            app.springs.easter_fade.value = 1.0;
+            app.springs.easter_fade.set_target(1.0);
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.stage = 7;
+            }
+            if !app.is_lite_effective() {
+                return window::latest().then(|opt| match opt {
+                    Some(id) => window::screenshot(id).map(Message::EasterBackdropCaptured),
+                    None => Task::none(),
+                });
+            }
+            Task::none()
+        }
+        7 => {
+            if let Some(vs) = app.verify_suite.as_mut() {
+                vs.awaiting_capture = true;
+            }
+            capture_real_window(out_dir.join(format!("{mode_tag}_04_lumiya_blurred_modal.png")))
+        }
+        8 => {
+            // Stage 5: Fullscreen Lyrics in LIGHT MODE with bouncing dot
+            app.easter_egg_open = false;
+            app.springs.easter_fade.value = 0.0;
+            app.springs.easter_fade.set_target(0.0);
+            app.fullscreen_lyrics = true;
+            app.fullscreen_editor_open = false;
+            app.theme_cfg.color_mode = ColorMode::Light;
+            apply_theme_targets(app);
+            app.active_scheme = app.target_scheme;
             app.springs.fullscreen_fade.value = 1.0;
             app.springs.fullscreen_fade.set_target(1.0);
             if let Some(vs) = app.verify_suite.as_mut() {
@@ -1816,7 +1961,7 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             capture_real_window(out_dir.join(format!("{mode_tag}_05_fullscreen_lyrics_light.png")))
         }
         10 => {
-            // Test Fullscreen Lyrics in DARK MODE with editor open!
+            // Stage 6: Fullscreen Lyrics in DARK MODE
             app.theme_cfg.color_mode = ColorMode::Dark;
             apply_theme_targets(app);
             app.active_scheme = app.target_scheme;

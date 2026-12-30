@@ -438,20 +438,29 @@ pub fn manga_paper_overlay<'a, Message: 'a>(ink: Rgba) -> Element<'a, Message> {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Waterfall ("Şelale") Slide Wrapper — Strictly Clipped to Viewport (NEVER bleeds over left nav!)
+// 6. Waterfall ("Şelale") Slide Wrapper — Strictly Clipped & Smoothly Fading (ZERO bleed!)
 // ---------------------------------------------------------------------------
 
 pub struct WaterfallItem<'a, Message> {
     content: Element<'a, Message>,
     offset_x: f32,
+    opacity: f32,
+    veil_color: Rgba,
     width: Length,
 }
 
 impl<'a, Message> WaterfallItem<'a, Message> {
-    pub fn new(content: impl Into<Element<'a, Message>>, offset_x: f32) -> Self {
+    pub fn new(
+        content: impl Into<Element<'a, Message>>,
+        offset_x: f32,
+        opacity: f32,
+        veil_color: Rgba,
+    ) -> Self {
         Self {
             content: content.into(),
             offset_x,
+            opacity: opacity.clamp(0.0, 1.0),
+            veil_color,
             width: Length::Fill,
         }
     }
@@ -527,7 +536,10 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for WaterfallItem
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        if self.offset_x.abs() < 0.5 || is_lite_renderer() {
+        if self.opacity <= 0.02 {
+            return;
+        }
+        if (self.offset_x.abs() < 0.5 && self.opacity > 0.985) || is_lite_renderer() {
             self.content.as_widget().draw(
                 &tree.children[0],
                 renderer,
@@ -538,8 +550,26 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for WaterfallItem
                 viewport,
             );
         } else {
-            // Do NOT push a nested `with_layer(*viewport)` here — parent SmoothVerticalScroll
-            // ALREADY holds the exact screen-space clip layer for the center card!
+            let bounds = layout.bounds();
+            let shifted_bounds = Rectangle {
+                x: bounds.x + self.offset_x,
+                y: bounds.y,
+                width: bounds.width,
+                height: bounds.height,
+            };
+            // Strictly reject items shifted outside the center pane viewport!
+            if shifted_bounds.intersection(viewport).is_none() {
+                return;
+            }
+            // CRITICAL: Shift child viewport by `-offset_x` so ANY inner widget (`text_input`,
+            // `HorizontalWheelRow`, `image`) clips strictly inside the center pane and NEVER
+            // pushes a sub-layer over the right-hand music panel!
+            let clipped_child_vp = Rectangle {
+                x: viewport.x - self.offset_x,
+                y: viewport.y,
+                width: viewport.width,
+                height: viewport.height,
+            };
             renderer.with_transformation(Transformation::translate(self.offset_x, 0.0), |r| {
                 self.content.as_widget().draw(
                     &tree.children[0],
@@ -548,8 +578,24 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for WaterfallItem
                     style,
                     layout,
                     cursor,
-                    viewport,
+                    &clipped_child_vp,
                 );
+                let veil_a = (1.0 - self.opacity).clamp(0.0, 0.96);
+                if veil_a > 0.02 {
+                    r.fill_quad(
+                        Quad {
+                            bounds,
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 12.0.into(),
+                            },
+                            shadow: Shadow::default(),
+                            snap: false,
+                        },
+                        Background::Color(to_iced(self.veil_color.with_alpha(veil_a))),
+                    );
+                }
             });
         }
     }
@@ -557,9 +603,10 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for WaterfallItem
 
 pub fn waterfall_item<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
-    offset_x: f32,
+    motion: (f32, f32),
+    veil_color: Rgba,
 ) -> Element<'a, Message> {
-    Element::new(WaterfallItem::new(content, offset_x))
+    Element::new(WaterfallItem::new(content, motion.0, motion.1, veil_color))
 }
 
 // ---------------------------------------------------------------------------

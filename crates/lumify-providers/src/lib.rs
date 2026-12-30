@@ -150,6 +150,7 @@ pub fn build_recommendation_queries(top_artists: &[String], seed_artist: Option<
 #[derive(Debug, Clone)]
 pub struct ImportedSpotifyPlaylist {
     pub name: String,
+    pub cover_url: Option<String>,
     pub tracks: Vec<SpotifyApiTrack>,
 }
 
@@ -184,10 +185,14 @@ pub async fn fetch_spotify_playlist_tracks(
 
     if let Some(tok) = access_token
         && !tok.trim().is_empty()
-        && let Ok((name, tracks)) = fetch_spotify_playlist_api(&playlist_id, tok).await
+        && let Ok((name, cover_url, tracks)) = fetch_spotify_playlist_api(&playlist_id, tok).await
         && !tracks.is_empty()
     {
-        return Ok(ImportedSpotifyPlaylist { name, tracks });
+        return Ok(ImportedSpotifyPlaylist {
+            name,
+            cover_url,
+            tracks,
+        });
     }
 
     let embed_url = format!("https://open.spotify.com/embed/playlist/{playlist_id}");
@@ -276,20 +281,21 @@ pub async fn fetch_spotify_playlist_tracks(
         return Err(anyhow!("Çalma listesinde parça bulunamadı"));
     }
 
-    Ok(ImportedSpotifyPlaylist { name, tracks })
+    Ok(ImportedSpotifyPlaylist {
+        name,
+        cover_url: playlist_cover,
+        tracks,
+    })
 }
 
-/// Imports ALL tracks from a Spotify playlist in ~1 second!
-/// - Resolves the first 8 tracks in parallel via official YouTube Music Songs API so the top
-///   of the playlist has instant square covers & zero-latency playback.
-/// - Imports ALL remaining tracks immediately with `ytm-query:<artist> - <title>` lazy resolution,
-///   so playlists with 50, 100, or 500+ tracks import completely and play seamlessly on demand!
+/// Imports ALL tracks from a Spotify playlist in ~1 second, returning `(name, cover_url, tracks)`.
 pub async fn import_spotify_playlist(
     url_or_id: &str,
     access_token: Option<&str>,
-) -> Result<(String, Vec<Track>)> {
+) -> Result<(String, Option<String>, Vec<Track>)> {
     let imported = fetch_spotify_playlist_tracks(url_or_id, access_token).await?;
     let pl_name = imported.name.clone();
+    let pl_cover = imported.cover_url.clone();
     let total = imported.tracks.len();
     let eager_count = total.min(8);
 
@@ -339,7 +345,7 @@ pub async fn import_spotify_playlist(
     if resolved.is_empty() {
         return Err(anyhow!("Spotify parçaları eşleştirilemedi"));
     }
-    Ok((pl_name, resolved))
+    Ok((pl_name, pl_cover, resolved))
 }
 
 fn make_lazy_spotify_track(sp: SpotifyApiTrack, pl_name: &str) -> Track {

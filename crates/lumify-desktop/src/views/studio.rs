@@ -87,10 +87,11 @@ pub fn view_appearance(app: &LumifyApp) -> Element<'_, Message> {
                     .on_press(Message::ExportThemeToml),
             ]
             .align_y(Alignment::Center),
-            app.waterfall_offset(0),
+            app.waterfall_motion(0),
+            scheme.surface_container,
         ),
-        waterfall_item(tab_row, app.waterfall_offset(1)),
-        waterfall_item(faded_body, app.waterfall_offset(2)),
+        waterfall_item(tab_row, app.waterfall_motion(1), scheme.surface_container),
+        waterfall_item(faded_body, app.waterfall_motion(2), scheme.surface_container),
     ]
     .spacing(16)
     .width(Fill)
@@ -480,10 +481,15 @@ pub fn view_settings(app: &LumifyApp) -> Element<'_, Message> {
                 .size(28)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface)),
-            app.waterfall_offset(0),
+            app.waterfall_motion(0),
+            scheme.surface_container,
         ),
-        waterfall_item(horizontal_wheel_row(tab_row), app.waterfall_offset(1)),
-        waterfall_item(faded_body, app.waterfall_offset(2)),
+        waterfall_item(
+            horizontal_wheel_row(tab_row),
+            app.waterfall_motion(1),
+            scheme.surface_container,
+        ),
+        waterfall_item(faded_body, app.waterfall_motion(2), scheme.surface_container),
     ]
     .spacing(16)
     .width(Fill)

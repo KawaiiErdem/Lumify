@@ -200,13 +200,13 @@ pub struct SpotifyApiTrack {
 pub async fn fetch_spotify_playlist_api(
     playlist_id: &str,
     access_token: &str,
-) -> Result<(String, Vec<SpotifyApiTrack>)> {
+) -> Result<(String, Option<String>, Vec<SpotifyApiTrack>)> {
     let client = reqwest::Client::builder()
         .user_agent("Lumify/0.1.0")
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
 
-    let meta_url = format!("https://api.spotify.com/v1/playlists/{playlist_id}?fields=name");
+    let meta_url = format!("https://api.spotify.com/v1/playlists/{playlist_id}?fields=name,images");
     let meta_resp = client
         .get(&meta_url)
         .bearer_auth(access_token)
@@ -224,6 +224,13 @@ pub async fn fetch_spotify_playlist_api(
         .and_then(|v| v.as_str())
         .unwrap_or("Spotify Çalma Listesi")
         .to_string();
+    let cover_url = meta_val
+        .get("images")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|img| img.get("url"))
+        .and_then(|u| u.as_str())
+        .map(str::to_string);
 
     let mut out = Vec::new();
     let mut next_url = Some(format!(
@@ -307,7 +314,7 @@ pub async fn fetch_spotify_playlist_api(
     if out.is_empty() {
         return Err(anyhow!("Spotify çalma listesinde parça bulunamadı"));
     }
-    Ok((name, out))
+    Ok((name, cover_url, out))
 }
 
 pub fn open_url_in_browser(url: &str) -> Result<()> {
