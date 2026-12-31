@@ -1,59 +1,91 @@
-name: Lumify Release
+name: Release Lumify (Linux & Windows)
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-release:
+  build:
+    name: Build ${{ matrix.target_name }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            artifact_name: lumify-x86_64-unknown-linux-gnu
+            target_name: linux-x86_64
             bin_name: lumify-desktop
+            archive_ext: tar.gz
           - os: windows-latest
-            artifact_name: lumify-x86_64-pc-windows-msvc.exe
+            target_name: windows-x86_64
             bin_name: lumify-desktop.exe
-    runs-on: ${{ matrix.os }}
+            archive_ext: zip
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Install Linux audio & display dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libasound2-dev \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libfontconfig1-dev \
-            libvulkan-dev \
-            pkg-config
-
-      - name: Install Rust toolchain
+      - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry and target
-        uses: Swatinem/rust-cache@v2
+      - name: Install Linux audio & GUI dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config libx11-dev libxkbcommon-dev libwayland-dev libgtk-3-dev
+
+      - name: Run workspace tests
+        run: cargo test --workspace
 
       - name: Build release binary
         run: cargo build --release -p lumify-desktop
 
-      - name: Stage release binary
-        shell: bash
+      - name: Package Linux artifact
+        if: matrix.os == 'ubuntu-latest'
         run: |
-          mkdir -p dist
-          cp "target/release/${{ matrix.bin_name }}" "dist/${{ matrix.artifact_name }}"
-          sha256sum "dist/${{ matrix.artifact_name }}" > "dist/${{ matrix.artifact_name }}.sha256"
+          mkdir -p dist/lumify
+          cp target/release/lumify-desktop dist/lumify/lumify
+          cp crates/lumify-desktop/assets/lumify-icon.png dist/lumify/lumify-icon.png
+          cp README.md LICENSE dist/lumify/ 2>/dev/null || true
+          tar -czf lumify-${{ matrix.target_name }}.tar.gz -C dist lumify
 
-      - name: Upload to GitHub Release
+      - name: Package Windows artifact
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\lumify | Out-Null
+          Copy-Item target\release\lumify-desktop.exe dist\lumify\Lumify.exe
+          Copy-Item crates\lumify-desktop\assets\lumify-icon.png dist\lumify\lumify-icon.png
+          if (Test-Path README.md) { Copy-Item README.md dist\lumify\ }
+          if (Test-Path LICENSE) { Copy-Item LICENSE dist\lumify\ }
+          Compress-Archive -Path dist\lumify\* -DestinationPath lumify-${{ matrix.target_name }}.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumify-${{ matrix.target_name }}
+          path: lumify-${{ matrix.target_name }}.${{ matrix.archive_ext }}
+
+  publish-release:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
           generate_release_notes: true
+          files: |
+            artifacts/lumify-linux-x86_64.tar.gz
+            artifacts/lumify-windows-x86_64.zip

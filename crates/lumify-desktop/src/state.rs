@@ -128,7 +128,7 @@ pub enum Message {
     PlayTrack(Track),
     PlayFromList {
         track: Track,
-        context: Vec<Track>,
+        context: std::sync::Arc<Vec<Track>>,
     },
     EnqueueTrackNext(Track),
     PlayDemoSoundcheck,

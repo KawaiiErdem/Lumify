@@ -45,8 +45,8 @@ const FONT_OUTFIT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Outfit-Medium.
 const FONT_OUTFIT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Outfit-SemiBold.ttf");
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/lumify-icon-128.png");
 
-/// Development preference: keep opening at Onboarding on every launch until the user asks to stop.
-const DEV_ALWAYS_OPEN_ONBOARDING: bool = true;
+/// Onboarding opens only on first launch (`!settings.onboarding_completed`).
+const DEV_ALWAYS_OPEN_ONBOARDING: bool = false;
 
 fn parse_verify_suite_dir() -> Option<PathBuf> {
     let mut args = std::env::args().skip(1);
@@ -318,9 +318,65 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         }
     });
 
-    let demo_lyrics = parse_lrc(demo_soundcheck_lrc());
-    let demo_rate = song_rate(&demo_lyrics);
-    let demo_focus = vec![0.0; demo_lyrics.len()];
+    let saved_last_track_id = store
+        .as_ref()
+        .and_then(|s| s.load_kv("last_track_id").ok().flatten());
+    let saved_last_pos_ms = store
+        .as_ref()
+        .and_then(|s| s.load_kv("last_position_ms").ok().flatten())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    // Resume from the last played track (or first real non-demo track if user has a library);
+    // only fall back to the built-in Glass Horizon demo when the library has no other tracks!
+    let initial_track_idx = saved_last_track_id
+        .as_deref()
+        .and_then(|id| tracks.iter().position(|t| t.id == id))
+        .or_else(|| tracks.iter().position(|t| t.source_uri != DEMO_SOUNDCHECK_URI))
+        .or_else(|| (!tracks.is_empty()).then_some(0));
+
+    let initial_track = initial_track_idx.and_then(|i| tracks.get(i)).cloned();
+    let initial_duration_ms = initial_track
+        .as_ref()
+        .map(|t| t.duration_ms.max(1_000))
+        .unwrap_or(28_000);
+    let initial_pos_ms = if initial_track
+        .as_ref()
+        .is_some_and(|t| saved_last_track_id.as_deref() == Some(t.id.as_str()))
+    {
+        saved_last_pos_ms.min(initial_duration_ms.saturating_sub(500))
+    } else {
+        0
+    };
+    let is_initial_demo = initial_track
+        .as_ref()
+        .is_some_and(|t| t.source_uri == DEMO_SOUNDCHECK_URI);
+    let (init_lyrics, init_rate, init_focus) = if is_initial_demo {
+        let l = parse_lrc(demo_soundcheck_lrc());
+        let r = song_rate(&l);
+        let f = vec![0.0; l.len()];
+        (l, r, f)
+    } else {
+        (Vec::new(), 1.0, Vec::new())
+    };
+    if let Some(t) = &initial_track
+        && t.source_uri != DEMO_SOUNDCHECK_URI
+    {
+        let l_id = t.id.clone();
+        let l_title = t.title.clone();
+        let l_artist = t.artist.clone();
+        let l_album = t.album.clone();
+        let l_dur = t.duration_ms / 1000;
+        startup_tasks.push(Task::perform(
+            async move {
+                let lines = fetch_lrclib(&l_title, &l_artist, &l_album, l_dur)
+                    .await
+                    .unwrap_or_default();
+                (l_id, lines)
+            },
+            |(track_id, lines)| Message::LyricsFetched { track_id, lines },
+        ));
+    }
 
     let mut app = LumifyApp {
         store,
@@ -373,12 +429,12 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         show_create_playlist: false,
         show_spotify_import: false,
         playlist_search: String::new(),
-        current_track_index: Some(0),
+        current_track_index: initial_track_idx,
         play_request_seq: 0,
         playback_status: PlaybackStatus::Stopped,
-        position_ms: 0,
-        smooth_pos_secs: 0.0,
-        duration_ms: 28_000,
+        position_ms: initial_pos_ms,
+        smooth_pos_secs: initial_pos_ms as f32 / 1000.0,
+        duration_ms: initial_duration_ms,
         pre_mute_volume,
         shuffle_mode,
         repeat: RepeatMode::Off,
@@ -399,9 +455,9 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         fullscreen_cover_size: 320.0,
         active_cover_texture: None,
         active_cover_luma: None,
-        lyrics: demo_lyrics,
-        lyrics_rate: demo_rate,
-        lyric_focus: demo_focus,
+        lyrics: init_lyrics,
+        lyrics_rate: init_rate,
+        lyric_focus: init_focus,
         translated_lyrics: Vec::new(),
         translating_lyrics: false,
         active_lyric_index: None,
@@ -659,7 +715,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::PlayTrack(track) => play_track_async(app, track),
         Message::PlayFromList { track, context } => {
             if !context.is_empty() {
-                app.playback_queue = context;
+                app.playback_queue = (*context).clone();
                 rebuild_shuffle_order(app);
             }
             play_track_async(app, track)
@@ -695,6 +751,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 }
             } else {
                 app.audio.toggle_pause();
+                if let Some(st) = &app.store {
+                    let _ = st.save_kv("last_position_ms", &app.position_ms.to_string());
+                }
             }
             Task::none()
         }
@@ -730,6 +789,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             let eff_ms = (app.effective_lyric_time_sec() * 1000.0) as u64;
             app.active_lyric_index = active_line_at(&app.lyrics, eff_ms).map(|(i, _)| i);
             app.audio.seek(Duration::from_millis(target_ms));
+            if let Some(st) = &app.store {
+                let _ = st.save_kv("last_position_ms", &target_ms.to_string());
+            }
             Task::none()
         }
         Message::SetVolume(vol) => {
@@ -2256,6 +2318,8 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
 
     if let Some(st) = &app.store {
         let _ = st.record_play(&track);
+        let _ = st.save_kv("last_track_id", &track.id);
+        let _ = st.save_kv("last_position_ms", "0");
     }
 
     // Load active cover texture for Fullscreen Lyrics dynamic split blur + Dynamic Color extraction
@@ -2672,6 +2736,8 @@ fn subscription(app: &LumifyApp) -> Subscription<Message> {
         || app.lyrics_animating()
         || app.active_scheme != app.target_scheme
         || app.verify_suite.is_some()
+        || app.playback_status == PlaybackStatus::Buffering
+        || app.resolving_track_id.is_some()
         || (!app.is_lite_effective() && app.theme_cfg.sakura_petals)
         || (!app.is_lite_effective() && app.playback_status == PlaybackStatus::Playing);
 

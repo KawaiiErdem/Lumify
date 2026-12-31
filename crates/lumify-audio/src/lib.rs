@@ -221,7 +221,10 @@ fn run_audio_thread(
     }
 
     let mut has_active_track = false;
+    let mut current_uri: Option<String> = None;
     let mut current_duration_ms: u64 = 0;
+    let mut last_pos_ms: u64 = 0;
+    let mut last_seek_at: Option<Instant> = None;
     let mut current_volume: f32 = initial_volume.clamp(0.0, 1.0);
     let mut fallback_clock: Option<Instant> = None;
     let mut fallback_offset_ms: u64 = 0;
@@ -232,7 +235,10 @@ fn run_audio_thread(
         match rx.recv_timeout(Duration::from_millis(40)) {
             Ok(cmd) => match cmd {
                 AudioCommand::PlayUri { uri, duration_ms } => {
+                    current_uri = Some(uri.clone());
                     current_duration_ms = duration_ms;
+                    last_pos_ms = 0;
+                    last_seek_at = None;
                     if let Ok(mut s) = snapshot.lock() {
                         s.last_error = None;
                         s.track_finished = false;
@@ -353,17 +359,75 @@ fn run_audio_thread(
                         p.stop();
                     }
                     has_active_track = false;
+                    current_uri = None;
+                    last_pos_ms = 0;
+                    last_seek_at = None;
                     fallback_clock = None;
                     fallback_offset_ms = 0;
                     fallback_paused = false;
                 }
-                AudioCommand::Seek(pos) => {
+                AudioCommand::Seek(mut pos) => {
+                    // Coalesce rapid drag seeks so symphonia/rodio NEVER starves or drops the stream!
+                    while let Ok(next_cmd) = rx.try_recv() {
+                        match next_cmd {
+                            AudioCommand::Seek(newer) => pos = newer,
+                            AudioCommand::SetVolume(vol) => {
+                                current_volume = vol.clamp(0.0, 1.0);
+                                if let Some(p) = &player {
+                                    p.set_volume(current_volume);
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                    // Safely clamp before EOF so seeking near the end never skips to another song!
+                    let max_seek_ms = current_duration_ms.saturating_sub(400);
+                    let clamped_ms = if current_duration_ms > 800 {
+                        (pos.as_millis() as u64).min(max_seek_ms)
+                    } else {
+                        pos.as_millis() as u64
+                    };
+                    let clamped = Duration::from_millis(clamped_ms);
+                    last_seek_at = Some(Instant::now());
+                    last_pos_ms = clamped_ms;
+
                     if let Some(p) = &player {
-                        if let Err(e) = p.try_seek(pos) {
-                            warn!("Seek failed: {e}");
+                        let was_paused = p.is_paused();
+                        let seek_ok = !p.empty() && p.try_seek(clamped).is_ok() && !p.empty();
+                        if !seek_ok {
+                            // Clean recovery: reopen current URI, seek the fresh decoder, preserve pause state
+                            if let Some(uri) = current_uri.clone() {
+                                p.stop();
+                                p.set_volume(current_volume);
+                                bands.clear();
+                                if uri == DEMO_SOUNDCHECK_URI {
+                                    let wav = synthesize_ambient_demo_wav();
+                                    if let Ok(mut source) = Decoder::new_wav(Cursor::new(wav)) {
+                                        let _ = source.try_seek(clamped);
+                                        p.append(EqualizerSource::new(
+                                            source,
+                                            Arc::clone(&eq_shared),
+                                            Arc::clone(&bands),
+                                        ));
+                                        if was_paused { p.pause(); } else { p.play(); }
+                                        has_active_track = true;
+                                    }
+                                } else if let Ok(f) = File::open(&uri)
+                                    && let Ok(mut source) = Decoder::try_from(BufReader::new(f))
+                                {
+                                    let _ = source.try_seek(clamped);
+                                    p.append(EqualizerSource::new(
+                                        source,
+                                        Arc::clone(&eq_shared),
+                                        Arc::clone(&bands),
+                                    ));
+                                    if was_paused { p.pause(); } else { p.play(); }
+                                    has_active_track = true;
+                                }
+                            }
                         }
                     } else {
-                        fallback_offset_ms = pos.as_millis() as u64;
+                        fallback_offset_ms = clamped_ms;
                         if !fallback_paused {
                             fallback_clock = Some(Instant::now());
                         }
@@ -385,11 +449,24 @@ fn run_audio_thread(
                 (PlaybackStatus::Stopped, 0, false)
             } else if p.empty() {
                 has_active_track = false;
-                (PlaybackStatus::Stopped, current_duration_ms, true)
+                let seek_grace = last_seek_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(900));
+                let near_end =
+                    current_duration_ms < 2500 || last_pos_ms + 2800 >= current_duration_ms;
+                let genuine_finish = !seek_grace && near_end;
+                (
+                    PlaybackStatus::Stopped,
+                    if genuine_finish { current_duration_ms } else { last_pos_ms },
+                    genuine_finish,
+                )
             } else if p.is_paused() {
-                (PlaybackStatus::Paused, p.get_pos().as_millis() as u64, false)
+                let cur = p.get_pos().as_millis() as u64;
+                last_pos_ms = cur;
+                (PlaybackStatus::Paused, cur, false)
             } else {
-                (PlaybackStatus::Playing, p.get_pos().as_millis() as u64, false)
+                let cur = p.get_pos().as_millis() as u64;
+                last_pos_ms = cur;
+                (PlaybackStatus::Playing, cur, false)
             }
         } else if !has_active_track {
             (PlaybackStatus::Stopped, 0, false)

@@ -2,7 +2,7 @@ use iced::widget::{
     Column, Row, Space, column, container, image, mouse_area, row, shader, stack, text, text_input,
 };
 use iced::{Alignment, Background, Border, ContentFit, Element, Fill, Length};
-use lumify_core::{RepeatMode, ShuffleMode, format_duration_ms};
+use lumify_core::{PlaybackStatus, RepeatMode, ShuffleMode, format_duration_ms};
 use lumify_theme::{ColorMode, Rgba, ThemeStyle};
 
 use crate::shaders::{CoverBleedProgram, LiquidGlassProgram, ModalBlurProgram};
@@ -15,9 +15,9 @@ use crate::views::home::{view_discover, view_home, view_library};
 use crate::views::studio::{view_appearance, view_settings};
 use crate::widgets::{
     ButtonVariant, IconKind, blurred_lyric_scaled, expanding_slider, icon_canvas,
-    karaoke_lyric_line, manga_paper_overlay, motion_button, sakura_petals_overlay,
-    scroll_edge_fade, sliding_nav_pill, smooth_lyrics_viewport, smooth_vertical_scroll,
-    spinning_logo, transform_box,
+    karaoke_lyric_line, liquid_play_button, manga_paper_overlay, motion_button,
+    sakura_petals_overlay, scroll_edge_fade, sliding_nav_pill, smooth_lyrics_viewport,
+    smooth_vertical_scroll, spinning_logo, transform_box,
 };
 
 fn effective_glass(app: &LumifyApp) -> f32 {
@@ -752,7 +752,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     // Sekaipop-exact single-line auto-fit karaoke lines + continuous 0.45s anticipatory cursor glide!
-    let active_idx = app.active_lyric_index.unwrap_or(0);
+    let _active_idx = app.active_lyric_index.unwrap_or(0);
     let lyric_t = app.effective_lyric_time_sec();
     let lyric_rate = app.lyrics_rate;
     let cursor_v = app.lyrics_cursor_value().unwrap_or(0.0);
@@ -768,20 +768,16 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
         );
     } else {
         for (i, line) in app.lyrics.iter().enumerate() {
-            let dist = (i as isize - active_idx as isize).unsigned_abs();
             let focus = app.lyric_focus_at(i).clamp(0.0, 1.0);
             let cursor_dist = i as f32 - cursor_v;
+            let smooth_dist = cursor_dist.abs();
 
-            // Nearby lines (dist == 1) stay CRISP (0.0 blur); only further lines (dist >= 2) get optical blur!
-            let (base_alpha, base_blur) = if !app.settings.lyrics_blur_inactive {
-                (0.66, 0.0)
+            // Continuous smooth curve for alpha & blur — ZERO abrupt snapping on line change!
+            let base_alpha = (0.98 - smooth_dist * 0.24).clamp(0.24, 0.98);
+            let base_blur = if !app.settings.lyrics_blur_inactive {
+                0.0
             } else {
-                match dist {
-                    0 => (0.98, 0.0),
-                    1 => (0.72, 0.0),
-                    2 => (0.44, 0.85),
-                    _ => (0.28, 1.45),
-                }
+                ((smooth_dist - 1.0).max(0.0) * 0.72).clamp(0.0, 1.50)
             };
             let blur_r = base_blur * (1.0 - focus);
             let target_ratio = if app.duration_ms > 0 {
@@ -1053,26 +1049,16 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
         .radius(999.0)
         .intensity(cfg.animation_intensity)
         .on_press(Message::PrevTrack),
-        motion_button(
-            icon_canvas(
-                IconKind::PlayPause(app.springs.play_morph.value),
-                21.0,
-                if g > 0.55 {
-                    scheme.on_surface
-                } else {
-                    scheme.on_primary
-                },
-            ),
-            scheme,
-            g,
-        )
-        .variant(ButtonVariant::Primary)
-        .padding(11)
-        .radius(999.0)
-        .morph_to(14.0)
-        .prism(cfg.prism_border)
-        .intensity(cfg.animation_intensity)
-        .on_press(Message::TogglePlayPause),
+        liquid_play_button(
+            app.springs.play_morph.value,
+            app.playback_status == PlaybackStatus::Buffering || app.resolving_track_id.is_some(),
+            app.shader_time,
+            46.0,
+            scheme.primary,
+            scheme.tertiary,
+            scheme.on_primary,
+            Message::TogglePlayPause,
+        ),
         motion_button(
             icon_canvas(IconKind::Next, 20.0, scheme.on_surface),
             scheme,
@@ -1436,22 +1422,17 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
             .radius(999.0)
             .intensity(cfg.animation_intensity)
             .on_press(Message::PrevTrack),
-            motion_button(
-                icon_canvas(
-                    IconKind::PlayPause(app.springs.play_morph.value),
-                    24.0,
-                    scheme.on_primary,
-                ),
-                scheme,
-                g,
-            )
-            .variant(ButtonVariant::Primary)
-            .padding(14)
-            .radius(999.0)
-            .morph_to(16.0)
-            .prism(cfg.prism_border)
-            .intensity(cfg.animation_intensity)
-            .on_press(Message::TogglePlayPause),
+            liquid_play_button(
+                app.springs.play_morph.value,
+                app.playback_status == PlaybackStatus::Buffering
+                    || app.resolving_track_id.is_some(),
+                app.shader_time,
+                54.0,
+                scheme.primary,
+                scheme.tertiary,
+                scheme.on_primary,
+                Message::TogglePlayPause,
+            ),
             motion_button(
                 icon_canvas(IconKind::Next, 22.0, left_fg),
                 scheme,
@@ -1507,7 +1488,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
         .center_y(Fill);
 
     // Right column: Sekaipop-exact single-line auto-fit karaoke lines + continuous 0.45s cursor glide!
-    let active_idx = app.active_lyric_index.unwrap_or(0);
+    let _active_idx = app.active_lyric_index.unwrap_or(0);
     let lyric_t = app.effective_lyric_time_sec();
     let lyric_rate = app.lyrics_rate;
     let cursor_v = app.lyrics_cursor_value().unwrap_or(0.0);
@@ -1527,27 +1508,16 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
         );
     } else {
         for (i, line) in app.lyrics.iter().enumerate() {
-            let dist = (i as isize - active_idx as isize).unsigned_abs();
             let focus = app.lyric_focus_at(i).clamp(0.0, 1.0);
             let cursor_dist = i as f32 - cursor_v;
+            let smooth_dist = cursor_dist.abs();
 
-            // Smooth per-line distance fade (eliminates need for painted black/white ScrollEdgeFade bars!)
-            let (base_alpha, base_blur) = if !app.settings.lyrics_blur_inactive {
-                match dist {
-                    0 => (1.0, 0.0),
-                    1 => (0.72, 0.0),
-                    2 => (0.48, 0.0),
-                    3 => (0.28, 0.0),
-                    _ => (0.14, 0.0),
-                }
+            // Continuous smooth distance alpha & blur — zero sudden snaps when active line advances!
+            let base_alpha = (1.0 - smooth_dist * 0.25).clamp(0.11, 1.0);
+            let base_blur = if !app.settings.lyrics_blur_inactive {
+                0.0
             } else {
-                match dist {
-                    0 => (1.0, 0.0),
-                    1 => (0.74, 0.0),
-                    2 => (0.44, 0.95),
-                    3 => (0.24, 1.55),
-                    _ => (0.11, 2.0),
-                }
+                ((smooth_dist - 1.0).max(0.0) * 0.78).clamp(0.0, 2.0)
             };
             let blur_r = base_blur * (1.0 - focus);
             let target_ratio = if app.duration_ms > 0 {

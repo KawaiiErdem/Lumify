@@ -1122,15 +1122,24 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
             scheme.surface_container,
         ));
     } else {
-        let context_tracks: Vec<Track> = shown.iter().map(|t| (*t).clone()).collect();
+        let context_tracks = std::sync::Arc::new(
+            shown.iter().map(|t| (*t).clone()).collect::<Vec<Track>>(),
+        );
         let active_pl_id = active_custom_pl.map(|p| p.id.as_str());
+        let animate_wf = app.tab_transition < 0.995;
         let mut list = Column::new().spacing(4).width(Fill);
         for (idx, track) in shown.iter().enumerate() {
-            list = list.push(waterfall_item(
-                track_row_in_context(app, idx + 1, track, Some(&context_tracks), active_pl_id),
-                app.waterfall_motion(wf + idx),
-                scheme.surface_container,
-            ));
+            let row_el =
+                track_row_in_context(app, idx + 1, track, Some(&context_tracks), active_pl_id);
+            if animate_wf && idx < 18 {
+                list = list.push(waterfall_item(
+                    row_el,
+                    app.waterfall_motion(wf + idx),
+                    scheme.surface_container,
+                ));
+            } else {
+                list = list.push(row_el);
+            }
         }
         col = col.push(list);
     }
@@ -1235,7 +1244,7 @@ fn track_row_in_context<'a>(
     app: &'a LumifyApp,
     number: usize,
     track: &'a Track,
-    context: Option<&[Track]>,
+    context: Option<&std::sync::Arc<Vec<Track>>>,
     remove_from_pl_id: Option<&str>,
 ) -> Element<'a, Message> {
     let scheme = app.active_scheme;
@@ -1281,7 +1290,7 @@ fn track_row_in_context<'a>(
     let play_msg = if let Some(ctx) = context {
         Message::PlayFromList {
             track: track.clone(),
-            context: ctx.to_vec(),
+            context: std::sync::Arc::clone(ctx),
         }
     } else {
         Message::PlayTrack(track.clone())

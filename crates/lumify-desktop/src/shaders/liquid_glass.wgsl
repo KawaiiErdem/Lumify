@@ -72,7 +72,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let n_uv = in.uv - vec2<f32>(0.5);
     let top_sheen = clamp(1.0 - in.uv.y * 1.45, 0.0, 1.0);
     let pointer_dist = length((in.uv - g.pointer_uv) * vec2<f32>(g.size.x / max(g.size.y, 1.0), 1.0));
-    let pointer_glow = exp(-pointer_dist * pointer_dist * 4.2) * (0.24 + g.hover_spring * 0.58);
+    // Pointer spotlight strictly reserved for Liquid Glass; 0.0 on Material/Manga/Sakura/other themes!
+    let glass_pointer_gate = smoothstep(0.35, 0.85, g.glass_mix);
+    let pointer_glow = exp(-pointer_dist * pointer_dist * 4.2) * (0.24 + g.hover_spring * 0.58) * glass_pointer_gate;
 
     // Pure crystal specular glass highlight by default; chromatic prism ONLY if dispersion > 0.01
     let refr = g.refraction * g.glass_mix;

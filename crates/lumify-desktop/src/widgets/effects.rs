@@ -125,36 +125,20 @@ impl<Message> Program<Message> for SpinningLogoProgram {
                 ..Stroke::default()
             },
         );
-        // Two minimalist Spotify-style curved soundwave lines at the upper-right of the L
-        let arc_cx = -1.5_f32;
-        let arc_cy = 3.0_f32;
-        let mut draw_arc = |radius: f32, start_deg: f32, end_deg: f32, width: f32| {
-            let path = Path::new(|b| {
-                let steps = 16;
-                for i in 0..=steps {
-                    let deg = start_deg + (end_deg - start_deg) * (i as f32 / steps as f32);
-                    let rad = deg.to_radians();
-                    let p = Point::new(arc_cx + rad.cos() * radius, arc_cy + rad.sin() * radius);
-                    if i == 0 {
-                        b.move_to(p);
-                    } else {
-                        b.line_to(p);
-                    }
-                }
-            });
-            frame.stroke(
-                &path,
-                Stroke {
-                    style: canvas::Style::Solid(col),
-                    width,
-                    line_cap: LineCap::Round,
-                    line_join: LineJoin::Round,
-                    ..Stroke::default()
-                },
-            );
+        let sparkle = |cx: f32, cy: f32, r: f32| {
+            let inner = r * 0.28;
+            Path::new(|b| {
+                b.move_to(Point::new(cx, cy - r));
+                b.quadratic_curve_to(Point::new(cx + inner, cy - inner), Point::new(cx + r, cy));
+                b.quadratic_curve_to(Point::new(cx + inner, cy + inner), Point::new(cx, cy + r));
+                b.quadratic_curve_to(Point::new(cx - inner, cy + inner), Point::new(cx - r, cy));
+                b.quadratic_curve_to(Point::new(cx - inner, cy - inner), Point::new(cx, cy - r));
+                b.close();
+            })
         };
-        draw_arc(7.8, -74.0, -16.0, 2.7);
-        draw_arc(12.8, -78.0, -12.0, 2.9);
+        // Two diagonal 4-point sparkles at the upper-right of the L
+        frame.fill(&sparkle(4.8, -5.0, 4.2), col);
+        frame.fill(&sparkle(10.2, -10.4, 2.7), col);
 
         vec![frame.into_geometry()]
     }
@@ -165,6 +149,204 @@ pub fn spinning_logo<'a, Message: 'a>(angle_rad: f32, color: Rgba) -> Element<'a
         .width(Length::Fixed(36.0))
         .height(Length::Fixed(36.0))
         .into()
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Liquid-Physics Morphing Play/Pause Button (Organic Fluid Loading Morph!)
+// ---------------------------------------------------------------------------
+
+struct LiquidPlayProgram<Message> {
+    play_morph: f32,
+    is_loading: bool,
+    time: f32,
+    primary: Rgba,
+    secondary: Rgba,
+    fg: Rgba,
+    on_press: Message,
+}
+
+#[derive(Default)]
+struct LiquidPlayState {
+    hovered: bool,
+    pressed: bool,
+    load_blend: f32,
+}
+
+impl<Message: Clone> Program<Message> for LiquidPlayProgram<Message> {
+    type State = LiquidPlayState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let over = cursor.is_over(bounds);
+        state.hovered = over;
+        let target_load = if self.is_loading { 1.0 } else { 0.0 };
+        state.load_blend += (target_load - state.load_blend) * 0.22;
+
+        match event {
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => {
+                state.pressed = true;
+                Some(canvas::Action::request_redraw())
+            }
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                let was = state.pressed;
+                state.pressed = false;
+                if was && over {
+                    Some(canvas::Action::publish(self.on_press.clone()))
+                } else {
+                    Some(canvas::Action::request_redraw())
+                }
+            }
+            iced::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                Some(canvas::Action::request_redraw())
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if cursor.is_over(bounds) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let cx = bounds.width * 0.5;
+        let cy = bounds.height * 0.5;
+        let base_r = bounds.width.min(bounds.height) * 0.43;
+        let hover_scale = if state.pressed {
+            0.92
+        } else if state.hovered {
+            1.07
+        } else {
+            1.0
+        };
+        let load_m = if self.is_loading {
+            state.load_blend.max(0.85)
+        } else {
+            state.load_blend * 0.5
+        };
+
+        // Organic liquid-physics rotating metaball silhouette when loading; crisp circle when ready
+        let steps = 48;
+        let t = self.time;
+        let blob = Path::new(|b| {
+            for i in 0..=steps {
+                let theta = (i as f32 / steps as f32) * std::f32::consts::TAU;
+                let lobe3 = (theta * 3.0 + t * 5.2).sin() * 0.13;
+                let lobe4 = (theta * 4.0 - t * 3.7).cos() * 0.075;
+                let breathe = (t * 2.8).sin() * 0.04;
+                let r = base_r * hover_scale * (1.0 + load_m * (lobe3 + lobe4 + breathe));
+                let p = Point::new(cx + theta.cos() * r, cy + theta.sin() * r);
+                if i == 0 {
+                    b.move_to(p);
+                } else {
+                    b.line_to(p);
+                }
+            }
+            b.close();
+        });
+
+        let body_col = if load_m > 0.05 {
+            let pulse = 0.5 + 0.5 * (t * 3.6).sin();
+            self.primary.lerp(self.secondary, pulse * 0.34 * load_m)
+        } else {
+            self.primary
+        };
+        frame.fill(&blob, to_iced(body_col));
+
+        // Subtle luminous liquid rim highlight when morphing
+        if load_m > 0.08 {
+            let rim = Path::new(|b| {
+                for i in 0..=24 {
+                    let a = t * 4.4 + (i as f32 / 24.0) * std::f32::consts::PI * 1.15;
+                    let lobe3 = (a * 3.0 + t * 5.2).sin() * 0.13;
+                    let lobe4 = (a * 4.0 - t * 3.7).cos() * 0.075;
+                    let r = base_r * hover_scale * (1.0 + load_m * (lobe3 + lobe4)) * 0.78;
+                    let p = Point::new(cx + a.cos() * r, cy + a.sin() * r);
+                    if i == 0 {
+                        b.move_to(p);
+                    } else {
+                        b.line_to(p);
+                    }
+                }
+            });
+            frame.stroke(
+                &rim,
+                Stroke {
+                    style: canvas::Style::Solid(to_iced(self.fg.with_alpha(0.55 * load_m))),
+                    width: 2.4,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                },
+            );
+        }
+
+        // Crisp Play / Pause glyph (fades smoothly during liquid loading morph)
+        let glyph_alpha = (1.0 - load_m * 0.72).clamp(0.25, 1.0);
+        let fg = to_iced(self.fg.with_alpha(glyph_alpha));
+        let s = base_r * 0.44;
+        if self.play_morph < 0.5 {
+            let tri = Path::new(|b| {
+                b.move_to(Point::new(cx - s * 0.45, cy - s * 0.85));
+                b.line_to(Point::new(cx + s * 0.95, cy));
+                b.line_to(Point::new(cx - s * 0.45, cy + s * 0.85));
+                b.close();
+            });
+            frame.fill(&tri, fg);
+        } else {
+            let bw = s * 0.42;
+            let bh = s * 1.65;
+            let gap = s * 0.28;
+            frame.fill_rectangle(Point::new(cx - gap - bw, cy - bh * 0.5), Size::new(bw, bh), fg);
+            frame.fill_rectangle(Point::new(cx + gap, cy - bh * 0.5), Size::new(bw, bh), fg);
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+pub fn liquid_play_button<'a, Message: Clone + 'a>(
+    play_morph: f32,
+    is_loading: bool,
+    time: f32,
+    diameter: f32,
+    primary: Rgba,
+    secondary: Rgba,
+    fg: Rgba,
+    on_press: Message,
+) -> Element<'a, Message> {
+    Canvas::new(LiquidPlayProgram {
+        play_morph,
+        is_loading,
+        time,
+        primary,
+        secondary,
+        fg,
+        on_press,
+    })
+    .width(Length::Fixed(diameter))
+    .height(Length::Fixed(diameter))
+    .into()
 }
 
 // ---------------------------------------------------------------------------
