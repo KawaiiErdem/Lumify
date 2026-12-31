@@ -2367,7 +2367,7 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
                 app.selected_playlist_id = Some(first_pl.id.clone());
             }
             if let Some((idx, path)) = app
-                .tracks
+                .playback_queue
                 .iter()
                 .enumerate()
                 .find_map(|(i, t)| t.cover_path.clone().map(|p| (i, p)))
