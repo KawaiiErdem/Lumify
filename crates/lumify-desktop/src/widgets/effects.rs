@@ -125,20 +125,36 @@ impl<Message> Program<Message> for SpinningLogoProgram {
                 ..Stroke::default()
             },
         );
-        let sparkle = |cx: f32, cy: f32, r: f32| {
-            let inner = r * 0.28;
-            Path::new(|b| {
-                b.move_to(Point::new(cx, cy - r));
-                b.quadratic_curve_to(Point::new(cx + inner, cy - inner), Point::new(cx + r, cy));
-                b.quadratic_curve_to(Point::new(cx + inner, cy + inner), Point::new(cx, cy + r));
-                b.quadratic_curve_to(Point::new(cx - inner, cy + inner), Point::new(cx - r, cy));
-                b.quadratic_curve_to(Point::new(cx - inner, cy - inner), Point::new(cx, cy - r));
-                b.close();
-            })
+        // Two minimalist Spotify-style curved soundwave lines at the upper-right of the L
+        let arc_cx = -1.5_f32;
+        let arc_cy = 3.0_f32;
+        let mut draw_arc = |radius: f32, start_deg: f32, end_deg: f32, width: f32| {
+            let path = Path::new(|b| {
+                let steps = 16;
+                for i in 0..=steps {
+                    let deg = start_deg + (end_deg - start_deg) * (i as f32 / steps as f32);
+                    let rad = deg.to_radians();
+                    let p = Point::new(arc_cx + rad.cos() * radius, arc_cy + rad.sin() * radius);
+                    if i == 0 {
+                        b.move_to(p);
+                    } else {
+                        b.line_to(p);
+                    }
+                }
+            });
+            frame.stroke(
+                &path,
+                Stroke {
+                    style: canvas::Style::Solid(col),
+                    width,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                },
+            );
         };
-        // Two diagonal 4-point sparkles at the upper-right of the L
-        frame.fill(&sparkle(4.8, -5.0, 4.2), col);
-        frame.fill(&sparkle(10.2, -10.4, 2.7), col);
+        draw_arc(7.8, -74.0, -16.0, 2.7);
+        draw_arc(12.8, -78.0, -12.0, 2.9);
 
         vec![frame.into_geometry()]
     }
