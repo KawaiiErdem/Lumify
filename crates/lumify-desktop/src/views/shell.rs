@@ -138,13 +138,9 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
                     surface_color: morph_surface,
                     primary_color: morph_primary,
                     secondary_color: morph_secondary,
-                    snapshot: if fs_p >= 0.30 {
-                        app.active_cover_texture
-                            .clone()
-                            .or_else(|| app.wallpaper.clone())
-                    } else {
-                        app.wallpaper.clone()
-                    },
+                    // Keep frosted layout veil without splashing full-width cover art over the right lyrics side:
+                    // the real split fullscreen layout (left cover blur + right lyrics surface) emerges cleanly underneath!
+                    snapshot: None,
                 })
                 .width(Fill)
                 .height(Fill)
