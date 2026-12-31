@@ -1,7 +1,7 @@
 use iced::widget::{
     Column, Row, Space, column, container, row, text, text_input, toggler,
 };
-use iced::{Alignment, Element, Fill, Length};
+use iced::{Alignment, Background, Border, Element, Fill, Length};
 use lumify_core::{EqPreset, PerformanceMode};
 use lumify_i18n::Language;
 use lumify_providers::SPOTIFY_REDIRECT_URI;
@@ -968,35 +968,142 @@ fn settings_integrations(app: &LumifyApp) -> Element<'_, Message> {
         section_card(
             app,
             tr.updates_section,
-            row![
-                motion_button(
-                    text(if app.checking_updates {
-                        app.l("Kontrol ediliyor...", "Checking...")
-                    } else {
-                        tr.check_updates
-                    })
-                        .size(13)
-                        .font(font_bold),
-                    scheme,
-                    g,
-                )
-                .variant(ButtonVariant::Primary)
-                .padding([9, 18])
-                .radius(999.0)
-                .on_press(Message::CheckForUpdates),
-                motion_button(text(tr.replay_onboarding).size(13).font(font), scheme, g)
-                    .variant(ButtonVariant::Surface { selected: false })
-                    .padding([9, 16])
-                    .radius(999.0)
-                    .on_press(Message::ReopenOnboarding),
-                Space::new().width(Fill),
-                text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                    .size(12)
-                    .font(font)
-                    .color(to_iced(scheme.on_surface_variant)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
+            {
+                let pct = app
+                    .update_progress
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let has_newer = app.latest_release.as_ref().is_some_and(|r| r.is_newer);
+                let newer_tag = app
+                    .latest_release
+                    .as_ref()
+                    .filter(|r| r.is_newer)
+                    .map(|r| r.tag_name.as_str())
+                    .unwrap_or("");
+                let mut col = Column::new().spacing(10).width(Fill);
+                col = col.push(
+                    row![
+                        if app.updating_in_progress {
+                            Element::from(
+                                motion_button(
+                                    text(format!(
+                                        "{} {pct}%",
+                                        app.l("Güncelleniyor...", "Updating...")
+                                    ))
+                                    .size(13)
+                                    .font(font_bold),
+                                    scheme,
+                                    g,
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .padding([9, 18])
+                                .radius(999.0),
+                            )
+                        } else if has_newer {
+                            Element::from(
+                                motion_button(
+                                    text(format!(
+                                        "{} ({newer_tag})",
+                                        app.l("Şimdi Güncelle", "Update Now")
+                                    ))
+                                    .size(13)
+                                    .font(font_bold),
+                                    scheme,
+                                    g,
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .padding([9, 18])
+                                .radius(999.0)
+                                .on_press(Message::StartInAppUpdate),
+                            )
+                        } else {
+                            Element::from(
+                                motion_button(
+                                    text(if app.checking_updates {
+                                        app.l("Kontrol ediliyor...", "Checking...")
+                                    } else {
+                                        tr.check_updates
+                                    })
+                                    .size(13)
+                                    .font(font_bold),
+                                    scheme,
+                                    g,
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .padding([9, 18])
+                                .radius(999.0)
+                                .on_press(Message::CheckForUpdates),
+                            )
+                        },
+                        motion_button(text(tr.replay_onboarding).size(13).font(font), scheme, g)
+                            .variant(ButtonVariant::Surface { selected: false })
+                            .padding([9, 16])
+                            .radius(999.0)
+                            .on_press(Message::ReopenOnboarding),
+                        Space::new().width(Fill),
+                        text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .size(12)
+                            .font(font)
+                            .color(to_iced(scheme.on_surface_variant)),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+                if app.updating_in_progress || pct > 0 {
+                    let frac = (pct as f32 / 100.0).clamp(0.02, 1.0);
+                    let filled_part = (frac * 1000.0).round() as u16;
+                    let empty_part = 1000u16.saturating_sub(filled_part);
+                    col = col.push(
+                        row![
+                            container(
+                                row![
+                                    container(Space::new().width(Fill).height(Length::Fixed(8.0)))
+                                        .width(Length::FillPortion(filled_part.max(1)))
+                                        .style(move |_| container::Style {
+                                            background: Some(Background::Color(to_iced(
+                                                scheme.primary
+                                            ))),
+                                            border: Border {
+                                                radius: 999.0.into(),
+                                                ..Default::default()
+                                            },
+                                            ..Default::default()
+                                        }),
+                                    container(Space::new().width(Fill).height(Length::Fixed(8.0)))
+                                        .width(Length::FillPortion(empty_part.max(1))),
+                                ]
+                                .width(Fill),
+                            )
+                            .width(Fill)
+                            .height(Length::Fixed(8.0))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(to_iced(
+                                    scheme.surface_container_highest
+                                ))),
+                                border: Border {
+                                    radius: 999.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                            text(format!("{pct}%"))
+                                .size(12)
+                                .font(font_bold)
+                                .color(to_iced(scheme.primary)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                if let Some(status) = &app.update_status_text {
+                    col = col.push(
+                        text(status)
+                            .size(12)
+                            .font(font)
+                            .color(to_iced(scheme.on_surface_variant)),
+                    );
+                }
+                col
+            },
         ),
     ]
     .spacing(14)

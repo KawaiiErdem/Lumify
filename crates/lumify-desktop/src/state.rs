@@ -294,6 +294,8 @@ pub enum Message {
     OpenDiscordDevPortal,
     CheckForUpdates,
     UpdateCheckFinished(Result<Option<ReleaseInfo>, String>),
+    StartInAppUpdate,
+    UpdateInstallFinished(Result<Option<PathBuf>, String>),
     ClearNotice,
 
     // Built-in Live Visual & FPS Self-Test
@@ -511,6 +513,9 @@ pub struct LumifyApp {
     pub notice: Option<String>,
     pub latest_release: Option<ReleaseInfo>,
     pub checking_updates: bool,
+    pub updating_in_progress: bool,
+    pub update_progress: Arc<std::sync::atomic::AtomicU8>,
+    pub update_status_text: Option<String>,
 
     pub dirty_since: Option<Instant>,
     pub last_frame: Instant,

@@ -371,9 +371,33 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
     .width(Fill)
     .height(Length::Fixed(total_nav_h));
 
-    // Update available badge + Quick playlist icons + Create Playlist (+) at bottom of rail
+    // Update available badge + live % progress in the left rail!
     let mut pl_col = Column::new().spacing(6).align_x(Alignment::Center);
-    if app.latest_release.as_ref().is_some_and(|r| r.is_newer) {
+    if app.updating_in_progress {
+        let pct = app
+            .update_progress
+            .load(std::sync::atomic::Ordering::Relaxed);
+        pl_col = pl_col.push(
+            container(
+                text(format!("{pct}%"))
+                    .size(11)
+                    .font(resolve_font_semibold(&cfg.font))
+                    .color(to_iced(scheme.on_primary)),
+            )
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
+            .center_x(Length::Fixed(40.0))
+            .center_y(Length::Fixed(40.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(to_iced(scheme.primary))),
+                border: Border {
+                    radius: 14.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        );
+    } else if app.latest_release.as_ref().is_some_and(|r| r.is_newer) {
         pl_col = pl_col.push(
             motion_button(
                 icon_canvas(IconKind::Download(false), 18.0, scheme.on_primary),
@@ -385,7 +409,7 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
             .radius(14.0)
             .morph_to(10.0)
             .intensity(cfg.animation_intensity)
-            .on_press(Message::SelectSettingsTab(SettingsTab::Integrations)),
+            .on_press(Message::StartInAppUpdate),
         );
     }
     pl_col = pl_col.push(

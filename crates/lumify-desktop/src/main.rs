@@ -322,6 +322,19 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         },
     ));
 
+    if verify_dir.is_none() && settings.updater.auto_check {
+        let repo = settings.updater.github_repo.clone();
+        let ver = env!("CARGO_PKG_VERSION").to_string();
+        startup_tasks.push(Task::perform(
+            async move {
+                lumify_updater::check_for_updates(&repo, &ver)
+                    .await
+                    .map_err(|e| format!("{e}"))
+            },
+            Message::UpdateCheckFinished,
+        ));
+    }
+
     let disc_cat = DISCOVER_CATEGORIES[0];
     startup_tasks.push(Task::perform(
         async move {
@@ -541,6 +554,9 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         notice: None,
         latest_release: None,
         checking_updates: false,
+        updating_in_progress: false,
+        update_progress: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
+        update_status_text: None,
         dirty_since: None,
         last_frame: Instant::now(),
         shader_time: 0.0,
@@ -2338,14 +2354,99 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.checking_updates = false;
             match res {
                 Ok(Some(info)) => {
-                    app.notice = Some(format!("Yeni sürüm mevcut: {}", info.tag_name));
+                    if info.is_newer {
+                        app.update_status_text = Some(format!(
+                            "{}: {}",
+                            app.l("Yeni sürüm mevcut", "Update available"),
+                            info.tag_name
+                        ));
+                    } else {
+                        app.update_status_text = Some(
+                            app.l("Lumify en güncel sürümde!", "Lumify is up to date!")
+                                .to_string(),
+                        );
+                    }
                     app.latest_release = Some(info);
                 }
                 Ok(None) => {
-                    app.notice = Some("Lumify en güncel sürümde!".to_string());
+                    app.update_status_text = Some(
+                        app.l("Lumify en güncel sürümde!", "Lumify is up to date!")
+                            .to_string(),
+                    );
                 }
                 Err(err) => {
-                    app.notice = Some(err);
+                    app.update_status_text = Some(err);
+                }
+            }
+            Task::none()
+        }
+        Message::StartInAppUpdate => {
+            if app.updating_in_progress {
+                return Task::none();
+            }
+            let Some(rel) = app.latest_release.clone().filter(|r| r.is_newer) else {
+                return update(app, Message::CheckForUpdates);
+            };
+            let Some(asset_url) = rel.asset_url.clone() else {
+                let _ = open_url_in_browser(&rel.html_url);
+                return Task::none();
+            };
+            let file_name = rel
+                .asset_name
+                .clone()
+                .unwrap_or_else(|| "lumify-update.bin".to_string());
+            let known_size = rel.asset_size;
+            let dest_dir = dirs::cache_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("lumify")
+                .join("updates");
+
+            app.updating_in_progress = true;
+            app.update_progress
+                .store(1, std::sync::atomic::Ordering::Relaxed);
+            app.update_status_text = Some(
+                app.l("Güncelleme indiriliyor...", "Downloading update...")
+                    .to_string(),
+            );
+            let prog = std::sync::Arc::clone(&app.update_progress);
+
+            Task::perform(
+                async move {
+                    let path = lumify_updater::download_update_with_progress(
+                        &asset_url,
+                        &file_name,
+                        &dest_dir,
+                        known_size,
+                        prog,
+                    )
+                    .await
+                    .map_err(|e| format!("{e}"))?;
+                    lumify_updater::apply_downloaded_update(&path)
+                        .await
+                        .map_err(|e| format!("{e}"))
+                },
+                Message::UpdateInstallFinished,
+            )
+        }
+        Message::UpdateInstallFinished(res) => {
+            app.updating_in_progress = false;
+            match res {
+                Ok(maybe_new_bin) => {
+                    app.update_progress
+                        .store(100, std::sync::atomic::Ordering::Relaxed);
+                    app.update_status_text = Some(
+                        app.l("Güncelleme uygulanıyor...", "Applying update...")
+                            .to_string(),
+                    );
+                    if let Some(bin) = maybe_new_bin {
+                        let _ = std::process::Command::new(bin).spawn();
+                    }
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    app.update_progress
+                        .store(0, std::sync::atomic::Ordering::Relaxed);
+                    app.update_status_text = Some(err);
                 }
             }
             Task::none()

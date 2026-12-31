@@ -3,10 +3,10 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, ContentFit, Element, Fill, Length};
 use lumify_core::{PlaybackStatus, Track, format_duration_ms};
-use lumify_providers::{CURATED_MIXES, DISCOVER_CATEGORIES};
+use lumify_providers::DISCOVER_CATEGORIES;
 use lumify_theme::Rgba;
 
-use crate::state::{HomeFilter, LumifyApp, Message, NavTab};
+use crate::state::{LumifyApp, Message, NavTab};
 use crate::style::{
     input_style, lumify_brand_font, resolve_font, resolve_font_semibold, surface_card_style,
     to_iced,
