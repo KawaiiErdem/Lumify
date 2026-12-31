@@ -304,9 +304,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
             let base_edge = 0.375;
             let local_blur = clamp(0.62 + field.w * 0.58, 0.55, 1.25);
-            // Center the album cover squarely on the LEFT stage (`x: 0.0..0.44 -> 0.0..1.0`)
-            // so the bright center of the artwork always shines behind the left stage!
-            let left_uv = vec2<f32>(clamp(in.uv.x / 0.44, 0.0, 1.0), in.uv.y);
+            // Translate (NOT stretch!) the 1:1 aspect-ratio cover so its center (`0.50`) sits at
+            // the center of the left stage (`in.uv.x = 0.22`) with ZERO distortion!
+            let left_uv = vec2<f32>(clamp(in.uv.x + 0.28, 0.0, 1.0), in.uv.y);
             let wp = sample_blurred_wallpaper(left_uv, local_blur);
             let song_accent = sample_blurred_wallpaper(vec2<f32>(0.50, in.uv.y), 1.35);
             let surf_luma = dot(u.surface_color.rgb, vec3<f32>(0.299, 0.587, 0.114));
