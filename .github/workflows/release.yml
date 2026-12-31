@@ -139,6 +139,7 @@ jobs:
             - **Windows Portable:** `lumify-windows-x86_64.zip` — extract and run `Lumify.exe` (includes bundled `yt-dlp.exe`).
             - **Linux (`x86_64`):** `lumify-linux-x86_64.tar.gz` — extract and run `./install.sh` to add Lumify + icon to your app drawer (includes bundled `yt-dlp`), or run `./lumify` directly.
           files: |
+            artifacts/release-out/Lumify-Setup-*.exe
             artifacts/Lumify-Setup-*.exe
             artifacts/lumify-windows-x86_64.zip
             artifacts/lumify-linux-x86_64.tar.gz
