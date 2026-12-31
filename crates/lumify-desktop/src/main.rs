@@ -43,6 +43,7 @@ const FONT_MPLUS_ROUNDED_MEDIUM: &[u8] =
 const FONT_OUTFIT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Outfit-Regular.ttf");
 const FONT_OUTFIT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Outfit-Medium.ttf");
 const FONT_OUTFIT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Outfit-SemiBold.ttf");
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/lumify-icon-128.png");
 
 /// Development preference: keep opening at Onboarding on every launch until the user asks to stop.
 const DEV_ALWAYS_OPEN_ONBOARDING: bool = true;
@@ -123,8 +124,12 @@ fn main() -> iced::Result {
     .default_font(resolve_font(&FontChoice::Outfit))
     .subscription(subscription)
     .theme(theme)
-    .window_size((1340.0, 840.0))
-    .centered()
+    .window(window::Settings {
+        size: iced::Size::new(1340.0, 840.0),
+        position: window::Position::Centered,
+        icon: window::icon::from_file_data(APP_ICON_PNG, None).ok(),
+        ..window::Settings::default()
+    })
     .antialiasing(false)
     .run()
 }

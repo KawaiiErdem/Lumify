@@ -11,6 +11,8 @@ use tracing::{debug, info};
 
 const BACKOFF_MIN: Duration = Duration::from_secs(10);
 const BACKOFF_MAX: Duration = Duration::from_secs(90);
+/// Built-in official Lumify Discord Application ID ("Lumify" -> shows "Lumify dinliyor" out-of-the-box!)
+pub const DEFAULT_CLIENT_ID: &str = "1588125004761927682";
 const PLACEHOLDER_CLIENT_ID: &str = "1324567890123456789";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,7 +88,8 @@ fn resolve_client_id(config_id: &str) -> Option<String> {
     {
         return Some(trimmed.to_string());
     }
-    None
+    // Always fall back to Lumify's built-in Discord Application ID so Rich Presence works with ZERO setup!
+    Some(DEFAULT_CLIENT_ID.to_string())
 }
 
 fn is_valid_client_id(id: &str) -> bool {
@@ -574,10 +577,10 @@ mod tests {
     }
 
     #[test]
-    fn placeholder_client_id_is_rejected_without_blocking() {
-        assert!(!is_valid_client_id(PLACEHOLDER_CLIENT_ID));
-        assert!(!is_valid_client_id("   "));
-        assert!(is_valid_client_id("123456789012345678"));
+    fn placeholder_client_id_falls_back_to_builtin_lumify_id() {
+        assert_eq!(resolve_client_id(PLACEHOLDER_CLIENT_ID).as_deref(), Some(DEFAULT_CLIENT_ID));
+        assert_eq!(resolve_client_id("   ").as_deref(), Some(DEFAULT_CLIENT_ID));
+        assert_eq!(resolve_client_id("123456789012345678").as_deref(), Some("123456789012345678"));
         assert_eq!(field("x"), "x ");
     }
 }

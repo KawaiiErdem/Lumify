@@ -125,8 +125,20 @@ impl<Message> Program<Message> for SpinningLogoProgram {
                 ..Stroke::default()
             },
         );
-        let dot = Path::circle(Point::new(7.5, -8.0), 2.5);
-        frame.fill(&dot, col);
+        let sparkle = |cx: f32, cy: f32, r: f32| {
+            let inner = r * 0.28;
+            Path::new(|b| {
+                b.move_to(Point::new(cx, cy - r));
+                b.quadratic_curve_to(Point::new(cx + inner, cy - inner), Point::new(cx + r, cy));
+                b.quadratic_curve_to(Point::new(cx + inner, cy + inner), Point::new(cx, cy + r));
+                b.quadratic_curve_to(Point::new(cx - inner, cy + inner), Point::new(cx - r, cy));
+                b.quadratic_curve_to(Point::new(cx - inner, cy - inner), Point::new(cx, cy - r));
+                b.close();
+            })
+        };
+        // Two diagonal 4-point sparkles at the upper-right of the L
+        frame.fill(&sparkle(4.8, -5.0, 4.2), col);
+        frame.fill(&sparkle(10.2, -10.4, 2.7), col);
 
         vec![frame.into_geometry()]
     }

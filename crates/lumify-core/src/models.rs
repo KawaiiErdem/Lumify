@@ -145,7 +145,7 @@ impl Default for DiscordConfig {
         Self {
             enabled: true,
             show_live_lyrics: true,
-            client_id: "1324567890123456789".to_string(),
+            client_id: "1588125004761927682".to_string(),
         }
     }
 }

@@ -290,34 +290,72 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     if (u.has_wallpaper > 0.5) {
         if (u.blur_layout >= 8u) {
+            // Left blurred album cover stays STRICTLY on the left side (`0.0 .. 0.42`)!
+            // Spectrum bars / waves / 3-band glow protrude ONLY slightly past that `0.42` boundary,
+            // tinted dynamically by the cover's own rightmost edge color at that exact `uv.y`!
             let bass = u.audio_bands.x;
             let mid = u.audio_bands.y;
             let treble = u.audio_bands.z;
-            let react = clamp(u.music_reactivity, 0.2, 1.8);
+            let react = clamp(u.music_reactivity, 0.25, 1.6);
             let wb = exp(-pow((in.uv.y - 0.16) / 0.29, 2.0));
             let wm = exp(-pow((in.uv.y - 0.50) / 0.26, 2.0));
             let wt = exp(-pow((in.uv.y - 0.84) / 0.29, 2.0));
             let local_band = (wb * bass + wm * mid + wt * treble) / max(wb + wm + wt, 0.001);
-            let expand = select(local_band * react * 0.22, 0.0, u.blur_layout == 11u);
-            let edge_x = 0.39 + expand;
-            let left_mask = 1.0 - smoothstep(edge_x - 0.18, edge_x + 0.12, in.uv.x);
 
-            let local_blur = clamp(0.22 + field.w * 0.78, 0.18, 1.0);
+            let base_edge = 0.415;
+            let local_blur = clamp(0.26 + field.w * 0.74, 0.22, 1.0);
             let wp = sample_blurred_wallpaper(in.uv, local_blur);
+            let edge_wp = sample_blurred_wallpaper(vec2<f32>(base_edge - 0.02, in.uv.y), 0.55);
             let surf_luma = dot(u.surface_color.rgb, vec3<f32>(0.299, 0.587, 0.114));
+
             var left_tinted: vec3<f32>;
+            var edge_tinted: vec3<f32>;
             if (surf_luma > 0.55) {
-                let lifted = mix(wp, vec3<f32>(1.0, 1.0, 1.0), 0.40);
-                left_tinted = mix(lifted, u.surface_color.rgb, 0.44);
+                left_tinted = mix(mix(wp, vec3<f32>(1.0), 0.38), u.surface_color.rgb, 0.42);
+                edge_tinted = mix(mix(edge_wp, u.primary_color.rgb, 0.28), u.surface_color.rgb, 0.22);
             } else {
-                let moody = wp * 0.50;
-                left_tinted = mix(moody, u.surface_color.rgb, 0.38);
+                left_tinted = mix(wp * 0.52, u.surface_color.rgb, 0.34);
+                edge_tinted = mix(edge_wp * 0.85, u.primary_color.rgb, 0.25);
             }
-            color = mix(u.surface_color.rgb, left_tinted, left_mask);
-            let accent_gain = select(0.26, 0.15, surf_luma > 0.55);
-            color = mix(color, u.primary_color.rgb, clamp(field.x * accent_gain, 0.0, 0.28));
-            color = mix(color, u.secondary_color.rgb, clamp(field.y * accent_gain * 0.8, 0.0, 0.22));
-            color = mix(color, u.tertiary_color.rgb, clamp(field.z * accent_gain * 0.8, 0.0, 0.20));
+
+            // Clean, uninterrupted left cover zone (`0.0 .. base_edge`)
+            let base_left_mask = 1.0 - smoothstep(base_edge - 0.06, base_edge + 0.015, in.uv.x);
+            color = mix(u.surface_color.rgb, left_tinted, base_left_mask);
+
+            // Subtle right-edge-only reactive protrusions (`in.uv.x >= base_edge - 0.015`),
+            // NEVER drawing stripes across the left cover and NEVER invading the right lyrics!
+            let t_anim = u.time * (0.25 + u.motion_speed * 0.65);
+            if (u.blur_layout == 8u) {
+                // Mode 0: 3-Bant Perde — smooth edge swell rightward (top=bass, mid=mid, bottom=treble)
+                let reach = local_band * react * 0.095;
+                let swell = (1.0 - smoothstep(base_edge, base_edge + 0.025 + reach, in.uv.x))
+                    * smoothstep(base_edge - 0.05, base_edge + 0.005, in.uv.x);
+                color = mix(color, edge_tinted, clamp(swell * (0.55 + local_band * 0.45), 0.0, 0.88));
+            } else if (u.blur_layout == 9u) {
+                // Mode 1: Spektrum — crisp short equalizer bars protruding ONLY off the right edge!
+                let bars = 32.0;
+                let bar_id = floor(in.uv.y * bars);
+                let bar_local = fract(in.uv.y * bars);
+                let bar_y = (bar_id + 0.5) / bars;
+                let bwb = exp(-pow((bar_y - 0.16) / 0.28, 2.0));
+                let bwm = exp(-pow((bar_y - 0.50) / 0.25, 2.0));
+                let bwt = exp(-pow((bar_y - 0.84) / 0.28, 2.0));
+                let bval = (bwb * bass + bwm * mid + bwt * treble) / max(bwb + bwm + bwt, 0.001);
+                let harm = 0.68 + 0.32 * sin(bar_id * 1.85 + t_anim * 4.2);
+                let bar_reach = 0.012 + clamp(bval * harm * react * 0.095, 0.0, 0.105);
+                let in_y = smoothstep(0.16, 0.30, bar_local) * (1.0 - smoothstep(0.70, 0.84, bar_local));
+                let in_x = smoothstep(base_edge - 0.015, base_edge + 0.004, in.uv.x)
+                    * (1.0 - smoothstep(base_edge + bar_reach - 0.012, base_edge + bar_reach + 0.004, in.uv.x));
+                let bar_mask = in_x * in_y;
+                color = mix(color, edge_tinted, clamp(bar_mask * (0.72 + bval * 0.28), 0.0, 0.92));
+            } else if (u.blur_layout == 10u) {
+                // Mode 2: Aurora Dalga — silky vertical wave undulating right along the cover boundary!
+                let wave = sin(in.uv.y * 10.0 - t_anim * 2.4) * 0.016 + cos(in.uv.y * 5.5 + t_anim * 1.4) * 0.012;
+                let reach = 0.015 + local_band * react * 0.085 + wave * (0.6 + local_band * 1.1);
+                let wave_mask = (1.0 - smoothstep(base_edge + reach - 0.02, base_edge + reach + 0.018, in.uv.x))
+                    * smoothstep(base_edge - 0.04, base_edge + 0.004, in.uv.x);
+                color = mix(color, edge_tinted, clamp(wave_mask * 0.82, 0.0, 0.88));
+            }
             let fs_mix = clamp(u.audio_bands.w, 0.0, 1.0);
             color = mix(u.surface_color.rgb, color, fs_mix);
         } else {
