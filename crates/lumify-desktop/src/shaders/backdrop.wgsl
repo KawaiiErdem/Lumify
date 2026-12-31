@@ -110,15 +110,20 @@ fn evaluate_layout_field(uv: vec2<f32>) -> vec4<f32> {
     let aspect = vec2<f32>(u.resolution.x / max(u.resolution.y, 1.0), 1.0);
 
     if (u.blur_layout == 1u) {
-        // CoverHalo: dynamically follows the live album cover position (u.anchor)!
-        let c1 = clamp(u.anchor + vec2<f32>(sin(t * 0.65) * 0.038, cos(t * 0.52) * 0.038), vec2<f32>(0.05), vec2<f32>(0.95));
-        let c2 = clamp(u.anchor + vec2<f32>(cos(t * 0.50) * 0.055, sin(t * 0.60) * 0.055), vec2<f32>(0.05), vec2<f32>(0.95));
+        // CoverHalo: dynamically tracks the live album cover position (u.anchor) with bass-reactive
+        // orbiting light lobes + expanding bass shockwave ring!
+        let c1 = clamp(u.anchor + vec2<f32>(sin(t * 0.72) * 0.036, cos(t * 0.58) * 0.036), vec2<f32>(0.04), vec2<f32>(0.96));
+        let c2 = clamp(u.anchor + vec2<f32>(cos(t * 0.54) * 0.052, sin(t * 0.64) * 0.052), vec2<f32>(0.04), vec2<f32>(0.96));
+        let d_core = length((uv - u.anchor) * aspect);
         let d1 = length((uv - c1) * aspect);
         let d2 = length((uv - c2) * aspect);
-        let w1 = exp(-d1 * d1 / (0.20 * spread));
-        let w2 = exp(-d2 * d2 / (0.32 * spread));
-        let w3 = exp(-d1 * d1 / (0.52 * spread)) * 0.52;
-        return vec4<f32>(w1, w2 * 0.85, w3, clamp(w1 + w2 * 0.6, 0.10, 1.0));
+        let w1 = exp(-d1 * d1 / (0.18 * spread)) * (1.0 + beat * 0.55);
+        let w2 = exp(-d2 * d2 / (0.28 * spread)) * (0.90 + beat * 0.35);
+        // Bass-expanding concentric halo ring around the exact album cover!
+        let ring_r = 0.22 + beat * 0.14 + sin(t * 1.1) * 0.025;
+        let bass_ring = exp(-pow(d_core - ring_r, 2.0) / (0.014 * spread)) * (0.35 + beat * 0.95);
+        let w3 = exp(-d_core * d_core / (0.46 * spread)) * 0.45 + bass_ring;
+        return vec4<f32>(w1 + bass_ring * 0.55, w2, w3, clamp(w1 + w2 * 0.65 + bass_ring * 0.5, 0.12, 1.0));
     }
 
     if (u.blur_layout == 2u) {
@@ -199,16 +204,26 @@ fn evaluate_layout_field(uv: vec2<f32>) -> vec4<f32> {
     }
 
     if (u.blur_layout == 8u) {
-        // FullscreenLyricsSplit: Animated spatially-varying cover blur on the left,
-        // breathing organically with music (some zones sharpen while others soften),
-        // smoothly transitioning to Dark/Light theme surface across center-right!
-        let left_zone = 1.0 - smoothstep(0.32, 0.72, uv.x);
+        // FullscreenLyricsSplit: Living cover halo centered directly behind the album cover (u.anchor)
+        // with bass-reactive expanding aura ring, sweeping light beams, and organic spatial blur!
+        let delta = (uv - u.anchor) * aspect;
+        let d_cover = length(delta);
+        let ang = atan2(delta.y, delta.x);
+        let left_zone = 1.0 - smoothstep(0.30, 0.56, uv.x);
+
         let wave_a = 0.5 + 0.5 * sin(uv.x * 5.2 + uv.y * 3.1 + t * 0.95);
         let wave_b = 0.5 + 0.5 * cos(uv.x * 3.7 - uv.y * 4.8 - t * 0.78);
-        let dynamic_blur = clamp(0.18 + 0.82 * (wave_a * 0.58 + wave_b * 0.42), 0.12, 1.0);
-        let w1 = left_zone * (0.65 + wave_a * 0.35) * (0.85 + beat * 0.32);
-        let w2 = left_zone * (0.55 + wave_b * 0.45);
-        let w3 = (1.0 - left_zone) * 0.20;
+        let dynamic_blur = clamp(0.18 + 0.82 * (wave_a * 0.58 + wave_b * 0.42), 0.14, 1.0);
+
+        // Orbiting cover halo + bass-pulsing concentric aura ring + sweeping light beams
+        let halo_core = exp(-d_cover * d_cover / (0.16 * spread)) * (1.0 + beat * 0.65);
+        let ring_r = 0.24 + beat * 0.15 + 0.02 * sin(t * 1.4);
+        let bass_ring = exp(-pow(d_cover - ring_r, 2.0) / 0.012) * (0.30 + beat * 1.15);
+        let beams = (0.5 + 0.5 * sin(ang * 3.0 - t * 0.85)) * exp(-d_cover * d_cover / (0.30 * spread)) * (0.35 + beat * 0.55);
+
+        let w1 = (halo_core + bass_ring * 0.85) * (0.45 + left_zone * 0.55);
+        let w2 = (beams + left_zone * wave_b * 0.35) * (0.75 + beat * 0.45);
+        let w3 = bass_ring * 0.65 + (1.0 - left_zone) * 0.12;
         return vec4<f32>(w1, w2, w3, dynamic_blur);
     }
 
@@ -254,7 +269,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 left_tinted = mix(moody, u.surface_color.rgb, 0.42);
             }
             color = mix(u.surface_color.rgb, left_tinted, left_mask);
-            color = mix(color, u.primary_color.rgb, clamp(field.x * 0.14 * beat_boost, 0.0, 0.16) * left_mask);
+            // Bass-reactive cover halo + sweeping light caustics centered on the album cover!
+            let halo_gain = select(0.30, 0.18, surf_luma > 0.55);
+            color = mix(color, u.primary_color.rgb, clamp(field.x * halo_gain * beat_boost, 0.0, 0.34));
+            color = mix(color, u.secondary_color.rgb, clamp(field.y * halo_gain * 0.72, 0.0, 0.22));
+            color = mix(color, u.tertiary_color.rgb, clamp(field.z * halo_gain * 0.65, 0.0, 0.18));
         } else {
             let spatial_blur = u.blur_intensity * mix(0.22, 1.0, field.w);
             let wp = sample_blurred_wallpaper(in.uv, spatial_blur);

@@ -910,7 +910,7 @@ pub fn blurred_lyric_scaled<'a, Message: 'a>(
 }
 
 // ---------------------------------------------------------------------------
-// 8b. Sekaipop-Grade Measured-Word Karaoke Lyric Line (Exact Word Coords + Fill Sweep + Hop!)
+// 8b. Sekaipop-Exact Karaoke Lyric Line (Auto-Fit Single Row + Crisp DiamondDot + 6-Diamond Burst!)
 // ---------------------------------------------------------------------------
 
 pub struct KaraokeLyricLine<'a, Message> {
@@ -919,11 +919,18 @@ pub struct KaraokeLyricLine<'a, Message> {
     spans: Vec<WordSpan>,
     time_sec: f32,
     focus: f32,
+    /// Distance from continuous lyric cursor (`line_index - cursor_v`): drives pre-line word wave!
+    cursor_dist: f32,
     font_size: f32,
     headroom: f32,
     dim_color: Rgba,
     lit_color: Rgba,
     marker_color: Rgba,
+    accent_color: Rgba,
+    outline_color: Rgba,
+    is_blank: bool,
+    line_start_sec: f32,
+    next_line_sec: f32,
 }
 
 impl<'a, Message: 'a> KaraokeLyricLine<'a, Message> {
@@ -935,19 +942,28 @@ impl<'a, Message: 'a> KaraokeLyricLine<'a, Message> {
         rate: f32,
         time_sec: f32,
         focus: f32,
+        cursor_dist: f32,
         font_size: f32,
         font: Font,
         headroom: f32,
         dim_color: Rgba,
         lit_color: Rgba,
         marker_color: Rgba,
+        accent_color: Rgba,
+        outline_color: Rgba,
     ) -> Self {
-        let (tokens, spans) = compute_word_spans(line_text, line_start_sec, next_line_sec, rate);
+        let trimmed = line_text.trim();
+        let is_blank = trimmed.is_empty() || trimmed == "♪" || trimmed == "♫" || trimmed == "...";
+        let (tokens, spans) = if is_blank {
+            (Vec::new(), Vec::new())
+        } else {
+            compute_word_spans(trimmed, line_start_sec, next_line_sec, rate)
+        };
         let mut words = Vec::with_capacity(tokens.len());
         let mut has_gap = Vec::with_capacity(tokens.len());
         for tok in tokens {
             let sz = if tok.is_adlib {
-                (font_size * 0.86).max(11.0)
+                (font_size * 0.78).max(11.0)
             } else {
                 font_size
             };
@@ -966,11 +982,17 @@ impl<'a, Message: 'a> KaraokeLyricLine<'a, Message> {
             spans,
             time_sec,
             focus: focus.clamp(0.0, 1.0),
+            cursor_dist,
             font_size,
             headroom: headroom.max(0.0),
             dim_color,
             lit_color,
             marker_color,
+            accent_color,
+            outline_color,
+            is_blank,
+            line_start_sec,
+            next_line_sec,
         }
     }
 }
@@ -996,44 +1018,68 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
     ) -> layout::Node {
         let max_w = limits.max().width.max(40.0);
         let top_pad = self.headroom * self.focus;
+
+        if self.is_blank || self.words.is_empty() {
+            return layout::Node::new(Size::new(max_w, (self.font_size * 1.6).max(24.0)));
+        }
+
         let word_gap = (self.font_size * 0.28).max(4.0);
-        // Full marker + halo lane between wrapped rows so Row 2 hops NEVER collide with Row 1 letters!
-        let row_gap = (self.font_size * 0.22 + top_pad * 0.96).max(8.0);
-        let child_limits = layout::Limits::new(Size::ZERO, Size::new(max_w, f32::INFINITY));
+        let unlim = layout::Limits::new(Size::ZERO, Size::new(max_w, f32::INFINITY));
 
-        let mut nodes = Vec::with_capacity(self.words.len());
-        let mut cursor_x = 0.0_f32;
-        let mut cursor_y = top_pad;
-        let mut row_h = 0.0_f32;
-
+        // 1. Measure all words cleanly in 1:1 native pixel coordinates (zero scale distortion!)
+        let mut raw_nodes = Vec::with_capacity(self.words.len());
+        let mut total_single_w = 0.0_f32;
         for (i, (word, child_tree)) in self
             .words
             .iter_mut()
             .zip(tree.children.iter_mut())
             .enumerate()
         {
-            let node = word.as_widget_mut().layout(child_tree, renderer, &child_limits);
+            let node = word.as_widget_mut().layout(child_tree, renderer, &unlim);
             let sz = node.size();
             let gap = if i > 0 && self.has_gap.get(i).copied().unwrap_or(true) {
                 word_gap
             } else {
                 0.0
             };
-
-            if cursor_x > 0.5 && cursor_x + gap + sz.width > max_w {
-                cursor_x = 0.0;
-                cursor_y += row_h + row_gap;
-                row_h = 0.0;
-            } else if cursor_x > 0.5 {
-                cursor_x += gap;
-            }
-
-            nodes.push(node.move_to(Point::new(cursor_x, cursor_y)));
-            cursor_x += sz.width;
-            row_h = row_h.max(sz.height);
+            total_single_w += gap + sz.width;
+            raw_nodes.push(node);
         }
 
-        let total_h = (cursor_y + row_h + 4.0).max(top_pad + self.font_size * 1.3);
+        // 2. If it fits on 1 row, place on 1 row; if it needs 2+ rows, use balanced wrap width
+        //    so a lonely orphan last word NEVER drops alone onto row 2!
+        let wrap_limit = if total_single_w <= max_w {
+            max_w
+        } else if total_single_w <= max_w * 1.85 {
+            (total_single_w * 0.56).max(max_w * 0.62).min(max_w)
+        } else {
+            max_w
+        };
+        let row_gap = (self.font_size * 0.22 + (top_pad * 0.55).min(18.0)).max(6.0);
+
+        let mut nodes = Vec::with_capacity(raw_nodes.len());
+        let mut cx = 0.0_f32;
+        let mut cy = top_pad;
+        let mut row_h = 0.0_f32;
+        for (i, node) in raw_nodes.into_iter().enumerate() {
+            let sz = node.size();
+            let gap = if i > 0 && self.has_gap.get(i).copied().unwrap_or(true) {
+                word_gap
+            } else {
+                0.0
+            };
+            if cx > 0.5 && cx + gap + sz.width > wrap_limit {
+                cx = 0.0;
+                cy += row_h + row_gap;
+                row_h = 0.0;
+            } else if cx > 0.5 {
+                cx += gap;
+            }
+            nodes.push(node.move_to(Point::new(cx, cy)));
+            cx += sz.width;
+            row_h = row_h.max(sz.height);
+        }
+        let total_h = (cy + row_h + 6.0).max(top_pad + self.font_size * 1.3);
         layout::Node::with_children(Size::new(max_w, total_h), nodes)
     }
 
@@ -1048,7 +1094,37 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        if bounds.intersection(viewport).is_none() || self.words.is_empty() {
+        if bounds.intersection(viewport).is_none() {
+            return;
+        }
+
+        // Empty / instrumental gap line: 3 crisp breathing diamonds lighting up one by one (sekaipop style!)
+        if self.is_blank || self.words.is_empty() {
+            let mut frame = canvas::Frame::new(renderer, bounds.size());
+            let room = (self.next_line_sec - self.line_start_sec).max(0.5);
+            let leaving = if self.focus > 0.1 {
+                ((self.next_line_sec - self.time_sec) / 0.45).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let spacing = (self.font_size * 0.72).max(12.0);
+            let cy = bounds.height * 0.52;
+            for k in 0..3 {
+                let lit = self.focus > 0.1
+                    && self.time_sec >= self.line_start_sec + (k as f32 + 1.0) * room / 4.2;
+                let breath = 1.0 + 0.15 * (self.time_sec * 5.0 + k as f32 * 1.1).sin();
+                let r = (self.font_size * 0.22 * leaving * breath).max(1.5);
+                let cx = 14.0 + k as f32 * spacing;
+                let col = if lit {
+                    self.marker_color.with_alpha(0.96)
+                } else {
+                    self.dim_color.with_alpha(0.45)
+                };
+                draw_diamond(&mut frame, Point::new(cx, cy), r, 0.0, col, self.outline_color.with_alpha(0.55));
+            }
+            renderer.with_transformation(Transformation::translate(bounds.x, bounds.y), |r| {
+                r.draw_geometry(frame.into_geometry());
+            });
             return;
         }
 
@@ -1060,7 +1136,11 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
             text_color: to_iced(self.lit_color),
         };
 
-        // 1. Draw each word with exact measured bounds: dim base + clipped left-to-right sung sweep + subtle landing dip!
+        // 1. Draw each word in exact 1:1 pixel coordinates (ZERO truncation, ZERO split-clip bugs!):
+        //    - Sekaipop pre-line staggered word wave (`0 < d < 0.95`)
+        //    - Snappy landing dip on marker strike
+        //    - Pixel-accurate left-to-right color sweep across `wb.width * sung`
+        let n_words = self.words.len().max(1);
         for (i, ((word, child_tree), child_layout)) in self
             .words
             .iter()
@@ -1074,54 +1154,68 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
                 is_adlib: false,
             });
             let sung = word_sung(span, self.time_sec);
-            let hit = word_hit(span, self.time_sec) * self.focus;
-            // Gentle downward dip on landing (sekaipop Word bounce)
-            let dy = if !span.is_adlib && hit > 0.01 {
-                let bell = (hit * std::f32::consts::PI).sin();
-                bell * 2.2
+            let hit = if span.is_adlib {
+                0.0
+            } else {
+                word_hit(span, self.time_sec) * self.focus
+            };
+
+            let stagger = 0.13_f32;
+            let lift = if self.cursor_dist > -0.01 && self.cursor_dist < 0.95 {
+                let wave = ((1.0 - self.cursor_dist) * (1.0 + stagger * (n_words - 1) as f32)
+                    - i as f32 * stagger)
+                    .clamp(0.0, 1.0);
+                (std::f32::consts::PI * wave).sin()
             } else {
                 0.0
             };
 
             let wb = child_layout.bounds();
-            let draw_base = |r: &mut iced::Renderer| {
-                let adlib_style = if span.is_adlib {
-                    renderer::Style {
-                        text_color: to_iced(self.dim_color.with_alpha(self.dim_color.a * 0.72)),
-                    }
-                } else {
-                    dim_style
-                };
+            let ad_lift = if span.is_adlib { -self.font_size * 0.08 } else { 0.0 };
+            let dy = -self.font_size * 0.18 * lift + 2.2 * hit + ad_lift;
+            let base_style = if span.is_adlib {
+                renderer::Style {
+                    text_color: to_iced(self.dim_color.with_alpha(self.dim_color.a * 0.72)),
+                }
+            } else {
+                dim_style
+            };
+
+            if dy.abs() > 0.05 {
+                renderer.with_transformation(Transformation::translate(0.0, dy), |r| {
+                    word.as_widget().draw(
+                        child_tree,
+                        r,
+                        theme,
+                        &base_style,
+                        child_layout,
+                        cursor,
+                        viewport,
+                    );
+                });
+            } else {
                 word.as_widget().draw(
                     child_tree,
-                    r,
+                    renderer,
                     theme,
-                    &adlib_style,
+                    &base_style,
                     child_layout,
                     cursor,
                     viewport,
                 );
-            };
-
-            if dy.abs() > 0.05 {
-                renderer.with_transformation(Transformation::translate(0.0, dy), draw_base);
-            } else {
-                draw_base(renderer);
             }
 
             if sung > 0.005 && self.focus > 0.04 {
                 let lit_rect = Rectangle {
                     x: wb.x - 1.0,
-                    y: wb.y - 6.0,
+                    y: wb.y - 8.0,
                     width: wb.width * sung + 1.5,
-                    height: wb.height + 14.0,
+                    height: wb.height + 18.0,
                 };
                 if let Some(clipped) = lit_rect.intersection(viewport) {
                     let word_lit_style = if span.is_adlib {
                         renderer::Style {
-                            text_color: to_iced(
-                                self.lit_color.with_alpha((self.lit_color.a * 0.72).clamp(0.2, 0.9)),
-                            ),
+                            text_color: to_iced(self.accent_color.with_alpha(0.92)),
                         }
                     } else {
                         lit_style
@@ -1155,7 +1249,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
             }
         }
 
-        // 2. Draw rotating luminous bouncing diamond/dot + burst sparkles at EXACT measured word centers!
+        // 2. Draw crisp sekaipop `DiamondDot` hopping energetically word-to-word + 6-diamond `Burst`!
         let marker_alpha = (self.focus * self.focus).clamp(0.0, 1.0);
         if marker_alpha > 0.03
             && let Some((from_i, to_i, hop_p, arch)) = hop_state(&self.spans, self.time_sec)
@@ -1167,63 +1261,59 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
             let ay = wa.y - bounds.y;
             let bx = wb.center_x() - bounds.x;
             let by = wb.y - bounds.y;
+            let top_pad = self.headroom * self.focus;
 
-            // Ease-in horizontal travel (`p^2.3`) keeps the marker squarely over the currently
-            // sweeping word while lifting off, then lands DEAD CENTER on the next word right as it lights up!
-            let travel = hop_p.powf(2.3);
-            let mx = ax + (bx - ax) * travel;
-            let base_y = ay + (by - ay) * travel;
-            let hop_h = (self.headroom * self.focus * 0.48).clamp(6.0, 14.5);
-            let my = (base_y - 7.5 - arch * hop_h).max(5.5);
+            // Lively linear X leap + energetic parabolic arch + 180-degree spin (exact sekaipop!)
+            let mx = ax + (bx - ax) * hop_p;
+            let base_y = ay + (by - ay) * hop_p;
+            let r_base = (self.font_size * 0.22).clamp(3.6, 5.8);
+            let hop_h = (top_pad - r_base * 2.2 - 6.0).clamp(7.0, 19.0);
+            let my = (base_y - (r_base * 1.45).max(5.5) - arch * hop_h).max(r_base * 1.6 + 2.0);
 
-            // Soft 2-layer radial glow aura (NEVER clipped because headroom accommodates full radius!)
-            let r_base = if self.font_size >= 20.0 { 5.4 } else { 4.2 };
-            let scale = 1.0 + 0.24 * arch;
+            let scale = 1.0 + 0.28 * arch;
             let r = r_base * scale;
 
-            frame.fill(
-                &Path::circle(Point::new(mx, my), r * 2.15),
-                to_iced(self.marker_color.with_alpha(0.16 * marker_alpha)),
+            // Crisp rotating DiamondDot ONLY (zero boxy/muddy background disc!)
+            draw_diamond(
+                &mut frame,
+                Point::new(mx, my),
+                r,
+                std::f32::consts::PI * hop_p,
+                self.marker_color.with_alpha(0.99 * marker_alpha),
+                self.outline_color.with_alpha(0.75 * marker_alpha),
             );
             frame.fill(
-                &Path::circle(Point::new(mx, my), r * 1.45),
-                to_iced(self.marker_color.with_alpha(0.30 * marker_alpha)),
+                &Path::circle(Point::new(mx, my), r * 0.28),
+                Color::from_rgba(1.0, 1.0, 1.0, 0.92 * marker_alpha),
             );
 
-            // Rotating luminous 4-point rounded star/diamond (signature sekaipop hops!)
-            frame.with_save(|f| {
-                f.translate(Vector::new(mx, my));
-                f.rotate(std::f32::consts::PI * hop_p);
-                let d = r * 1.12;
-                let inner = r * 0.42;
-                let star = Path::new(|b| {
-                    b.move_to(Point::new(0.0, -d));
-                    b.quadratic_curve_to(Point::new(inner, -inner), Point::new(d, 0.0));
-                    b.quadratic_curve_to(Point::new(inner, inner), Point::new(0.0, d));
-                    b.quadratic_curve_to(Point::new(-inner, inner), Point::new(-d, 0.0));
-                    b.quadratic_curve_to(Point::new(-inner, -inner), Point::new(0.0, -d));
-                    b.close();
-                });
-                f.fill(&star, to_iced(self.marker_color.with_alpha(0.98 * marker_alpha)));
-                f.fill(
-                    &Path::circle(Point::ORIGIN, r * 0.36),
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.90 * marker_alpha),
-                );
-            });
-
-            // Subtle burst sparkles when marker strikes the current word
+            // Sekaipop 6-diamond `Burst` flying off the struck word!
             if let Some(&cur_span) = self.spans.get(from_i) {
                 let hit = word_hit(cur_span, self.time_sec);
-                if hit > 0.05 {
-                    let spread = (1.0 - hit) * (r_base * 3.0) + r_base * 0.9;
-                    let spark_r = (1.9 * hit).max(0.6);
-                    let spark_a = hit * 0.85 * marker_alpha;
-                    for angle in [-2.45_f32, -1.92, -1.22, -0.68] {
+                if hit > 0.02 {
+                    let p = 1.0 - hit;
+                    let ease_out = 1.0 - (1.0 - p) * (1.0 - p);
+                    let max_r = (self.font_size * 0.85).min(top_pad * 0.88).max(11.0);
+                    let spread = ease_out * max_r + r_base * 0.6;
+                    let mini_r = (r_base * 0.60 * (1.0 - p * 0.72)).max(1.2);
+                    let spark_a = hit * 0.92 * marker_alpha;
+                    let burst_angles = [-2.72_f32, -2.24, -1.78, -1.36, -0.90, -0.42];
+                    let burst_cols = [
+                        self.marker_color,
+                        self.accent_color,
+                        Rgba::rgb(1.0, 1.0, 1.0),
+                    ];
+                    for (bi, &angle) in burst_angles.iter().enumerate() {
                         let sx = ax + angle.cos() * spread;
-                        let sy = (ay - 6.0 + angle.sin() * spread).max(2.0);
-                        frame.fill(
-                            &Path::circle(Point::new(sx, sy), spark_r),
-                            to_iced(self.marker_color.with_alpha(spark_a)),
+                        let sy = (ay - 4.0 + angle.sin() * spread).max(mini_r + 1.5);
+                        let col = burst_cols[bi % burst_cols.len()].with_alpha(spark_a);
+                        draw_diamond(
+                            &mut frame,
+                            Point::new(sx, sy),
+                            mini_r,
+                            p * 2.4 + bi as f32 * 0.6,
+                            col,
+                            self.outline_color.with_alpha(0.35 * spark_a),
                         );
                     }
                 }
@@ -1236,6 +1326,40 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
     }
 }
 
+fn draw_diamond(
+    frame: &mut canvas::Frame,
+    center: Point,
+    radius: f32,
+    rotation: f32,
+    fill: Rgba,
+    stroke: Rgba,
+) {
+    frame.with_save(|f| {
+        f.translate(Vector::new(center.x, center.y));
+        f.rotate(rotation);
+        let d = radius;
+        let path = Path::new(|b| {
+            b.move_to(Point::new(0.0, -d));
+            b.line_to(Point::new(d * 0.88, 0.0));
+            b.line_to(Point::new(0.0, d));
+            b.line_to(Point::new(-d * 0.88, 0.0));
+            b.close();
+        });
+        f.fill(&path, to_iced(fill));
+        if stroke.a > 0.05 {
+            f.stroke(
+                &path,
+                Stroke {
+                    style: canvas::Style::Solid(to_iced(stroke)),
+                    width: 1.15,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                },
+            );
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn karaoke_lyric_line<'a, Message: 'a>(
     line_text: &str,
@@ -1244,12 +1368,15 @@ pub fn karaoke_lyric_line<'a, Message: 'a>(
     rate: f32,
     time_sec: f32,
     focus: f32,
+    cursor_dist: f32,
     font_size: f32,
     font: Font,
     headroom: f32,
     dim_color: Rgba,
     lit_color: Rgba,
     marker_color: Rgba,
+    accent_color: Rgba,
+    outline_color: Rgba,
 ) -> Element<'a, Message> {
     Element::new(KaraokeLyricLine::new(
         line_text,
@@ -1258,13 +1385,223 @@ pub fn karaoke_lyric_line<'a, Message: 'a>(
         rate,
         time_sec,
         focus,
+        cursor_dist,
         font_size,
         font,
         headroom,
         dim_color,
         lit_color,
         marker_color,
+        accent_color,
+        outline_color,
     ))
+}
+
+// ---------------------------------------------------------------------------
+// 8c. Smooth Transform Wrapper (Fullscreen Cover Flight & Bass-Reactive Cover Pulse!)
+// ---------------------------------------------------------------------------
+
+pub struct TransformBox<'a, Message> {
+    content: Element<'a, Message>,
+    offset: Vector,
+    scale: f32,
+}
+
+impl<'a, Message> TransformBox<'a, Message> {
+    pub fn new(content: impl Into<Element<'a, Message>>, offset: Vector, scale: f32) -> Self {
+        Self {
+            content: content.into(),
+            offset,
+            scale: scale.clamp(0.4, 1.8),
+        }
+    }
+}
+
+impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for TransformBox<'a, Message> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let needs_xform = !is_lite_renderer()
+            && (self.offset.x.abs() > 0.3
+                || self.offset.y.abs() > 0.3
+                || (self.scale - 1.0).abs() > 0.002);
+        if !needs_xform {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout,
+                cursor,
+                viewport,
+            );
+            return;
+        }
+        let b = layout.bounds();
+        let cx = b.center_x();
+        let cy = b.center_y();
+        let xform = Transformation::translate(cx + self.offset.x, cy + self.offset.y)
+            * Transformation::scale(self.scale)
+            * Transformation::translate(-cx, -cy);
+        let expanded_vp = Rectangle {
+            x: viewport.x - self.offset.x.abs() - 120.0,
+            y: viewport.y - self.offset.y.abs() - 120.0,
+            width: viewport.width + self.offset.x.abs() * 2.0 + 240.0,
+            height: viewport.height + self.offset.y.abs() * 2.0 + 240.0,
+        };
+        renderer.with_transformation(xform, |r| {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                r,
+                theme,
+                style,
+                layout,
+                cursor,
+                &expanded_vp,
+            );
+        });
+    }
+}
+
+pub fn transform_box<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    dx: f32,
+    dy: f32,
+    scale: f32,
+) -> Element<'a, Message> {
+    Element::new(TransformBox::new(content, Vector::new(dx, dy), scale))
+}
+
+// ---------------------------------------------------------------------------
+// 8d. Music-Reactive Living Light Visualizer Bars (Minimalist Bass Pulse!)
+// ---------------------------------------------------------------------------
+
+struct AudioSpectrumProgram {
+    time: f32,
+    energy: f32,
+    primary: Rgba,
+    tertiary: Rgba,
+}
+
+impl<Message> Program<Message> for AudioSpectrumProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let bars = 9usize;
+        let gap = 5.0_f32;
+        let bar_w = ((bounds.width - gap * (bars - 1) as f32) / bars as f32).clamp(3.0, 6.0);
+        let total_w = bars as f32 * bar_w + (bars - 1) as f32 * gap;
+        let start_x = (bounds.width - total_w) * 0.5;
+        let max_h = (bounds.height - 2.0).max(6.0);
+        let e = self.energy.clamp(0.0, 1.2);
+
+        for i in 0..bars {
+            let fi = i as f32;
+            let center_bias = 1.0 - ((fi - (bars - 1) as f32 * 0.5).abs() / (bars as f32 * 0.55));
+            let wave = 0.5 + 0.5 * (self.time * (3.2 + (fi % 3.0) * 1.1) + fi * 0.95).sin();
+            let h = (3.5 + max_h * (0.12 + e * 0.88) * (0.35 + 0.65 * wave) * (0.55 + 0.45 * center_bias))
+                .clamp(3.5, max_h);
+            let x = start_x + fi * (bar_w + gap);
+            let y = (bounds.height - h) * 0.5;
+            let t_col = fi / (bars - 1) as f32;
+            let col = self.primary.lerp(self.tertiary, t_col).with_alpha(0.55 + e * 0.42);
+            let pill = Path::rounded_rectangle(Point::new(x, y), Size::new(bar_w, h), (bar_w * 0.5).into());
+            frame.fill(&pill, to_iced(col));
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+pub fn audio_spectrum_glow<'a, Message: 'a>(
+    time: f32,
+    energy: f32,
+    primary: Rgba,
+    tertiary: Rgba,
+) -> Element<'a, Message> {
+    Canvas::new(AudioSpectrumProgram {
+        time,
+        energy,
+        primary,
+        tertiary,
+    })
+    .width(Length::Fixed(128.0))
+    .height(Length::Fixed(22.0))
+    .into()
 }
 
 // ---------------------------------------------------------------------------

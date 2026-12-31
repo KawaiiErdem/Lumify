@@ -1533,8 +1533,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::ToggleFullscreenLyrics => {
             app.fullscreen_lyrics = !app.fullscreen_lyrics;
-            app.springs.fullscreen_fade.value = 0.0;
-            app.springs.fullscreen_fade.set_target(1.0);
+            app.springs
+                .fullscreen_fade
+                .set_target(if app.fullscreen_lyrics { 1.0 } else { 0.0 });
             if app.fullscreen_lyrics
                 && let Some(path) = app.current_track().and_then(|t| t.cover_path.clone())
             {
@@ -1544,6 +1545,13 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     app.active_cover_texture =
                         load_wallpaper_texture(PathBuf::from(&path).as_path(), app.wallpaper_version).ok();
                 }
+            }
+            // Capture live workspace snapshot on entering Fullscreen so the GPU blur & fade transition is seamless!
+            if app.fullscreen_lyrics && !app.is_lite_effective() {
+                return window::latest().then(|opt| match opt {
+                    Some(id) => window::screenshot(id).map(Message::EasterBackdropCaptured),
+                    None => Task::none(),
+                });
             }
             Task::none()
         }
@@ -2619,11 +2627,39 @@ fn view(app: &LumifyApp) -> Element<'_, Message> {
             .into();
     }
 
-    let use_fs_split = app.fullscreen_lyrics && !app.onboarding_active;
+    let fs_p = app.springs.fullscreen_fade.value.clamp(0.0, 1.0);
+    let use_fs_split = !app.onboarding_active && (app.fullscreen_lyrics || fs_p > 0.02);
     let chosen_tex = if use_fs_split {
         app.active_cover_texture.clone().or_else(|| app.wallpaper.clone())
     } else {
         app.wallpaper.clone()
+    };
+
+    // Dynamically track the exact live album cover position so the halo ALWAYS sits behind the cover
+    // and flies smoothly Right -> Left during the Fullscreen Lyrics transition!
+    let (win_w, win_h) = (app.window_size.0.max(760.0), app.window_size.1.max(520.0));
+    let normal_cover_anchor = if app.settings.lyrics_panel_open {
+        [
+            1.0 - (176.0 / win_w).clamp(0.10, 0.34),
+            (220.0 / win_h).clamp(0.16, 0.42),
+        ]
+    } else {
+        [
+            (46.0 / win_w).clamp(0.02, 0.12),
+            1.0 - (46.0 / win_h).clamp(0.04, 0.12),
+        ]
+    };
+    let fs_cover_anchor = [0.22_f32, 0.44_f32];
+    let live_anchor = if use_fs_split {
+        let ease = 1.0 - (1.0 - fs_p).powi(3);
+        [
+            normal_cover_anchor[0] + (fs_cover_anchor[0] - normal_cover_anchor[0]) * ease,
+            normal_cover_anchor[1] + (fs_cover_anchor[1] - normal_cover_anchor[1]) * ease,
+        ]
+    } else if app.theme_cfg.blur_layout == BlurLayout::CoverHalo {
+        normal_cover_anchor
+    } else {
+        [app.theme_cfg.blur_anchor_x, app.theme_cfg.blur_anchor_y]
     };
 
     let backdrop = shader(BackdropProgram {
@@ -2634,7 +2670,7 @@ fn view(app: &LumifyApp) -> Element<'_, Message> {
         audio_energy: app.springs.audio_energy.value.clamp(0.0, 1.0),
         blur_layout: app.theme_cfg.blur_layout,
         fullscreen_split_blur: use_fs_split,
-        anchor: [app.theme_cfg.blur_anchor_x, app.theme_cfg.blur_anchor_y],
+        anchor: live_anchor,
         blur_spread: app.theme_cfg.blur_spread,
         motion_speed: app.theme_cfg.blur_motion_speed,
         music_reactivity: app.theme_cfg.music_reactivity,

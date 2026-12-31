@@ -14,10 +14,10 @@ use crate::style::{
 use crate::views::home::{view_discover, view_home, view_library};
 use crate::views::studio::{view_appearance, view_settings};
 use crate::widgets::{
-    ButtonVariant, IconKind, blurred_lyric_scaled, expanding_slider, fade_veil, icon_canvas,
-    karaoke_lyric_line, manga_paper_overlay, motion_button, sakura_petals_overlay,
-    scroll_edge_fade, sliding_nav_pill, smooth_lyrics_viewport, smooth_vertical_scroll,
-    spinning_logo,
+    ButtonVariant, IconKind, audio_spectrum_glow, blurred_lyric_scaled, expanding_slider,
+    fade_veil, icon_canvas, karaoke_lyric_line, manga_paper_overlay, motion_button,
+    sakura_petals_overlay, scroll_edge_fade, sliding_nav_pill, smooth_lyrics_viewport,
+    smooth_vertical_scroll, spinning_logo, transform_box,
 };
 
 fn effective_glass(app: &LumifyApp) -> f32 {
@@ -31,10 +31,11 @@ fn effective_glass(app: &LumifyApp) -> f32 {
 pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
+    let fs_p = app.springs.fullscreen_fade.value.clamp(0.0, 1.0);
 
-    // Fullscreen Lyrics Mode fills the entire window with living split-cover blur & optically blurred lyrics!
-    if app.fullscreen_lyrics {
-        return view_fullscreen_lyrics(app);
+    // Once Fullscreen Lyrics transition finishes (fs_p >= 0.985), render pure Fullscreen stage with zero extra layers!
+    if app.fullscreen_lyrics && fs_p >= 0.985 {
+        return view_fullscreen_lyrics(app, 1.0);
     }
 
     let mut root_col = Column::new().spacing(10).height(Fill).width(Fill);
@@ -74,6 +75,58 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
 
     if app.easter_egg_open || app.springs.easter_fade.value > 0.02 {
         layers.push(view_easter_egg_modal(app));
+    }
+
+    // Animated Fullscreen Lyrics transition: workspace smoothly recedes + GPU blurs & fades while cover flies Right -> Left!
+    if fs_p > 0.015 {
+        let ease = 1.0 - (1.0 - fs_p).powi(3);
+        let base_stack: Element<'_, Message> = if layers.len() == 1 {
+            layers.pop().unwrap()
+        } else {
+            iced::widget::Stack::with_children(layers)
+                .width(Fill)
+                .height(Fill)
+                .into()
+        };
+        let receding_shell = transform_box(base_stack, 0.0, 0.0, 1.0 - 0.04 * ease);
+        let mut trans_layers: Vec<Element<'_, Message>> = vec![receding_shell];
+
+        if !is_lite_renderer() && !app.is_lite_effective() {
+            trans_layers.push(
+                shader(ModalBlurProgram {
+                    fade: ease,
+                    surface_color: scheme.background,
+                    primary_color: scheme.primary,
+                    secondary_color: scheme.secondary,
+                    snapshot: app
+                        .easter_blur_texture
+                        .clone()
+                        .or_else(|| app.active_cover_texture.clone()),
+                })
+                .width(Fill)
+                .height(Fill)
+                .into(),
+            );
+        } else {
+            trans_layers.push(
+                container(Space::new().width(Fill).height(Fill))
+                    .width(Fill)
+                    .height(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(to_iced(
+                            scheme.background.with_alpha(ease * 0.96),
+                        ))),
+                        ..Default::default()
+                    })
+                    .into(),
+            );
+        }
+
+        trans_layers.push(view_fullscreen_lyrics(app, fs_p));
+        return iced::widget::Stack::with_children(trans_layers)
+            .width(Fill)
+            .height(Fill)
+            .into();
     }
 
     if layers.len() == 1 {
@@ -828,10 +881,11 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Alignment::Center);
 
-    // Sekaipop-grade measured-word karaoke lines + continuous 0.45s anticipatory cursor glide!
+    // Sekaipop-exact single-line auto-fit karaoke lines + continuous 0.45s anticipatory cursor glide!
     let active_idx = app.active_lyric_index.unwrap_or(0);
     let lyric_t = app.effective_lyric_time_sec();
     let lyric_rate = app.lyrics_rate;
+    let cursor_v = app.lyrics_cursor_value().unwrap_or(0.0);
     let total_dur_sec = (app.duration_ms as f32 / 1000.0).max(lyric_t + 4.0);
     let mut lyrics_col = Column::new().spacing(12).width(Fill).padding([76, 10]);
 
@@ -846,6 +900,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
         for (i, line) in app.lyrics.iter().enumerate() {
             let dist = (i as isize - active_idx as isize).unsigned_abs();
             let focus = app.lyric_focus_at(i).clamp(0.0, 1.0);
+            let cursor_dist = i as f32 - cursor_v;
 
             // Nearby lines (dist == 1) stay CRISP (0.0 blur); only further lines (dist >= 2) get optical blur!
             let (base_alpha, base_blur) = if !app.settings.lyrics_blur_inactive {
@@ -865,15 +920,16 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 0.0
             };
 
-            let rendered_line: Element<'_, Message> = if focus > 0.03 {
+            let is_wave_approaching = cursor_dist > -0.02 && cursor_dist < 0.92;
+            let rendered_line: Element<'_, Message> = if focus > 0.03 || is_wave_approaching {
                 let start_sec = line.timestamp_ms as f32 / 1000.0;
                 let next_sec = app
                     .lyrics
                     .get(i + 1)
                     .map(|n| n.timestamp_ms as f32 / 1000.0)
                     .unwrap_or_else(|| total_dur_sec.max(start_sec + 4.0));
-                let dim_col = scheme.on_surface.with_alpha(0.42 + (1.0 - focus) * 0.24);
-                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.16);
+                let dim_col = scheme.on_surface.with_alpha(0.46 + (1.0 - focus) * 0.24);
+                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.14);
 
                 let mut item_col = Column::new().spacing(4).width(Fill);
                 item_col = item_col.push(karaoke_lyric_line(
@@ -883,12 +939,19 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                     lyric_rate,
                     lyric_t,
                     focus,
-                    15.0 + focus * 1.8,
-                    lyrics_font_bold,
-                    26.0,
+                    cursor_dist,
+                    15.0 + focus * 1.4,
+                    if focus > 0.35 {
+                        lyrics_font_bold
+                    } else {
+                        lyrics_font
+                    },
+                    32.0,
                     dim_col,
                     lit_col,
                     scheme.primary,
+                    scheme.tertiary,
+                    scheme.background,
                 ));
                 if app.settings.lyrics_translate_enabled
                     && let Some(tr_line) = app.translated_lyrics.get(i)
@@ -1365,11 +1428,13 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
 // Fullscreen Synced Lyrics Mode (Living Split Cover Blur + Inline Cover Size Editor)
 // ---------------------------------------------------------------------------
 
-fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
+fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let g = effective_glass(app);
-    let fade = app.springs.fullscreen_fade.value.clamp(0.0, 1.0);
+    let fade = fs_progress.clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - fade).powi(3);
+    let beat = (app.springs.audio_energy.value * cfg.music_reactivity).clamp(0.0, 1.15);
     let font = resolve_font(&cfg.font);
     let font_bold = resolve_font_semibold(&cfg.font);
     let lyrics_font = resolve_font(&cfg.lyrics_font);
@@ -1548,8 +1613,15 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         0.0
     };
 
+    // Smoothly fly the album cover from Right Panel -> Left Hero during Fullscreen transition
+    // AND breathe organically (`1.0 + beat * 0.048`) when bass hits!
+    let cover_fly_dx = (1.0 - ease) * (app.window_size.0 * 0.50);
+    let cover_fly_dy = -(1.0 - ease) * (app.window_size.1 * 0.14);
+    let cover_scale = (0.86 + 0.14 * ease) * (1.0 + beat * 0.048);
+    let animated_cover = transform_box(cover_widget, cover_fly_dx, cover_fly_dy, cover_scale);
+
     let mut left_stack = column![
-        cover_widget,
+        animated_cover,
         Space::new().height(Length::Fixed(14.0)),
         container(
             text(title_txt)
@@ -1569,7 +1641,8 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         )
         .max_width(cover_sz + 32.0)
         .center_x(Length::Shrink),
-        Space::new().height(Length::Fixed(8.0)),
+        audio_spectrum_glow(app.shader_time, beat, scheme.primary, scheme.tertiary),
+        Space::new().height(Length::Fixed(4.0)),
         row![
             text(format_duration_ms(app.position_ms))
                 .size(11)
@@ -1667,10 +1740,11 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         .center_x(Length::Fixed(left_col_w))
         .center_y(Fill);
 
-    // Right column: Sekaipop-grade measured-word karaoke lines + continuous 0.45s anticipatory cursor glide!
+    // Right column: Sekaipop-exact single-line auto-fit karaoke lines + continuous 0.45s cursor glide!
     let active_idx = app.active_lyric_index.unwrap_or(0);
     let lyric_t = app.effective_lyric_time_sec();
     let lyric_rate = app.lyrics_rate;
+    let cursor_v = app.lyrics_cursor_value().unwrap_or(0.0);
     let total_dur_sec = (app.duration_ms as f32 / 1000.0).max(lyric_t + 4.0);
     let mut fs_lyrics_col = Column::new()
         .spacing(22)
@@ -1689,6 +1763,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         for (i, line) in app.lyrics.iter().enumerate() {
             let dist = (i as isize - active_idx as isize).unsigned_abs();
             let focus = app.lyric_focus_at(i).clamp(0.0, 1.0);
+            let cursor_dist = i as f32 - cursor_v;
 
             // Nearby lines (dist == 1) stay CRISP (0.0 blur); only dist >= 2 get soft atmospheric blur!
             let (base_alpha, base_blur) = if !app.settings.lyrics_blur_inactive {
@@ -1708,15 +1783,16 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
                 0.0
             };
 
-            let rendered: Element<'_, Message> = if focus > 0.03 {
+            let is_wave_approaching = cursor_dist > -0.02 && cursor_dist < 0.92;
+            let rendered: Element<'_, Message> = if focus > 0.03 || is_wave_approaching {
                 let start_sec = line.timestamp_ms as f32 / 1000.0;
                 let next_sec = app
                     .lyrics
                     .get(i + 1)
                     .map(|n| n.timestamp_ms as f32 / 1000.0)
                     .unwrap_or_else(|| total_dur_sec.max(start_sec + 4.0));
-                let dim_col = scheme.on_surface.with_alpha(0.40 + (1.0 - focus) * 0.28);
-                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.18);
+                let dim_col = scheme.on_surface.with_alpha(0.42 + (1.0 - focus) * 0.28);
+                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.16);
 
                 let mut block = Column::new().spacing(6).width(Fill);
                 block = block.push(karaoke_lyric_line(
@@ -1726,12 +1802,19 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
                     lyric_rate,
                     lyric_t,
                     focus,
-                    22.0 + focus * 3.8,
-                    lyrics_font_bold,
-                    34.0,
+                    cursor_dist,
+                    22.0 + focus * 3.6,
+                    if focus > 0.35 {
+                        lyrics_font_bold
+                    } else {
+                        lyrics_font
+                    },
+                    46.0,
                     dim_col,
                     lit_col,
                     scheme.primary,
+                    scheme.tertiary,
+                    scheme.background,
                 ));
                 if app.settings.lyrics_translate_enabled
                     && let Some(tr_line) = app.translated_lyrics.get(i)
@@ -1766,17 +1849,22 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         }
     }
 
-    let right_pane = container(
-        stack![
-            smooth_lyrics_viewport(fs_lyrics_col, app.lyrics_cursor_value()),
-            scroll_edge_fade(scheme.background, 64.0, 72.0, 0.96, 0.0),
-        ]
+    let right_pane = transform_box(
+        container(
+            stack![
+                smooth_lyrics_viewport(fs_lyrics_col, app.lyrics_cursor_value()),
+                scroll_edge_fade(scheme.background, 64.0, 72.0, 0.96, 0.0),
+            ]
+            .width(Fill)
+            .height(Fill),
+        )
         .width(Fill)
-        .height(Fill),
-    )
-    .width(Fill)
-    .height(Fill)
-    .center_y(Fill);
+        .height(Fill)
+        .center_y(Fill),
+        (1.0 - ease) * 52.0,
+        0.0,
+        0.96 + 0.04 * ease,
+    );
 
     let full_view = container(
         column![
