@@ -1610,9 +1610,9 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
     let cursor_v = app.lyrics_cursor_value().unwrap_or(0.0);
     let total_dur_sec = (app.duration_ms as f32 / 1000.0).max(lyric_t + 4.0);
     let mut fs_lyrics_col = Column::new()
-        .spacing(22)
+        .spacing(8)
         .width(Fill)
-        .padding([130, 36])
+        .padding([120, 36])
         .align_x(Alignment::Start);
 
     if app.lyrics.is_empty() {
@@ -1666,7 +1666,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
                     cursor_dist,
                     23.0,
                     lyrics_font_bold,
-                    24.0,
+                    18.0,
                     dim_col,
                     lit_col,
                     scheme.primary,
@@ -1700,9 +1700,9 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
                 blurred_lyric_scaled(
                     container(block)
                         .padding(iced::Padding {
-                            top: 24.0,
+                            top: 18.0,
                             right: 0.0,
-                            bottom: 6.0,
+                            bottom: 2.0,
                             left: 0.0,
                         })
                         .width(Fill),

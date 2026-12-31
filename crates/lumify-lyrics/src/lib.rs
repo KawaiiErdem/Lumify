@@ -597,7 +597,8 @@ fn candidate_matches(req_title: &str, req_artist: &str, item: &LrcLibResponse) -
     let cand_a = norm_tokens(item.artist_name.as_deref().unwrap_or_default());
     if !req_a.is_empty() && !cand_a.is_empty() {
         let a_hit = req_a.iter().any(|w| w.len() >= 2 && cand_a.contains(w));
-        if !a_hit && !exact_title {
+        // Never return a different artist's lyrics just because the song title matches (e.g. KPHK vs Kang Xi)!
+        if !a_hit {
             return false;
         }
     }
