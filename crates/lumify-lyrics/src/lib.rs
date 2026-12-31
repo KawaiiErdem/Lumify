@@ -605,16 +605,52 @@ fn candidate_matches(req_title: &str, req_artist: &str, item: &LrcLibResponse) -
     true
 }
 
-fn response_to_lines(payload: LrcLibResponse, duration_secs: u64) -> Vec<SyncedLyricLine> {
+fn is_tempo_variant(title: &str) -> bool {
+    let tl = title.to_lowercase();
+    tl.contains("slowed")
+        || tl.contains("sped up")
+        || tl.contains("speed up")
+        || tl.contains("nightcore")
+        || tl.contains("daycore")
+        || tl.contains("0.8x")
+        || tl.contains("0.85x")
+        || tl.contains("0.9x")
+        || tl.contains("1.1x")
+        || tl.contains("1.2x")
+        || tl.contains("1.25x")
+        || tl.contains("1.5x")
+}
+
+fn lrc_timestamps_sane(synced: &str, lrc_dur: Option<f64>) -> bool {
+    let Some(dur) = lrc_dur else {
+        return true;
+    };
+    if dur < 15.0 {
+        return false;
+    }
+    let parsed = parse_lrc(synced);
+    let Some(last_ms) = parsed.last().map(|l| l.timestamp_ms) else {
+        return false;
+    };
+    (last_ms as f64 / 1000.0) <= dur + 12.0
+}
+
+fn response_to_lines(
+    payload: LrcLibResponse,
+    duration_secs: u64,
+    allow_time_scale: bool,
+) -> Vec<SyncedLyricLine> {
     if payload.instrumental == Some(true) {
         return Vec::new();
     }
     if let Some(synced) = payload.synced_lyrics {
         let mut parsed = parse_lrc(&synced);
         if !parsed.is_empty() {
-            // Auto time-scale timestamps for slowed / ultra-slowed / sped-up tracks when LRCLIB
-            // only has the original-tempo entry (`duration` differs by 4%..55%)!
-            if duration_secs > 15
+            // ONLY auto time-scale timestamps when the track title actually indicates a tempo change
+            // (slowed / super slowed / sped up / nightcore). Never stretch normal-speed tracks just
+            // because a YouTube upload has a longer outro or music-video intro!
+            if allow_time_scale
+                && duration_secs > 15
                 && let Some(lrc_dur) = payload.duration
                 && lrc_dur > 15.0
             {
@@ -669,6 +705,7 @@ pub async fn fetch_lrclib(
     let (artist, title) = split_artist_title(track_name, artist_name);
     let raw_title = track_name.split_whitespace().collect::<Vec<_>>().join(" ");
     let has_variant_title = !raw_title.is_empty() && !raw_title.eq_ignore_ascii_case(&title);
+    let allow_time_scale = is_tempo_variant(&raw_title);
 
     // Strategy 1: Exact /api/get (prefer raw variant title like "MY JEALOUSY - Slowed" before stripped base title!)
     let mut exact_titles: Vec<&str> = Vec::new();
@@ -698,7 +735,7 @@ pub async fn fetch_lrclib(
             && resp.status().is_success()
             && let Ok(payload) = resp.json::<LrcLibResponse>().await
         {
-            let lines = response_to_lines(payload, duration_secs);
+            let lines = response_to_lines(payload, duration_secs, allow_time_scale);
             if !lines.is_empty() {
                 return Ok(lines);
             }
@@ -731,8 +768,19 @@ pub async fn fetch_lrclib(
         {
             // Keep ONLY genuinely matching non-instrumental entries (never show another song's lyrics!)
             items.retain(|it| {
-                (has_variant_title && candidate_matches(&raw_title, &artist, it))
-                    || candidate_matches(&title, &artist, it)
+                let matches = (has_variant_title && candidate_matches(&raw_title, &artist, it))
+                    || candidate_matches(&title, &artist, it);
+                if !matches {
+                    return false;
+                }
+                // Reject corrupt LRCLIB snippets whose timestamps exceed their reported duration!
+                if let Some(s) = it.synced_lyrics.as_deref()
+                    && !s.trim().is_empty()
+                    && !lrc_timestamps_sane(s, it.duration)
+                {
+                    return false;
+                }
+                true
             });
             // Prefer synced entries whose duration matches the playing track (and penalize corrupt timestamps > duration + 12s!)
             if duration_secs > 10 {
@@ -761,13 +809,13 @@ pub async fn fetch_lrclib(
                     .is_some_and(|s| !s.trim().is_empty())
             }) {
                 let best = items.remove(pos);
-                let lines = response_to_lines(best, duration_secs);
+                let lines = response_to_lines(best, duration_secs, allow_time_scale);
                 if !lines.is_empty() {
                     return Ok(lines);
                 }
             }
             if let Some(first) = items.into_iter().next() {
-                let lines = response_to_lines(first, duration_secs);
+                let lines = response_to_lines(first, duration_secs, allow_time_scale);
                 if !lines.is_empty() {
                     return Ok(lines);
                 }
