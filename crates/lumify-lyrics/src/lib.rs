@@ -490,6 +490,8 @@ struct LrcLibResponse {
     #[serde(rename = "artistName", default)]
     artist_name: Option<String>,
     #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
     instrumental: Option<bool>,
     #[serde(rename = "syncedLyrics")]
     synced_lyrics: Option<String>,
@@ -607,8 +609,21 @@ fn response_to_lines(payload: LrcLibResponse, duration_secs: u64) -> Vec<SyncedL
         return Vec::new();
     }
     if let Some(synced) = payload.synced_lyrics {
-        let parsed = parse_lrc(&synced);
+        let mut parsed = parse_lrc(&synced);
         if !parsed.is_empty() {
+            // Auto time-scale timestamps for slowed / ultra-slowed / sped-up tracks when LRCLIB
+            // only has the original-tempo entry (`duration` differs by 4%..55%)!
+            if duration_secs > 15
+                && let Some(lrc_dur) = payload.duration
+                && lrc_dur > 15.0
+            {
+                let ratio = duration_secs as f64 / lrc_dur;
+                if (ratio - 1.0).abs() > 0.04 && (0.65..=1.55).contains(&ratio) {
+                    for line in &mut parsed {
+                        line.timestamp_ms = (line.timestamp_ms as f64 * ratio).round() as u64;
+                    }
+                }
+            }
             return parsed;
         }
     }
@@ -695,6 +710,24 @@ pub async fn fetch_lrclib(
         {
             // Keep ONLY genuinely matching non-instrumental entries (never show another song's lyrics!)
             items.retain(|it| candidate_matches(&title, &artist, it));
+            // Prefer synced entries whose duration is closest to the playing track (handles slowed/sped-up!)
+            if duration_secs > 10 {
+                items.sort_by(|a, b| {
+                    let a_sync = a.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty());
+                    let b_sync = b.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty());
+                    let a_diff = a
+                        .duration
+                        .map(|d| (d - duration_secs as f64).abs())
+                        .unwrap_or(9999.0);
+                    let b_diff = b
+                        .duration
+                        .map(|d| (d - duration_secs as f64).abs())
+                        .unwrap_or(9999.0);
+                    b_sync
+                        .cmp(&a_sync)
+                        .then_with(|| a_diff.total_cmp(&b_diff))
+                });
+            }
             if let Some(pos) = items.iter().position(|it| {
                 it.synced_lyrics
                     .as_deref()

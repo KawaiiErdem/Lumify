@@ -688,7 +688,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
 
     // Lyrics controls bar: Translate + Independent Font cycler + Fullscreen expand
     let lyrics_toolbar = row![
-        text("Senkron Sözler")
+        text("Şarkı Sözleri")
             .size(12)
             .font(font_bold)
             .color(to_iced(scheme.on_surface_variant))
