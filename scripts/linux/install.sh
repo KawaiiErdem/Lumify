@@ -10,14 +10,36 @@ ICON_512_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
 
 mkdir -p "$APP_DIR/data" "$BIN_DIR" "$DESKTOP_DIR" "$ICON_256_DIR" "$ICON_512_DIR"
 
-cp "$SCRIPT_DIR/lumify" "$APP_DIR/lumify"
-chmod +x "$APP_DIR/lumify"
+# Atomic replace via temp file + mv avoids Linux ETXTBSY ("Text file busy") during in-app self-update.
+install_atomic() {
+    local src="$1"
+    local dst="$2"
+    local mode="${3:-}"
+    local tmp="${dst}.new.$$"
+    cp "$src" "$tmp"
+    if [ -n "$mode" ]; then
+        chmod "$mode" "$tmp"
+    fi
+    mv -f "$tmp" "$dst"
+}
+
+install_atomic "$SCRIPT_DIR/lumify" "$APP_DIR/lumify" 755
 
 if [ -d "$SCRIPT_DIR/data" ]; then
-    cp -r "$SCRIPT_DIR/data/"* "$APP_DIR/data/"
-    if [ -f "$APP_DIR/data/yt-dlp" ]; then
-        chmod +x "$APP_DIR/data/yt-dlp"
-    fi
+    for item in "$SCRIPT_DIR/data/"*; do
+        [ -e "$item" ] || continue
+        base="$(basename "$item")"
+        if [ -f "$item" ]; then
+            if [ "$base" = "yt-dlp" ]; then
+                install_atomic "$item" "$APP_DIR/data/$base" 755
+            else
+                install_atomic "$item" "$APP_DIR/data/$base"
+            fi
+        else
+            rm -rf "$APP_DIR/data/$base"
+            cp -r "$item" "$APP_DIR/data/$base"
+        fi
+    done
 fi
 
 ln -sf "$APP_DIR/lumify" "$BIN_DIR/lumify"

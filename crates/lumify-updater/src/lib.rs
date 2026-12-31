@@ -201,13 +201,23 @@ pub async fn apply_downloaded_update(file_path: &Path) -> Result<Option<PathBuf>
 
         let installer = extract_dir.join("lumify").join("install.sh");
         if installer.is_file() {
-            let st = tokio::process::Command::new("bash")
+            let output = tokio::process::Command::new("bash")
                 .arg(&installer)
-                .status()
+                .output()
                 .await
                 .context("install.sh çalıştırılamadı")?;
-            if !st.success() {
-                return Err(anyhow!("install.sh hata ile tamamlandı"));
+            if !output.status.success() {
+                let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let fallback_err = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                let detail = if !err_txt.is_empty() {
+                    err_txt
+                } else {
+                    fallback_err
+                };
+                if detail.is_empty() {
+                    return Err(anyhow!("install.sh hata ile tamamlandı"));
+                }
+                return Err(anyhow!("install.sh hatası: {detail}"));
             }
             let _ = tokio::fs::remove_dir_all(&extract_dir).await;
             if let Some(home) = dirs::home_dir() {
