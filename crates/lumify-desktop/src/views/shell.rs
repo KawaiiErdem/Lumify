@@ -977,7 +977,7 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
 
     let liked = tid_opt.as_deref().is_some_and(|id| app.is_liked(id));
 
-    let left_now = row![
+    let now_playing_info = row![
         mini_thumb,
         column![
             text(title)
@@ -991,6 +991,21 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
         ]
         .spacing(2)
         .width(Length::Fixed(190.0)),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    let now_playing_clickable: Element<'_, Message> = if app.active_playlist_id.is_some() {
+        mouse_area(now_playing_info)
+            .on_press(Message::OpenActivePlaylist)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
+    } else {
+        now_playing_info.into()
+    };
+
+    let left_now = row![
+        now_playing_clickable,
         if let Some(tid) = tid_opt {
             Element::from(
                 motion_button(

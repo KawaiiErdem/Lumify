@@ -130,6 +130,7 @@ pub enum Message {
         track: Track,
         context: std::sync::Arc<Vec<Track>>,
     },
+    OpenActivePlaylist,
     EnqueueTrackNext(Track),
     PlayDemoSoundcheck,
     TogglePlayPause,
@@ -458,6 +459,10 @@ pub struct LumifyApp {
     pub pre_mute_volume: f32,
     pub shuffle_mode: ShuffleMode,
     pub playing_from_playlist: bool,
+    pub active_playlist_id: Option<String>,
+    pub play_history: Vec<String>,
+    pub pending_resume_seek_ms: Option<u64>,
+    pub last_pos_save: Instant,
     pub repeat: RepeatMode,
 
     pub search_query: String,

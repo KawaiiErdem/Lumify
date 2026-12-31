@@ -351,16 +351,53 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         .and_then(|s| s.load_kv("last_position_ms").ok().flatten())
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
+    let saved_active_playlist_id = store
+        .as_ref()
+        .and_then(|s| s.load_kv("active_playlist_id").ok().flatten())
+        .filter(|s| !s.is_empty());
 
-    // Resume from the last played track (or first real non-demo track if user has a library);
+    // Rebuild the exact playback_queue from the saved active playlist so Next/Prev stay strictly
+    // inside that playlist even after closing and reopening Lumify!
+    let initial_playback_queue: Vec<Track> = match saved_active_playlist_id.as_deref() {
+        Some("__liked__") => tracks
+            .iter()
+            .filter(|t| liked_ids.contains(&t.id))
+            .cloned()
+            .collect(),
+        Some("__downloaded__") => tracks.iter().filter(|t| t.is_downloaded).cloned().collect(),
+        Some(pl_id) => playlists
+            .iter()
+            .find(|p| p.id == pl_id)
+            .map(|pl| {
+                pl.track_ids
+                    .iter()
+                    .filter_map(|tid| tracks.iter().find(|t| &t.id == tid).cloned())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let initial_playback_queue = if initial_playback_queue.is_empty() {
+        tracks.clone()
+    } else {
+        initial_playback_queue
+    };
+
+    // Resume from the last played track inside the restored queue (or first real non-demo track);
     // only fall back to the built-in Glass Horizon demo when the library has no other tracks!
     let initial_track_idx = saved_last_track_id
         .as_deref()
-        .and_then(|id| tracks.iter().position(|t| t.id == id))
-        .or_else(|| tracks.iter().position(|t| t.source_uri != DEMO_SOUNDCHECK_URI))
-        .or_else(|| (!tracks.is_empty()).then_some(0));
+        .and_then(|id| initial_playback_queue.iter().position(|t| t.id == id))
+        .or_else(|| {
+            initial_playback_queue
+                .iter()
+                .position(|t| t.source_uri != DEMO_SOUNDCHECK_URI)
+        })
+        .or_else(|| (!initial_playback_queue.is_empty()).then_some(0));
 
-    let initial_track = initial_track_idx.and_then(|i| tracks.get(i)).cloned();
+    let initial_track = initial_track_idx
+        .and_then(|i| initial_playback_queue.get(i))
+        .cloned();
     let initial_duration_ms = initial_track
         .as_ref()
         .map(|t| t.duration_ms.max(1_000))
@@ -373,6 +410,7 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
     } else {
         0
     };
+    let pending_resume_seek_ms = (initial_pos_ms > 1_500).then_some(initial_pos_ms);
     let is_initial_demo = initial_track
         .as_ref()
         .is_some_and(|t| t.source_uri == DEMO_SOUNDCHECK_URI);
@@ -428,7 +466,7 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         easter_blur_texture: None,
         window_size: (1340.0, 840.0),
         audio,
-        playback_queue: tracks.clone(),
+        playback_queue: initial_playback_queue,
         up_next_queue: Vec::new(),
         shuffle_order: Vec::new(),
         ai_mix_track_ids: Vec::new(),
@@ -462,7 +500,11 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         duration_ms: initial_duration_ms,
         pre_mute_volume,
         shuffle_mode,
-        playing_from_playlist,
+        playing_from_playlist: playing_from_playlist || saved_active_playlist_id.is_some(),
+        active_playlist_id: saved_active_playlist_id,
+        play_history: Vec::new(),
+        pending_resume_seek_ms,
+        last_pos_save: Instant::now(),
         repeat: repeat_mode,
         search_query: String::new(),
         provider_filter: None,
@@ -594,6 +636,15 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::SlowTick => {
             app.flush_dirty(false);
+            // Periodically persist exact playback position every 2s so closing the app NEVER loses your spot!
+            if app.playback_status == PlaybackStatus::Playing
+                && app.last_pos_save.elapsed() >= Duration::from_secs(2)
+            {
+                app.last_pos_save = Instant::now();
+                if let Some(st) = &app.store {
+                    let _ = st.save_kv("last_position_ms", &app.position_ms.to_string());
+                }
+            }
             let current_tr = app.current_track().cloned();
             app.media_controls.sync(
                 current_tr.as_ref(),
@@ -807,6 +858,8 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::PlayTrack(track) => {
             app.playing_from_playlist = false;
+            app.active_playlist_id = None;
+            app.pending_resume_seek_ms = None;
             if app.repeat == RepeatMode::All {
                 app.repeat = RepeatMode::Off;
             }
@@ -816,6 +869,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             if let Some(st) = &app.store {
                 let _ = st.save_kv("playing_from_playlist", "0");
+                let _ = st.save_kv("active_playlist_id", "");
                 let _ = st.save_kv(
                     "repeat_mode",
                     match app.repeat {
@@ -837,14 +891,37 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::PlayFromList { track, context } => {
             app.playing_from_playlist = true;
+            app.pending_resume_seek_ms = None;
+            app.active_playlist_id = app.selected_playlist_id.clone();
             if let Some(st) = &app.store {
                 let _ = st.save_kv("playing_from_playlist", "1");
+                let _ = st.save_kv(
+                    "active_playlist_id",
+                    app.active_playlist_id.as_deref().unwrap_or(""),
+                );
             }
             if !context.is_empty() {
                 app.playback_queue = (*context).clone();
                 rebuild_shuffle_order(app);
             }
             play_track_async(app, track)
+        }
+        Message::OpenActivePlaylist => {
+            if let Some(pl_id) = app.active_playlist_id.clone() {
+                if app.active_tab != NavTab::Library {
+                    if app.theme_cfg.waterfall_transitions && !app.is_lite_effective() {
+                        app.prev_tab = Some(app.active_tab);
+                        app.tab_transition = 0.0;
+                    }
+                    app.active_tab = NavTab::Library;
+                    app.springs
+                        .nav_pill_y
+                        .set_target(NavTab::Library.index() as f32 * 54.0);
+                }
+                app.selected_playlist_id = Some(pl_id);
+                app.springs.press_pulse.impulse(5.5);
+            }
+            Task::none()
         }
         Message::EnqueueTrackNext(track) => {
             app.up_next_queue.push(track);
@@ -884,6 +961,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::NextTrack => {
+            app.pending_resume_seek_ms = None;
             // Explicit "Sıraya Ekle" tracks ALWAYS play next!
             if !app.up_next_queue.is_empty() {
                 let next_tr = app.up_next_queue.remove(0);
@@ -897,13 +975,36 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::PrevTrack => {
+            app.pending_resume_seek_ms = None;
+            // 1. Pop actual previously played track from history if it belongs to current queue
+            while let Some(prev_id) = app.play_history.pop() {
+                if let Some(t) = app.playback_queue.iter().find(|x| x.id == prev_id).cloned() {
+                    return play_track_async_no_history(app, t);
+                }
+            }
+            // 2. Otherwise follow shuffle_order if shuffling, else sequential previous inside playback_queue
             if !app.playback_queue.is_empty() {
-                let prev = match app.current_track_index {
-                    Some(0) | None => app.playback_queue.len() - 1,
-                    Some(i) => i - 1,
+                let prev = if app.shuffle_mode != ShuffleMode::Off && !app.shuffle_order.is_empty() {
+                    if let Some(cur) = app.current_track_index
+                        && let Some(pos) = app.shuffle_order.iter().position(|&idx| idx == cur)
+                    {
+                        let p = if pos == 0 {
+                            app.shuffle_order.len() - 1
+                        } else {
+                            pos - 1
+                        };
+                        app.shuffle_order[p]
+                    } else {
+                        app.shuffle_order[0]
+                    }
+                } else {
+                    match app.current_track_index {
+                        Some(0) | None => app.playback_queue.len() - 1,
+                        Some(i) => i - 1,
+                    }
                 };
                 if let Some(t) = app.playback_queue.get(prev).cloned() {
-                    return play_track_async(app, t);
+                    return play_track_async_no_history(app, t);
                 }
             }
             Task::none()
@@ -1219,6 +1320,11 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                         app.notice = Some(format!("İndirildi: {}", track.title));
                     } else {
                         app.audio.play_uri(path, track.duration_ms);
+                        if let Some(resume_ms) = app.pending_resume_seek_ms.take() {
+                            app.position_ms = resume_ms;
+                            app.smooth_pos_secs = resume_ms as f32 / 1000.0;
+                            app.audio.seek(Duration::from_millis(resume_ms));
+                        }
                         app.playback_status = PlaybackStatus::Playing;
                         app.springs.play_morph.set_target(1.0);
                         // Background pre-fetch the NEXT track in queue so pressing Next is INSTANT!
@@ -2454,7 +2560,19 @@ for c in json.load(sys.stdin):
     )
 }
 
-fn play_track_async(app: &mut LumifyApp, mut track: Track) -> Task<Message> {
+fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
+    if let Some(cur) = app.current_track()
+        && cur.id != track.id
+    {
+        app.play_history.push(cur.id.clone());
+        if app.play_history.len() > 50 {
+            app.play_history.remove(0);
+        }
+    }
+    play_track_async_no_history(app, track)
+}
+
+fn play_track_async_no_history(app: &mut LumifyApp, mut track: Track) -> Task<Message> {
     // Preserve hydrated local cover_path from SQLite library if caller passed a stale Track copy!
     if track.cover_path.is_none() {
         track.cover_path = app
@@ -2484,8 +2602,9 @@ fn play_track_async(app: &mut LumifyApp, mut track: Track) -> Task<Message> {
 
     app.current_track_index = Some(idx);
     app.duration_ms = track.duration_ms;
-    app.position_ms = 0;
-    app.smooth_pos_secs = 0.0;
+    let resume_ms = app.pending_resume_seek_ms.unwrap_or(0);
+    app.position_ms = resume_ms;
+    app.smooth_pos_secs = resume_ms as f32 / 1000.0;
     app.active_lyric_index = None;
     app.translated_lyrics.clear();
     app.springs.press_pulse.impulse(8.5);
@@ -2493,7 +2612,7 @@ fn play_track_async(app: &mut LumifyApp, mut track: Track) -> Task<Message> {
     if let Some(st) = &app.store {
         let _ = st.record_play(&track);
         let _ = st.save_kv("last_track_id", &track.id);
-        let _ = st.save_kv("last_position_ms", "0");
+        let _ = st.save_kv("last_position_ms", &resume_ms.to_string());
     }
 
     // Load active cover texture for Fullscreen Lyrics dynamic split blur + Dynamic Color extraction
