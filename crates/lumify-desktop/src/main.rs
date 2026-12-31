@@ -130,7 +130,7 @@ fn main() -> iced::Result {
         icon: window::icon::from_file_data(APP_ICON_PNG, None).ok(),
         ..window::Settings::default()
     })
-    .antialiasing(false)
+    .antialiasing(true)
     .run()
 }
 

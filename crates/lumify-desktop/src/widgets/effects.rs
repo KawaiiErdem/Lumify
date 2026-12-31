@@ -165,13 +165,63 @@ struct LiquidPlayProgram<Message> {
     on_press: Message,
 }
 
-#[derive(Default)]
 struct LiquidPlayState {
     hovered: bool,
     pressed: bool,
-    hover_t: f32,
-    press_t: f32,
-    load_blend: f32,
+    hover_pos: f32,
+    hover_vel: f32,
+    press_pos: f32,
+    press_vel: f32,
+    load_pos: f32,
+    last_tick: Option<std::time::Instant>,
+}
+
+impl Default for LiquidPlayState {
+    fn default() -> Self {
+        Self {
+            hovered: false,
+            pressed: false,
+            hover_pos: 0.0,
+            hover_vel: 0.0,
+            press_pos: 0.0,
+            press_vel: 0.0,
+            load_pos: 0.0,
+            last_tick: None,
+        }
+    }
+}
+
+impl LiquidPlayState {
+    fn step(&mut self, target_h: f32, target_p: f32, target_load: f32) -> bool {
+        let now = std::time::Instant::now();
+        let dt = self
+            .last_tick
+            .map(|prev| (now - prev).as_secs_f32().clamp(0.001, 0.033))
+            .unwrap_or(1.0 / 60.0);
+        self.last_tick = Some(now);
+
+        // Smooth bouncy spring physics matching motion_button
+        let k = 260.0_f32;
+        let d = 22.0_f32;
+        let acc_h = k * (target_h - self.hover_pos) - d * self.hover_vel;
+        self.hover_vel += acc_h * dt;
+        self.hover_pos = (self.hover_pos + self.hover_vel * dt).clamp(-0.1, 1.25);
+
+        let k_p = 360.0_f32;
+        let d_p = 26.0_f32;
+        let acc_p = k_p * (target_p - self.press_pos) - d_p * self.press_vel;
+        self.press_vel += acc_p * dt;
+        self.press_pos = (self.press_pos + self.press_vel * dt).clamp(-0.1, 1.25);
+
+        let load_rate = 1.0 - (-9.5 * dt).exp();
+        self.load_pos += (target_load - self.load_pos) * load_rate;
+
+        (target_h - self.hover_pos).abs() > 0.003
+            || self.hover_vel.abs() > 0.01
+            || (target_p - self.press_pos).abs() > 0.003
+            || self.press_vel.abs() > 0.01
+            || (target_load - self.load_pos).abs() > 0.003
+    }
 }
 
 impl<Message: Clone> Program<Message> for LiquidPlayProgram<Message> {
@@ -185,23 +235,22 @@ impl<Message: Clone> Program<Message> for LiquidPlayProgram<Message> {
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         let over = cursor.is_over(bounds);
+        let was_over = state.hovered;
         state.hovered = over;
         let target_h = if over { 1.0 } else { 0.0 };
         let target_p = if state.pressed { 1.0 } else { 0.0 };
         let target_load = if self.is_loading { 1.0 } else { 0.0 };
-        state.hover_t += (target_h - state.hover_t) * 0.24;
-        state.press_t += (target_p - state.press_t) * 0.32;
-        state.load_blend += (target_load - state.load_blend) * 0.22;
 
         match event {
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => {
                 state.pressed = true;
-                state.press_t = 1.0;
+                state.last_tick = Some(std::time::Instant::now());
                 Some(canvas::Action::request_redraw())
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 let was = state.pressed;
                 state.pressed = false;
+                state.last_tick = Some(std::time::Instant::now());
                 if was && over {
                     Some(canvas::Action::publish(self.on_press.clone()))
                 } else {
@@ -209,15 +258,18 @@ impl<Message: Clone> Program<Message> for LiquidPlayProgram<Message> {
                 }
             }
             iced::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                Some(canvas::Action::request_redraw())
-            }
-            iced::Event::Window(iced::window::Event::RedrawRequested(_)) => {
-                let animating = (target_h - state.hover_t).abs() > 0.01
-                    || (target_p - state.press_t).abs() > 0.01
-                    || (target_load - state.load_blend).abs() > 0.01;
-                if animating {
+                if over != was_over {
+                    state.last_tick = Some(std::time::Instant::now());
                     Some(canvas::Action::request_redraw())
                 } else {
+                    None
+                }
+            }
+            iced::Event::Window(iced::window::Event::RedrawRequested(_)) => {
+                if state.step(target_h, target_p, target_load) || self.is_loading {
+                    Some(canvas::Action::request_redraw())
+                } else {
+                    state.last_tick = None;
                     None
                 }
             }
@@ -250,14 +302,10 @@ impl<Message: Clone> Program<Message> for LiquidPlayProgram<Message> {
         let cx = bounds.width * 0.5;
         let cy = bounds.height * 0.5;
         let base_r = bounds.width.min(bounds.height) * 0.43;
-        let hover_t = if state.hovered { state.hover_t.max(0.65) } else { state.hover_t };
-        let press_t = if state.pressed { state.press_t.max(0.85) } else { state.press_t };
+        let hover_t = state.hover_pos.clamp(0.0, 1.2);
+        let press_t = state.press_pos.clamp(0.0, 1.2);
         let hover_scale = 1.0 + hover_t * 0.075 - press_t * 0.11;
-        let load_m = if self.is_loading {
-            state.load_blend.max(0.85)
-        } else {
-            state.load_blend * 0.5
-        };
+        let load_m = state.load_pos.clamp(0.0, 1.0);
 
         // Smooth circle <-> rounded-squircle corner morph on hover/press (n: 2.0 -> 4.6),
         // PLUS organic rotating liquid-physics metaball when buffering!
