@@ -351,7 +351,15 @@ impl SpringBank {
             lyrics_scroll: Spring::new(0.0, SpringConfig::GENTLE),
             onboarding_fade: Spring::new(1.0, SpringConfig::GENTLE),
             studio_fade: Spring::new(1.0, SpringConfig::GENTLE),
-            fullscreen_fade: Spring::new(0.0, SpringConfig::FLUID),
+            fullscreen_fade: Spring::new(
+                0.0,
+                SpringConfig {
+                    stiffness: 28.0,
+                    damping: 10.8,
+                    mass: 1.0,
+                    precision: 0.002,
+                },
+            ),
         }
     }
 

@@ -3108,7 +3108,8 @@ fn view(app: &LumifyApp) -> Element<'_, Message> {
         [app.theme_cfg.blur_anchor_x, app.theme_cfg.blur_anchor_y]
     };
 
-    let fs_ease = 1.0 - (1.0 - fs_p).powi(3);
+    let fs_t = ((fs_p - 0.32) / 0.46).clamp(0.0, 1.0);
+    let fs_ease = fs_t * fs_t * (3.0 - 2.0 * fs_t);
     let backdrop = shader(BackdropProgram {
         time: app.shader_time,
         blur_intensity: app.theme_cfg.blur_intensity,

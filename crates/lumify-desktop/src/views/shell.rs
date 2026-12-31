@@ -81,10 +81,11 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
         layers.push(view_playlist_picker_modal(app));
     }
 
-    // Silky 0ms-hitch GPU Fullscreen Lyrics transition: ZERO screenshot readback freeze!
-    // Backdrop shader smoothly crossfades in GPU while workspace gently recedes and cover glides Right -> Left!
-    if fs_p > 0.015 {
-        let ease = 1.0 - (1.0 - fs_p).powi(3);
+    // Cinematic 4-phase GPU blur-morph transition (0ms hitch!):
+    //   Phase 1 (0.00 -> 0.45): Smooth full-screen blur swells over the current screen
+    //   Phase 2 (0.35 -> 0.65): Blur color & texture smoothly morphs into the song's fullscreen blur
+    //   Phase 3 (0.50 -> 1.00): Underlying stage swaps cleanly at peak blur, then blur smoothly clears!
+    if fs_p > 0.006 {
         let base_stack: Element<'_, Message> = if layers.len() == 1 {
             layers.pop().unwrap()
         } else {
@@ -93,25 +94,68 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
                 .height(Fill)
                 .into()
         };
-        let receding_shell = transform_box(base_stack, 0.0, 0.0, 1.0 - 0.035 * ease);
-        let veil_alpha = (ease * 0.92).clamp(0.0, 0.94);
-        let smooth_veil = container(Space::new().width(Fill).height(Fill))
-            .width(Fill)
-            .height(Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(to_iced(
-                    scheme.background.with_alpha(veil_alpha),
-                ))),
-                ..Default::default()
-            });
-        return iced::widget::Stack::with_children(vec![
-            receding_shell,
-            smooth_veil.into(),
-            view_fullscreen_lyrics(app, fs_p),
-        ])
-        .width(Fill)
-        .height(Fill)
-        .into();
+
+        // Bell curve peaks smoothly at p = 0.50 (`1.0`), vanishes cleanly at p = 0.0 & p = 1.0 (`0.0`)
+        let blur_bell = (fs_p * std::f32::consts::PI).sin().clamp(0.0, 1.0).powf(0.78);
+        // Smooth color morph from normal app surface -> song's fullscreen palette across the peak
+        let color_t = ((fs_p - 0.22) / 0.56).clamp(0.0, 1.0);
+        let color_morph = color_t * color_t * (3.0 - 2.0 * color_t);
+
+        let stage: Element<'_, Message> = if fs_p < 0.50 {
+            let subtle_zoom = 1.0 - 0.025 * (fs_p / 0.50);
+            transform_box(base_stack, 0.0, 0.0, subtle_zoom)
+        } else {
+            let reveal = ((fs_p - 0.50) / 0.50).clamp(0.0, 1.0);
+            let reveal_ease = 1.0 - (1.0 - reveal).powi(3);
+            transform_box(
+                view_fullscreen_lyrics(app, fs_p),
+                0.0,
+                0.0,
+                0.975 + 0.025 * reveal_ease,
+            )
+        };
+
+        if blur_bell > 0.01 {
+            let morph_surface = scheme
+                .surface_container
+                .lerp(scheme.background, color_morph);
+            let morph_primary = scheme.secondary.lerp(scheme.primary, color_morph);
+            let morph_secondary = scheme.surface_container_high.lerp(scheme.tertiary, color_morph);
+            let blur_overlay: Element<'_, Message> = if is_lite_renderer() || app.is_lite_effective() {
+                container(Space::new().width(Fill).height(Fill))
+                    .width(Fill)
+                    .height(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(to_iced(
+                            morph_surface.with_alpha((blur_bell * 0.94).clamp(0.0, 0.96)),
+                        ))),
+                        ..Default::default()
+                    })
+                    .into()
+            } else {
+                shader(ModalBlurProgram {
+                    fade: blur_bell,
+                    surface_color: morph_surface,
+                    primary_color: morph_primary,
+                    secondary_color: morph_secondary,
+                    snapshot: if fs_p >= 0.30 {
+                        app.active_cover_texture
+                            .clone()
+                            .or_else(|| app.wallpaper.clone())
+                    } else {
+                        app.wallpaper.clone()
+                    },
+                })
+                .width(Fill)
+                .height(Fill)
+                .into()
+            };
+            return iced::widget::Stack::with_children(vec![stage, blur_overlay])
+                .width(Fill)
+                .height(Fill)
+                .into();
+        }
+        return stage;
     }
 
     if layers.len() == 1 {
@@ -1383,11 +1427,9 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
         0.0
     };
 
-    // Smooth Right -> Left cover flight ONLY during Fullscreen transition (NO toy-like beat cover scaling!)
-    let cover_fly_dx = (1.0 - ease) * (app.window_size.0 * 0.44);
-    let cover_fly_dy = -(1.0 - ease) * (app.window_size.1 * 0.10);
-    let cover_scale = 0.88 + 0.12 * ease;
-    let animated_cover = transform_box(cover_widget, cover_fly_dx, cover_fly_dy, cover_scale);
+    // Subtle focus-settle on the album cover as the full-screen blur clears
+    let cover_scale = 0.96 + 0.04 * ease;
+    let animated_cover = transform_box(cover_widget, 0.0, 0.0, cover_scale);
 
     let mut left_stack = column![
         animated_cover,
