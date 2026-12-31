@@ -488,6 +488,7 @@ pub struct LumifyApp {
     pub active_lyric_index: Option<usize>,
 
     pub discord: DiscordPresenceManager,
+    pub media_controls: crate::media_controls::OsMediaControls,
     pub discord_preview: Option<PresenceSnapshot>,
     pub last_discord_key: (Option<String>, Option<String>, bool),
 

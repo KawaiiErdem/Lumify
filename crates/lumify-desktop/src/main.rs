@@ -1,3 +1,4 @@
+mod media_controls;
 mod shaders;
 mod state;
 mod style;
@@ -223,6 +224,7 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
     let scheme = theme_cfg.scheme();
     let audio = AudioEngine::spawn_with_eq(settings.volume, settings.eq.clone());
     let discord = DiscordPresenceManager::new(settings.discord.clone());
+    let media_controls = crate::media_controls::OsMediaControls::new();
     let onboarding_active = if verify_dir.is_some() {
         true
     } else {
@@ -486,6 +488,7 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         translating_lyrics: false,
         active_lyric_index: None,
         discord,
+        media_controls,
         discord_preview: None,
         last_discord_key: (None, None, false),
         wallpaper,
@@ -591,10 +594,55 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::SlowTick => {
             app.flush_dirty(false);
-            if let Some(snap) = app.audio.try_snapshot() {
-                return apply_audio_snapshot(app, snap);
+            let current_tr = app.current_track().cloned();
+            app.media_controls.sync(
+                current_tr.as_ref(),
+                app.playback_status,
+                app.position_ms,
+                app.duration_ms,
+            );
+            let media_events = app.media_controls.drain_events();
+            let mut tasks = Vec::new();
+            for ev in media_events {
+                use souvlaki::MediaControlEvent;
+                match ev {
+                    MediaControlEvent::Play => {
+                        if app.playback_status != PlaybackStatus::Playing {
+                            tasks.push(update(app, Message::TogglePlayPause));
+                        }
+                    }
+                    MediaControlEvent::Pause => {
+                        if app.playback_status == PlaybackStatus::Playing {
+                            tasks.push(update(app, Message::TogglePlayPause));
+                        }
+                    }
+                    MediaControlEvent::Toggle => {
+                        tasks.push(update(app, Message::TogglePlayPause));
+                    }
+                    MediaControlEvent::Next => {
+                        tasks.push(update(app, Message::NextTrack));
+                    }
+                    MediaControlEvent::Previous => {
+                        tasks.push(update(app, Message::PrevTrack));
+                    }
+                    MediaControlEvent::Stop => {
+                        app.audio.stop();
+                        app.playback_status = PlaybackStatus::Stopped;
+                        app.springs.play_morph.set_target(0.0);
+                    }
+                    MediaControlEvent::SetPosition(souvlaki::MediaPosition(dur)) => {
+                        if app.duration_ms > 0 {
+                            let ratio = (dur.as_millis() as f32 / app.duration_ms as f32).clamp(0.0, 1.0);
+                            tasks.push(update(app, Message::SeekToRatio(ratio)));
+                        }
+                    }
+                    _ => {}
+                }
             }
-            Task::none()
+            if let Some(snap) = app.audio.try_snapshot() {
+                tasks.push(apply_audio_snapshot(app, snap));
+            }
+            Task::batch(tasks)
         }
         Message::WindowResized(w, h) => {
             app.window_size = (w.max(760.0), h.max(520.0));
@@ -1193,6 +1241,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             for list in [
                 &mut app.tracks,
+                &mut app.playback_queue,
                 &mut app.recommended_tracks,
                 &mut app.discover_tracks,
                 &mut app.search_results,
@@ -2405,9 +2454,20 @@ for c in json.load(sys.stdin):
     )
 }
 
-fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
+fn play_track_async(app: &mut LumifyApp, mut track: Track) -> Task<Message> {
+    // Preserve hydrated local cover_path from SQLite library if caller passed a stale Track copy!
+    if track.cover_path.is_none() {
+        track.cover_path = app
+            .tracks
+            .iter()
+            .find(|x| x.id == track.id)
+            .and_then(|x| x.cover_path.clone());
+    }
     // Place track inside active playback_queue (without polluting SQLite library `app.tracks`!)
     let idx = if let Some(pos) = app.playback_queue.iter().position(|t| t.id == track.id) {
+        if app.playback_queue[pos].cover_path.is_none() && track.cover_path.is_some() {
+            app.playback_queue[pos].cover_path = track.cover_path.clone();
+        }
         pos
     } else {
         app.playback_queue.push(track.clone());
@@ -2832,10 +2892,16 @@ fn apply_theme_targets(app: &mut LumifyApp) {
 }
 
 fn subscription(app: &LumifyApp) -> Subscription<Message> {
-    let slow = iced::time::every(Duration::from_millis(500)).map(|_| Message::SlowTick);
+    let slow = iced::time::every(Duration::from_millis(160)).map(|_| Message::SlowTick);
 
     let win_events = event::listen_with(|ev, _status, _id| match ev {
         Event::Window(window::Event::Resized(sz)) => Some(Message::WindowResized(sz.width, sz.height)),
+        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back)) => {
+            Some(Message::PrevTrack)
+        }
+        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Forward)) => {
+            Some(Message::NextTrack)
+        }
         _ => None,
     });
 
