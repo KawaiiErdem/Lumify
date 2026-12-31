@@ -118,7 +118,7 @@ fn studio_surface(app: &LumifyApp) -> Element<'_, Message> {
             };
             r = r.push(
                 motion_button(
-                    container(text(st.label()).size(12).font(font_bold))
+                    container(text(st.label_localized(app.is_tr())).size(12).font(font_bold))
                         .center_x(Fill)
                         .center_y(Fill),
                     scheme,
@@ -140,7 +140,7 @@ fn studio_surface(app: &LumifyApp) -> Element<'_, Message> {
     column![
         section_card(
             app,
-            "Yüzey & Tema Materyali",
+            app.l("Yüzey & Tema Materyali", "Surface & Theme Material"),
             column![
                 style_grid,
                 row![
@@ -168,11 +168,11 @@ fn studio_surface(app: &LumifyApp) -> Element<'_, Message> {
                         }),
                     Space::new().width(Fill),
                     toggler(cfg.sakura_petals)
-                        .label("Sakura Yaprakları")
+                        .label(app.l("Sakura Yaprakları", "Sakura Petals"))
                         .style(move |_, s| toggler_style(scheme, s))
                         .on_toggle(Message::ToggleSakuraPetals),
                     toggler(cfg.prism_border)
-                        .label("Prizma Kenar")
+                        .label(app.l("Prizma Kenar", "Prism Border"))
                         .style(move |_, s| toggler_style(scheme, s))
                         .on_toggle(Message::TogglePrismBorder),
                 ]
@@ -183,7 +183,7 @@ fn studio_surface(app: &LumifyApp) -> Element<'_, Message> {
         ),
         section_card(
             app,
-            "Liquid Glass & Özel Yüzey Ayarları",
+            app.l("Liquid Glass & Özel Yüzey Ayarları", "Liquid Glass & Surface Controls"),
             column![
                 slider_row(app, tr.glass_refraction, cfg.glass_refraction, 0.0..=1.0, Message::SetGlassRefraction),
                 slider_row(app, tr.glass_rim_glow, cfg.glass_rim_glow, 0.0..=1.0, Message::SetGlassRimGlow),
@@ -219,7 +219,7 @@ fn studio_colors(app: &LumifyApp) -> Element<'_, Message> {
             let fill = Rgba::from_hex(preset.primary_hex).unwrap_or(scheme.primary);
             let sel = !cfg.use_custom_palette && !cfg.dynamic_color_mode && cfg.palette_index == idx;
             r = r.push(
-                motion_button(text(preset.name).size(12).font(font_bold), scheme, g)
+                motion_button(text(preset.name_localized(app.is_tr())).size(12).font(font_bold), scheme, g)
                     .variant(ButtonVariant::Swatch { fill, selected: sel })
                     .padding([10, 10])
                     .width(Fill)
@@ -233,7 +233,7 @@ fn studio_colors(app: &LumifyApp) -> Element<'_, Message> {
     column![
         section_card(
             app,
-            "Dinamik Kapak Rengi & Lumi Sakura",
+            app.l("Dinamik Kapak Rengi & Lumi Sakura", "Dynamic Cover Color & Lumi Sakura"),
             column![
                 row![
                     column![
@@ -249,7 +249,7 @@ fn studio_colors(app: &LumifyApp) -> Element<'_, Message> {
                     .spacing(3)
                     .width(Fill),
                     toggler(cfg.dynamic_color_mode)
-                        .label("Şarkıya Göre Dinamik Renk")
+                        .label(app.l("Şarkıya Göre Dinamik Renk", "Dynamic Color From Cover"))
                         .style(move |_, s| toggler_style(scheme, s))
                         .on_toggle(Message::ToggleDynamicColor),
                 ]
@@ -258,24 +258,24 @@ fn studio_colors(app: &LumifyApp) -> Element<'_, Message> {
             ]
             .spacing(8),
         ),
-        section_card(app, "20 Hazır Renk Paleti", palette_grid),
+        section_card(app, app.l("20 Hazır Renk Paleti", "20 Curated Color Palettes"), palette_grid),
         section_card(
             app,
             tr.custom_colors_toggle,
             column![
                 toggler(cfg.use_custom_palette)
-                    .label("Özel HEX Paletini Etkinleştir")
+                    .label(app.l("Özel HEX Paletini Etkinleştir", "Enable Custom HEX Palette"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleCustomPalette),
                 row![
-                    hex_field(app, "Ana Renk", &cfg.custom_palette.primary_hex, Message::CustomPrimaryChanged),
-                    hex_field(app, "İkincil", &cfg.custom_palette.secondary_hex, Message::CustomSecondaryChanged),
-                    hex_field(app, "Vurgu", &cfg.custom_palette.tertiary_hex, Message::CustomTertiaryChanged),
+                    hex_field(app, app.l("Ana Renk", "Primary"), &cfg.custom_palette.primary_hex, Message::CustomPrimaryChanged),
+                    hex_field(app, app.l("İkincil", "Secondary"), &cfg.custom_palette.secondary_hex, Message::CustomSecondaryChanged),
+                    hex_field(app, app.l("Vurgu", "Tertiary"), &cfg.custom_palette.tertiary_hex, Message::CustomTertiaryChanged),
                 ]
                 .spacing(10),
                 row![
-                    hex_field(app, "Arka Plan", &cfg.custom_palette.background_hex, Message::CustomBackgroundChanged),
-                    hex_field(app, "Yüzey", &cfg.custom_palette.surface_hex, Message::CustomSurfaceChanged),
+                    hex_field(app, app.l("Arka Plan", "Background"), &cfg.custom_palette.background_hex, Message::CustomBackgroundChanged),
+                    hex_field(app, app.l("Yüzey", "Surface"), &cfg.custom_palette.surface_hex, Message::CustomSurfaceChanged),
                 ]
                 .spacing(10),
             ]
@@ -300,7 +300,7 @@ fn studio_backdrop(app: &LumifyApp) -> Element<'_, Message> {
         let mut r = Row::new().spacing(8).width(Fill);
         for &lay in chunk {
             r = r.push(
-                motion_button(text(lay.label()).size(12).font(font_bold), scheme, g)
+                motion_button(text(lay.label_localized(app.is_tr())).size(12).font(font_bold), scheme, g)
                     .variant(ButtonVariant::Surface {
                         selected: cfg.blur_layout == lay,
                     })
@@ -314,14 +314,14 @@ fn studio_backdrop(app: &LumifyApp) -> Element<'_, Message> {
     }
 
     let bg_status = match &cfg.background {
-        BackgroundSource::CustomImage(p) => format!("Özel Görsel: {p}"),
-        _ => "Dinamik Müzik Tepkili Arka Plan".to_string(),
+        BackgroundSource::CustomImage(p) => format!("{}: {p}", app.l("Özel Görsel", "Custom Image")),
+        _ => app.l("Dinamik Müzik Tepkili Arka Plan", "Dynamic Music-Reactive Backdrop").to_string(),
     };
 
     column![
         section_card(
             app,
-            "Arka Plan Görseli",
+            app.l("Arka Plan Görseli", "Background Image"),
             row![
                 text(bg_status)
                     .size(13)
@@ -345,15 +345,15 @@ fn studio_backdrop(app: &LumifyApp) -> Element<'_, Message> {
         section_card(app, tr.blur_placement_title, blur_grid),
         section_card(
             app,
-            "Bulanıklık & Işık Kontrolleri",
+            app.l("Bulanıklık & Işık Kontrolleri", "Blur & Glow Controls"),
             column![
                 slider_row(app, tr.blur_strength, cfg.blur_intensity, 0.0..=1.0, Message::SetBlur),
                 slider_row(app, tr.darkness_level, cfg.darkness, 0.0..=0.92, Message::SetDarkness),
                 slider_row(app, tr.blur_spread, cfg.blur_spread, 0.15..=1.0, Message::SetBlurSpread),
                 slider_row(app, tr.blur_motion_speed, cfg.blur_motion_speed, 0.0..=2.0, Message::SetBlurMotionSpeed),
                 slider_row(app, tr.music_reactivity, cfg.music_reactivity, 0.0..=1.5, Message::SetMusicReactivity),
-                slider_row(app, "Özel Konum X", cfg.blur_anchor_x, 0.0..=1.0, Message::SetBlurAnchorX),
-                slider_row(app, "Özel Konum Y", cfg.blur_anchor_y, 0.0..=1.0, Message::SetBlurAnchorY),
+                slider_row(app, app.l("Özel Konum X", "Custom Anchor X"), cfg.blur_anchor_x, 0.0..=1.0, Message::SetBlurAnchorX),
+                slider_row(app, app.l("Özel Konum Y", "Custom Anchor Y"), cfg.blur_anchor_y, 0.0..=1.0, Message::SetBlurAnchorY),
             ]
             .spacing(10),
         ),
@@ -382,7 +382,7 @@ fn studio_fonts(app: &LumifyApp) -> Element<'_, Message> {
     let mut ui_row = Row::new().spacing(8).padding([4, 4]);
     for c in &choices {
         ui_row = ui_row.push(
-            motion_button(text(c.label()).size(13).font(resolve_font(c)), scheme, g)
+            motion_button(text(c.label_localized(app.is_tr())).size(13).font(resolve_font(c)), scheme, g)
                 .variant(ButtonVariant::Surface {
                     selected: &cfg.font == c,
                 })
@@ -395,7 +395,7 @@ fn studio_fonts(app: &LumifyApp) -> Element<'_, Message> {
     let mut lyr_row = Row::new().spacing(8).padding([4, 4]);
     for c in &choices {
         lyr_row = lyr_row.push(
-            motion_button(text(c.label()).size(13).font(resolve_font(c)), scheme, g)
+            motion_button(text(c.label_localized(app.is_tr())).size(13).font(resolve_font(c)), scheme, g)
                 .variant(ButtonVariant::Surface {
                     selected: &cfg.lyrics_font == c,
                 })
@@ -408,7 +408,7 @@ fn studio_fonts(app: &LumifyApp) -> Element<'_, Message> {
     column![
         section_card(
             app,
-            "Arayüz Yazı Tipi",
+            app.l("Arayüz Yazı Tipi", "Interface Font"),
             column![
                 horizontal_wheel_row(ui_row),
                 motion_button(text(tr.custom_font_btn).size(13).font(font_bold), scheme, g)
@@ -421,7 +421,7 @@ fn studio_fonts(app: &LumifyApp) -> Element<'_, Message> {
         ),
         section_card(
             app,
-            "Şarkı Sözleri Yazı Tipi (Bağımsız)",
+            app.l("Şarkı Sözleri Yazı Tipi (Bağımsız)", "Lyrics Font (Independent)"),
             horizontal_wheel_row(lyr_row),
         ),
     ]
@@ -442,11 +442,11 @@ pub fn view_settings(app: &LumifyApp) -> Element<'_, Message> {
     let font_bold = resolve_font_semibold(&cfg.font);
 
     let tabs = [
-        ("Ekolayzır", SettingsTab::AudioEq),
-        ("AI & Spotify", SettingsTab::Algorithm),
-        ("Sözler", SettingsTab::Lyrics),
-        ("Performans", SettingsTab::Performance),
-        ("Dil & Diğer", SettingsTab::Integrations),
+        (app.l("Ekolayzır", "Equalizer"), SettingsTab::AudioEq),
+        (app.l("AI & Spotify", "AI & Spotify"), SettingsTab::Algorithm),
+        (app.l("Sözler", "Lyrics"), SettingsTab::Lyrics),
+        (app.l("Performans", "Performance"), SettingsTab::Performance),
+        (app.l("Dil & Diğer", "Language & More"), SettingsTab::Integrations),
     ];
 
     let mut tab_row = Row::new().spacing(6).padding([4, 2]);
@@ -543,28 +543,28 @@ fn settings_audio_eq(app: &LumifyApp) -> Element<'_, Message> {
     column![
         section_card(
             app,
-            "Ekolayzır & Hazır Bass Ayarları",
+            app.l("Ekolayzır & Hazır Bass Ayarları", "Equalizer & Bass Presets"),
             column![
                 toggler(eq.enabled)
-                    .label("5-Bant Ekolayzırı Etkinleştir (Anlık DSP)")
+                    .label(app.l("5-Bant Ekolayzırı Etkinleştir (Anlık DSP)", "Enable 5-Band Equalizer (Live DSP)"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleEqEnabled),
                 preset_grid,
                 bands_col,
-                slider_row(app, "Ekstra Bass Boost (dB)", eq.bass_boost_db, 0.0..=10.0, Message::SetBassBoost),
-                slider_row(app, "Ön Yükseltme (Preamp dB)", eq.preamp_db, -6.0..=6.0, Message::SetPreamp),
+                slider_row(app, app.l("Ekstra Bass Boost (dB)", "Extra Bass Boost (dB)"), eq.bass_boost_db, 0.0..=10.0, Message::SetBassBoost),
+                slider_row(app, app.l("Ön Yükseltme (Preamp dB)", "Preamp Gain (dB)"), eq.preamp_db, -6.0..=6.0, Message::SetPreamp),
             ]
             .spacing(12),
         ),
         section_card(
             app,
-            "Oynatma & Ses Motoru",
+            app.l("Oynatma & Ses Motoru", "Playback & Audio Engine"),
             column![
                 toggler(app.settings.normalize_volume)
-                    .label("Ses Seviyesi Normalizasyonu")
+                    .label(app.l("Ses Seviyesi Normalizasyonu", "Volume Normalization"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleNormalizeVolume),
-                slider_row(app, "Şarkı Geçiş Süresi (Crossfade sn)", app.settings.crossfade_secs, 0.0..=12.0, Message::SetCrossfade),
+                slider_row(app, app.l("Şarkı Geçiş Süresi (Crossfade sn)", "Crossfade Duration (s)"), app.settings.crossfade_secs, 0.0..=12.0, Message::SetCrossfade),
             ]
             .spacing(10),
         ),
@@ -584,23 +584,23 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
     column![
         section_card(
             app,
-            "Öneri Algoritması & AI Akıllı Karıştırma",
+            app.l("Öneri Algoritması & AI Akıllı Karıştırma", "Recommendations & AI Smart Mix"),
             column![
                 toggler(app.settings.ai_smart_mix)
-                    .label("AI Akıllı Karıştırma (Zevkine uygun bilmediğin şarkıları araya ekle)")
+                    .label(app.l("AI Akıllı Karıştırma (Zevkine uygun bilmediğin şarkıları araya ekle)", "AI Smart Mix (Blend tailored discoveries into playback)"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleAiSmartMix),
                 toggler(app.settings.auto_play_similar)
-                    .label("Sıra bitince benzer parçaları otomatik çal")
+                    .label(app.l("Sıra bitince benzer parçaları otomatik çal", "Auto-play similar tracks when queue ends"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleAutoPlaySimilar),
                 row![
-                    motion_button(text("Önerileri Şimdi Yenile").size(13).font(font_bold), scheme, g)
+                    motion_button(text(app.l("Önerileri Şimdi Yenile", "Refresh Recommendations")).size(13).font(font_bold), scheme, g)
                         .variant(ButtonVariant::Primary)
                         .padding([9, 18])
                         .radius(999.0)
                         .on_press(Message::RefreshRecommendations),
-                    motion_button(text("Dinleme Geçmişini Temizle").size(13).font(font), scheme, g)
+                    motion_button(text(app.l("Dinleme Geçmişini Temizle", "Clear Listening History")).size(13).font(font), scheme, g)
                         .variant(ButtonVariant::Surface { selected: false })
                         .padding([9, 16])
                         .radius(999.0)
@@ -612,22 +612,23 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
         ),
         section_card(
             app,
-            "Spotify Hesabı & Çalma Listesi Aktarımı",
+            app.l("Spotify Hesabı & Çalma Listesi Aktarımı", "Spotify Account & Playlist Import"),
             column![
                 row![
                     column![
                         text(if app.settings.spotify.connected {
                             format!(
-                                "Bağlı Spotify Hesabı: {}",
-                                app.settings.spotify.username.as_deref().unwrap_or("Hesap")
+                                "{}: {}",
+                                app.l("Bağlı Spotify Hesabı", "Connected Spotify Account"),
+                                app.settings.spotify.username.as_deref().unwrap_or("Account")
                             )
                         } else {
-                            "Spotify Hesabı Bağla".to_string()
+                            app.l("Spotify Hesabı Bağla", "Connect Spotify Account").to_string()
                         })
                         .size(14)
                         .font(font_bold)
                         .color(to_iced(scheme.on_surface)),
-                        text("Tarayıcıdan gerçek Spotify hesabınla oturum açıp tüm çalma listelerini gör.")
+                        text(app.l("Tarayıcıdan gerçek Spotify hesabınla oturum açıp tüm çalma listelerini gör.", "Sign in with Spotify in your browser to browse and import your playlists."))
                             .size(12)
                             .font(font)
                             .color(to_iced(scheme.on_surface_variant)),
@@ -635,7 +636,7 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
                     .spacing(3)
                     .width(Fill),
                     if app.settings.spotify.connected {
-                        motion_button(text("Bağlantıyı Kes").size(13).font(font), scheme, g)
+                        motion_button(text(app.l("Bağlantıyı Kes", "Disconnect")).size(13).font(font), scheme, g)
                             .variant(ButtonVariant::Surface { selected: false })
                             .padding([10, 18])
                             .radius(999.0)
@@ -643,9 +644,9 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
                     } else {
                         motion_button(
                             text(if app.spotify_auth_busy {
-                                "Tarayıcı bekleniyor..."
+                                app.l("Tarayıcı bekleniyor...", "Waiting for browser...")
                             } else {
-                                "Spotify ile Giriş Yap"
+                                app.l("Spotify ile Giriş Yap", "Sign in with Spotify")
                             })
                             .size(13)
                             .font(font_bold),
@@ -663,26 +664,26 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
                 if app.spotify_guide_open && !app.settings.spotify.connected {
                     Element::from(
                         column![
-                            text("1. Tarayıcıda açılan Spotify Developer sayfasında 'Create app' tıkla.")
+                            text(app.l("1. Tarayıcıda açılan Spotify Developer sayfasında 'Create app' tıkla.", "1. Click 'Create app' on the Spotify Developer page that opens."))
                                 .size(12)
                                 .font(font)
                                 .color(to_iced(scheme.on_surface_variant)),
-                            text(format!("2. Redirect URI kısmına şunu ekle: {SPOTIFY_REDIRECT_URI}"))
+                            text(format!("{} {SPOTIFY_REDIRECT_URI}", app.l("2. Redirect URI kısmına şunu ekle:", "2. Add this Redirect URI:")))
                                 .size(12)
                                 .font(font)
                                 .color(to_iced(scheme.primary)),
-                            text("3. Uygulamanın Client ID'sini aşağıya yapıştır ve 'Girişi Başlat'a tıkla:")
+                            text(app.l("3. Uygulamanın Client ID'sini aşağıya yapıştır ve 'Girişi Başlat'a tıkla:", "3. Paste your app's Client ID below and click 'Start Sign-In':"))
                                 .size(12)
                                 .font(font)
                                 .color(to_iced(scheme.on_surface_variant)),
                             row![
-                                text_input("Client ID yapıştır...", &app.spotify_client_id_input)
+                                text_input(app.l("Client ID yapıştır...", "Paste Client ID..."), &app.spotify_client_id_input)
                                     .on_input(Message::SpotifyClientIdChanged)
                                     .on_submit(Message::StartSpotifyOAuth)
                                     .padding(10)
                                     .width(Fill)
                                     .style(move |_, s| input_style(scheme, g, s)),
-                                motion_button(text("Girişi Başlat").size(12).font(font_bold), scheme, g)
+                                motion_button(text(app.l("Girişi Başlat", "Start Sign-In")).size(12).font(font_bold), scheme, g)
                                     .variant(ButtonVariant::Primary)
                                     .padding([10, 18])
                                     .radius(999.0)
@@ -711,14 +712,21 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
                     Element::from(Space::new().height(Length::Fixed(0.0)))
                 },
                 row![
-                    text_input("Herkese açık playlist linki: https://open.spotify.com/playlist/...", &app.spotify_import_input)
+                    text_input(
+                        app.l("Herkese açık playlist linki: https://open.spotify.com/playlist/...", "Public playlist URL: https://open.spotify.com/playlist/..."),
+                        &app.spotify_import_input,
+                    )
                         .on_input(Message::SpotifyImportInputChanged)
                         .on_submit(Message::ImportSpotifyPlaylist)
                         .padding(10)
                         .width(Fill)
                         .style(move |_, s| input_style(scheme, g, s)),
                     motion_button(
-                        text(if app.importing_spotify { "Aktarılıyor..." } else { "Linkten Aktar" })
+                        text(if app.importing_spotify {
+                            app.l("Aktarılıyor...", "Importing...")
+                        } else {
+                            app.l("Linkten Aktar", "Import URL")
+                        })
                             .size(13)
                             .font(font_bold),
                         scheme,
@@ -760,28 +768,28 @@ fn settings_lyrics(app: &LumifyApp) -> Element<'_, Message> {
     column![
         section_card(
             app,
-            "Şarkı Sözleri Paneli & Çeviri",
+            app.l("Şarkı Sözleri Paneli & Çeviri", "Lyrics Panel & Translation"),
             column![
                 toggler(app.settings.lyrics_panel_open)
-                    .label("Sağ Şarkı Sözleri Yan Panelini Göster")
+                    .label(app.l("Sağ Şarkı Sözleri Yan Panelini Göster", "Show Right Lyrics Side Panel"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(|_| Message::ToggleLyricsPanel),
                 toggler(app.settings.lyrics_blur_inactive)
-                    .label("Arkada Kalan Sözleri Hafifçe Bulanıklaştır")
+                    .label(app.l("Arkada Kalan Sözleri Hafifçe Bulanıklaştır", "Softly Blur Inactive Lyrics"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleLyricsBlur),
                 toggler(app.settings.lyrics_translate_enabled)
-                    .label("Şarkı Sözlerini Otomatik Çevir")
+                    .label(app.l("Şarkı Sözlerini Otomatik Çevir", "Auto-Translate Lyrics"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(|_| Message::ToggleLyricsTranslate),
-                text("Çeviri Hedef Dili (fare tekerleğiyle kaydır):")
+                text(app.l("Çeviri Hedef Dili (fare tekerleğiyle kaydır):", "Translation Target Language (scroll with mouse wheel):"))
                     .size(12)
                     .font(font)
                     .color(to_iced(scheme.on_surface_variant)),
                 horizontal_wheel_row(lang_row),
                 slider_row(
                     app,
-                    "Senkron Ofseti (ms)",
+                    app.l("Senkron Ofseti (ms)", "Sync Offset (ms)"),
                     app.settings.lyrics_offset_ms as f32,
                     -2000.0..=2000.0,
                     |v| Message::SetLyricsOffset(v.round() as i32),
@@ -806,18 +814,18 @@ fn settings_performance(app: &LumifyApp) -> Element<'_, Message> {
     column![
         section_card(
             app,
-            "Animasyon & Fizik Motoru",
+            app.l("Animasyon & Fizik Motoru", "Animation & Physics Engine"),
             column![
                 toggler(cfg.waterfall_transitions)
-                    .label("Şelale Sekme Geçiş Animasyonu")
+                    .label(app.l("Şelale Sekme Geçiş Animasyonu", "Waterfall Tab Transition"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleWaterfall),
                 toggler(cfg.smooth_scrolling)
-                    .label("Yumuşak Kaydırma & Fade Geçişleri")
+                    .label(app.l("Yumuşak Kaydırma & Fade Geçişleri", "Smooth Scrolling & Fade Transitions"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleSmoothScroll),
                 toggler(cfg.sakura_petals)
-                    .label("Dökülen Sakura Yaprakları Efekti")
+                    .label(app.l("Dökülen Sakura Yaprakları Efekti", "Falling Sakura Petals Effect"))
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleSakuraPetals),
                 slider_row(app, tr.animation_feel, cfg.animation_intensity, 0.4..=1.6, Message::SetAnimationIntensity),
@@ -857,7 +865,10 @@ fn settings_performance(app: &LumifyApp) -> Element<'_, Message> {
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
-                text("Tam Mod: GPU hızlandırma, Liquid Glass ve akıcı fizik. Ultra-Lite Mod: ~50 MB RAM, yalnızca hafif arayüz animasyonları.")
+                text(app.l(
+                    "Tam Mod: GPU hızlandırma, Liquid Glass ve akıcı fizik. Ultra-Lite Mod: ~50 MB RAM, yalnızca hafif arayüz animasyonları.",
+                    "Full Mode: GPU acceleration, Liquid Glass, and fluid physics. Ultra-Lite Mode: ~50–97 MB RAM, CPU-only minimal UI.",
+                ))
                     .size(12)
                     .font(font)
                     .color(to_iced(scheme.on_surface_variant)),
@@ -909,11 +920,11 @@ fn settings_integrations(app: &LumifyApp) -> Element<'_, Message> {
                         .on_toggle(Message::ToggleDiscordEnabled),
                     Space::new().width(Fill),
                     text(if app.discord.is_connected() {
-                        "Discord Bağlı ✓"
+                        app.l("Discord Bağlı ✓", "Discord Connected ✓")
                     } else if app.discord.has_valid_client_id() {
-                        "Şarkı çalınca bağlanır"
+                        app.l("Şarkı çalınca bağlanır", "Connects on playback")
                     } else {
-                        "Discord App ID gerekli"
+                        app.l("Discord App ID gerekli", "Discord App ID required")
                     })
                     .size(12)
                     .font(font_bold)
@@ -928,17 +939,23 @@ fn settings_integrations(app: &LumifyApp) -> Element<'_, Message> {
                     .label(tr.discord_live_lyrics)
                     .style(move |_, s| toggler_style(scheme, s))
                     .on_toggle(Message::ToggleDiscordLyrics),
-                text("Discord'da 'Lumify dinliyor' ve canlı şarkı sözlerinin görünmesi için kendi ücretsiz Discord App ID'ni gir (10 sn):")
+                text(app.l(
+                    "Discord'da 'Lumify dinliyor' ve canlı şarkı sözlerinin görünmesi için kendi ücretsiz Discord App ID'ni gir (10 sn):",
+                    "Optional: enter a custom Discord Application ID (leave blank to use Lumify's built-in Discord ID):",
+                ))
                     .size(12)
                     .font(font)
                     .color(to_iced(scheme.on_surface_variant)),
                 row![
-                    text_input("Discord Application ID (18-19 haneli)", &app.discord_client_id_input)
+                    text_input(
+                        app.l("Discord Application ID (18-19 haneli)", "Discord Application ID (optional)"),
+                        &app.discord_client_id_input,
+                    )
                         .on_input(Message::DiscordClientIdChanged)
                         .padding(9)
                         .width(Fill)
                         .style(move |_, s| input_style(scheme, g, s)),
-                    motion_button(text("Discord Portalı Aç").size(12).font(font_bold), scheme, g)
+                    motion_button(text(app.l("Discord Portalı Aç", "Open Discord Portal")).size(12).font(font_bold), scheme, g)
                         .variant(ButtonVariant::Surface { selected: false })
                         .padding([9, 14])
                         .radius(999.0)
@@ -953,7 +970,11 @@ fn settings_integrations(app: &LumifyApp) -> Element<'_, Message> {
             tr.updates_section,
             row![
                 motion_button(
-                    text(if app.checking_updates { "Kontrol ediliyor..." } else { tr.check_updates })
+                    text(if app.checking_updates {
+                        app.l("Kontrol ediliyor...", "Checking...")
+                    } else {
+                        tr.check_updates
+                    })
                         .size(13)
                         .font(font_bold),
                     scheme,

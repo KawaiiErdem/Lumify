@@ -523,6 +523,14 @@ impl LumifyApp {
         strings(self.language)
     }
 
+    pub fn is_tr(&self) -> bool {
+        self.language == Language::Tr
+    }
+
+    pub fn l<'a>(&self, tr: &'a str, en: &'a str) -> &'a str {
+        if self.is_tr() { tr } else { en }
+    }
+
     pub fn is_lite_effective(&self) -> bool {
         self.is_lite_runtime || self.settings.performance_mode.is_lite()
     }

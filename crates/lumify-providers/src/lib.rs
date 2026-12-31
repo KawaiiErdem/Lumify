@@ -827,6 +827,10 @@ pub async fn ensure_yt_dlp(cache_dir: &Path) -> Result<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
+        let in_data = dir.join("data").join(bin_name);
+        if in_data.is_file() {
+            return Ok(in_data);
+        }
         let bundled = dir.join(bin_name);
         if bundled.is_file() {
             return Ok(bundled);

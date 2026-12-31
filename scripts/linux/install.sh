@@ -8,21 +8,23 @@ DESKTOP_DIR="$HOME/.local/share/applications"
 ICON_256_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
 ICON_512_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
 
-mkdir -p "$APP_DIR" "$BIN_DIR" "$DESKTOP_DIR" "$ICON_256_DIR" "$ICON_512_DIR"
+mkdir -p "$APP_DIR/data" "$BIN_DIR" "$DESKTOP_DIR" "$ICON_256_DIR" "$ICON_512_DIR"
 
 cp "$SCRIPT_DIR/lumify" "$APP_DIR/lumify"
 chmod +x "$APP_DIR/lumify"
 
-if [ -f "$SCRIPT_DIR/yt-dlp" ]; then
-    cp "$SCRIPT_DIR/yt-dlp" "$APP_DIR/yt-dlp"
-    chmod +x "$APP_DIR/yt-dlp"
+if [ -d "$SCRIPT_DIR/data" ]; then
+    cp -r "$SCRIPT_DIR/data/"* "$APP_DIR/data/"
+    if [ -f "$APP_DIR/data/yt-dlp" ]; then
+        chmod +x "$APP_DIR/data/yt-dlp"
+    fi
 fi
 
 ln -sf "$APP_DIR/lumify" "$BIN_DIR/lumify"
 
-if [ -f "$SCRIPT_DIR/lumify-icon.png" ]; then
-    cp "$SCRIPT_DIR/lumify-icon.png" "$ICON_512_DIR/lumify.png"
-    cp "$SCRIPT_DIR/lumify-icon.png" "$ICON_256_DIR/lumify.png"
+if [ -f "$APP_DIR/data/lumify-icon.png" ]; then
+    cp "$APP_DIR/data/lumify-icon.png" "$ICON_512_DIR/lumify.png"
+    cp "$APP_DIR/data/lumify-icon.png" "$ICON_256_DIR/lumify.png"
 fi
 
 cat > "$DESKTOP_DIR/lumify.desktop" <<EOF

@@ -198,7 +198,10 @@ fn view_top_bar(app: &LumifyApp) -> Element<'_, Message> {
     let search_bar = container(
         row![
             icon_canvas(IconKind::Search, 17.0, scheme.on_surface_variant),
-            text_input("Ne çalmak istiyorsun? (YouTube Music)", &app.search_query)
+            text_input(
+                app.l("Ne çalmak istiyorsun? (YouTube Music)", "What do you want to play? (YouTube Music)"),
+                &app.search_query,
+            )
                 .on_input(Message::SearchChanged)
                 .on_submit(Message::SubmitOnlineSearch)
                 .padding([8, 6])
@@ -596,7 +599,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
 
     let (title_txt, artist_txt, track_id_opt) = match current {
         Some(t) => (t.title.as_str(), t.artist.as_str(), Some(t.id.clone())),
-        None => ("Şarkı seç", "Lumify", None),
+        None => (app.l("Şarkı seç", "Select a track"), "Lumify", None),
     };
     let liked = track_id_opt
         .as_deref()
@@ -743,7 +746,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
 
     // Lyrics controls bar: Translate + Independent Font cycler + Fullscreen expand
     let lyrics_toolbar = row![
-        text("Şarkı Sözleri")
+        text(app.l("Şarkı Sözleri", "Lyrics"))
             .size(12)
             .font(font_bold)
             .color(to_iced(scheme.on_surface_variant))
@@ -762,9 +765,9 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                 text(if app.translating_lyrics {
                     "..."
                 } else if app.settings.lyrics_translate_enabled {
-                    "Çeviri Açık"
+                    app.l("Çeviri Açık", "Translated")
                 } else {
-                    "Çevir"
+                    app.l("Çevir", "Translate")
                 })
                 .size(11)
                 .font(font_bold),
@@ -998,7 +1001,7 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
             t.cover_path.as_deref(),
             Some(t.id.clone()),
         ),
-        None => ("Lumify", "Dinlemeye hazır", None, None),
+        None => ("Lumify", app.l("Dinlemeye hazır", "Ready to play"), None, None),
     };
 
     let mini_thumb: Element<'_, Message> = if let Some(path) = cover_path {
@@ -1264,10 +1267,10 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
     let left_fg_muted = left_fg.with_alpha(0.76);
 
     let fs_viz_label = match app.fs_viz_mode % 4 {
-        0 => "Efekt: 3-Bant Perde",
-        1 => "Efekt: Spektrum",
-        2 => "Efekt: Aurora Dalga",
-        _ => "Efekt: Sakin",
+        0 => app.l("Efekt: 3-Bant Perde", "Effect: 3-Band Curtain"),
+        1 => app.l("Efekt: Spektrum", "Effect: Spectrum"),
+        2 => app.l("Efekt: Aurora Dalga", "Effect: Aurora Wave"),
+        _ => app.l("Efekt: Sakin", "Effect: Calm"),
     };
 
     // Floating top bar — EVERY button animated with spring scale, morph & crisp Light/Dark hover!
@@ -1275,7 +1278,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
         motion_button(
             row![
                 icon_canvas(IconKind::Back, 16.0, scheme.on_surface),
-                text("Geri").size(13).font(font_bold),
+                text(app.l("Geri", "Back")).size(13).font(font_bold),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -1300,9 +1303,9 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
             .on_press(Message::CycleFsVizMode),
         motion_button(
             text(if app.fullscreen_editor_open {
-                "Kapak Boyutu: Açık"
+                app.l("Kapak Boyutu: Açık", "Cover Size: On")
             } else {
-                "Kapak Boyutu"
+                app.l("Kapak Boyutu", "Cover Size")
             })
             .size(12)
             .font(font_bold),
@@ -1330,11 +1333,11 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
                     }
                 ),
                 text(if app.translating_lyrics {
-                    "Çevriliyor..."
+                    app.l("Çevriliyor...", "Translating...")
                 } else if app.settings.lyrics_translate_enabled {
-                    "Çeviri Açık"
+                    app.l("Çeviri Açık", "Translated")
                 } else {
-                    "Çevir"
+                    app.l("Çevir", "Translate")
                 })
                 .size(12)
                 .font(font_bold),
@@ -1429,7 +1432,7 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
 
     let (title_txt, artist_txt) = match current {
         Some(t) => (t.title.as_str(), t.artist.as_str()),
-        None => ("Lumify", "Dinlemeye hazır"),
+        None => ("Lumify", app.l("Dinlemeye hazır", "Ready to play")),
     };
 
     let progress_ratio = if app.duration_ms > 0 {
@@ -1719,7 +1722,7 @@ fn view_playlist_picker_modal(app: &LumifyApp) -> Element<'_, Message> {
     body = body.push(
         row![
             column![
-                text("Çalma Listesine veya Sıraya Ekle")
+                text(app.l("Çalma Listesine veya Sıraya Ekle", "Add to Playlist or Up Next"))
                     .size(16)
                     .font(font_bold)
                     .color(to_iced(scheme.on_surface)),
@@ -1748,7 +1751,7 @@ fn view_playlist_picker_modal(app: &LumifyApp) -> Element<'_, Message> {
         motion_button(
             row![
                 icon_canvas(IconKind::PlayPause(0.0), 14.0, scheme.on_primary),
-                text("Sıraya Ekle (Sonraki Çalsın)").size(13).font(font_bold),
+                text(app.l("Sıraya Ekle (Sonraki Çalsın)", "Play Next (Up Next)")).size(13).font(font_bold),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -1763,7 +1766,7 @@ fn view_playlist_picker_modal(app: &LumifyApp) -> Element<'_, Message> {
     );
 
     body = body.push(
-        text("Çalma Listelerin")
+        text(app.l("Çalma Listelerin", "Your Playlists"))
             .size(12)
             .font(font_bold)
             .color(to_iced(scheme.on_surface_variant)),
@@ -1771,7 +1774,10 @@ fn view_playlist_picker_modal(app: &LumifyApp) -> Element<'_, Message> {
 
     if app.playlists.is_empty() {
         body = body.push(
-            text("Henüz çalma listen yok. Kitaplık'tan yeni liste oluşturabilirsin.")
+            text(app.l(
+                "Henüz çalma listen yok. Kitaplık'tan yeni liste oluşturabilirsin.",
+                "No playlists yet. Create one from your Library.",
+            ))
                 .size(12)
                 .font(font)
                 .color(to_iced(scheme.on_surface_variant)),

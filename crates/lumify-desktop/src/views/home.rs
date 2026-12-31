@@ -44,9 +44,9 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
 
     // 1. Clean Spotify-style top filter pills (NO AI Mix button on Home — AI Mix lives in Shuffle!)
     let filters = [
-        ("Tümü", HomeFilter::All),
-        ("Müzik", HomeFilter::Music),
-        ("Keşfet", HomeFilter::Discover),
+        (app.l("Tümü", "All"), HomeFilter::All),
+        (app.l("Müzik", "Music"), HomeFilter::Music),
+        (app.l("Keşfet", "Discover"), HomeFilter::Discover),
     ];
     let mut pill_row = Row::new().spacing(8).align_y(Alignment::Center);
     for (label, f) in filters {
@@ -151,11 +151,11 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
 
     let rec_header = row![
         column![
-            text("SON DİNLEMELERİNE GÖRE")
+            text(app.l("SON DİNLEMELERİNE GÖRE", "BASED ON YOUR LISTENING"))
                 .size(10)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface_variant)),
-            text("Bugün senin için önerilenler")
+            text(app.l("Bugün senin için önerilenler", "Made for you today"))
                 .size(21)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface)),
@@ -179,9 +179,9 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
     if rec_source.is_empty() {
         sections = sections.push(waterfall_item(
             text(if app.searching_online {
-                "Senin için müzikler hazırlanıyor..."
+                app.l("Senin için müzikler hazırlanıyor...", "Preparing picks for you...")
             } else {
-                "Öneriler yükleniyor..."
+                app.l("Öneriler yükleniyor...", "Loading recommendations...")
             })
             .size(13)
             .font(font)
@@ -205,12 +205,12 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
     // 4. "Keşif Seçkileri" horizontal shelf from discover_tracks
     if !app.discover_tracks.is_empty() {
         let disc_header = row![
-            text("Beğenebileceğin yeni keşifler")
+            text(app.l("Beğenebileceğin yeni keşifler", "Fresh discoveries for you"))
                 .size(20)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface))
                 .width(Fill),
-            motion_button(text("Tümünü Gör").size(12).font(font_bold), scheme, g)
+            motion_button(text(app.l("Tümünü Gör", "See All")).size(12).font(font_bold), scheme, g)
                 .variant(ButtonVariant::Ghost { selected: false })
                 .padding([6, 12])
                 .on_press(Message::SelectTab(NavTab::Discover)),
@@ -238,7 +238,7 @@ pub fn view_home(app: &LumifyApp) -> Element<'_, Message> {
 
     // 5. Active Queue / Track list rows (0% hover scaling!)
     let list_header = row![
-        text("Hızlı Çalma Sırası")
+        text(app.l("Hızlı Çalma Sırası", "Quick Pick Queue"))
             .size(18)
             .font(font_bold)
             .color(to_iced(scheme.on_surface))
@@ -285,11 +285,14 @@ pub fn view_discover(app: &LumifyApp) -> Element<'_, Message> {
 
     col = col.push(waterfall_item(
         column![
-            text("Keşfet")
+            text(app.l("Keşfet", "Discover"))
                 .size(28)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface)),
-            text("YouTube Music üzerinden ruh haline göre yeni resmi şarkılar keşfet.")
+            text(app.l(
+                "YouTube Music üzerinden ruh haline göre yeni resmi şarkılar keşfet.",
+                "Discover official songs by mood powered by YouTube Music.",
+            ))
                 .size(13)
                 .font(font)
                 .color(to_iced(scheme.on_surface_variant)),
@@ -386,7 +389,7 @@ pub fn view_discover(app: &LumifyApp) -> Element<'_, Message> {
     // Live discovered tracks
     if app.searching_online {
         col = col.push(waterfall_item(
-            text("Yeni şarkılar keşfediliyor...")
+            text(app.l("Yeni şarkılar keşfediliyor...", "Discovering new tracks..."))
                 .size(14)
                 .font(font)
                 .color(to_iced(scheme.primary)),
@@ -452,7 +455,7 @@ fn view_search_results(app: &LumifyApp) -> Element<'_, Message> {
 
     if app.searching_online {
         col = col.push(
-            text("Çevrimiçi aranıyor...")
+            text(app.l("Çevrimiçi aranıyor...", "Searching online..."))
                 .size(14)
                 .font(font)
                 .color(to_iced(scheme.primary)),
@@ -620,7 +623,7 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
         motion_button(
             row![
                 icon_canvas(IconKind::Plus, 13.0, scheme.on_surface),
-                text("Oluştur").size(12).font(font_bold),
+                text(app.l("Oluştur", "New")).size(12).font(font_bold),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -637,7 +640,7 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
         .on_press(Message::ToggleCreatePlaylistBox),
         motion_button(
             text(if app.importing_spotify {
-                "Aktarılıyor..."
+                app.l("Aktarılıyor...", "Importing...")
             } else {
                 "Spotify Aktar"
             })
@@ -670,13 +673,13 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
     if app.show_create_playlist {
         let create_bar = container(
             row![
-                text_input("Yeni çalma listesi adı...", &app.new_playlist_name)
+                text_input(app.l("Yeni çalma listesi adı...", "New playlist name..."), &app.new_playlist_name)
                     .on_input(Message::NewPlaylistNameChanged)
                     .on_submit(Message::CreatePlaylist)
                     .padding(10)
                     .width(Fill)
                     .style(move |_, status| input_style(scheme, g, status)),
-                motion_button(text("Oluştur").size(13).font(font_bold), scheme, g)
+                motion_button(text(app.l("Oluştur", "Create")).size(13).font(font_bold), scheme, g)
                     .variant(ButtonVariant::Primary)
                     .padding([10, 20])
                     .radius(999.0)
@@ -695,7 +698,7 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
         let import_bar = container(
             row![
                 text_input(
-                    "Spotify çalma listesi linki: https://open.spotify.com/playlist/...",
+                    app.l("Spotify çalma listesi linki: https://open.spotify.com/playlist/...", "Spotify playlist URL: https://open.spotify.com/playlist/..."),
                     &app.spotify_import_input
                 )
                 .on_input(Message::SpotifyImportInputChanged)
@@ -705,7 +708,7 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                 .style(move |_, status| input_style(scheme, g, status)),
                 motion_button(
                     text(if app.importing_spotify {
-                        "Aktarılıyor..."
+                        app.l("Aktarılıyor...", "Importing...")
                     } else {
                         "Aktar"
                     })
@@ -780,8 +783,8 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
     };
 
     let (eyebrow, hero_title, hero_cover_path) = match app.selected_playlist_id.as_deref() {
-        Some("__liked__") => ("Koleksiyon", "Beğenilen Şarkılar", None),
-        Some("__downloaded__") => ("Çevrimdışı", "İndirilenler", None),
+        Some("__liked__") => (app.l("Koleksiyon", "Collection"), app.l("Beğenilen Şarkılar", "Liked Songs"), None),
+        Some("__downloaded__") => (app.l("Çevrimdışı", "Offline"), app.l("İndirilenler", "Downloads"), None),
         Some(_) => {
             if let Some(pl) = active_custom_pl {
                 let cov = pl.cover_path.clone().or_else(|| {
@@ -789,7 +792,7 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                 });
                 (
                     if pl.description.is_empty() {
-                        "Çalma Listesi"
+                        app.l("Çalma Listesi", "Playlist")
                     } else {
                         pl.description.as_str()
                     },
@@ -797,12 +800,12 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                     cov,
                 )
             } else {
-                ("Kitaplığın", "Tüm Parçalar", None)
+                (app.l("Kitaplığın", "Your Library"), app.l("Tüm Parçalar", "All Tracks"), None)
             }
         }
         None => (
-            "Kitaplığın",
-            "Tüm Parçalar",
+            app.l("Kitaplığın", "Your Library"),
+            app.l("Tüm Parçalar", "All Tracks"),
             all_in_view.iter().find_map(|t| t.cover_path.clone()),
         ),
     };
@@ -1002,13 +1005,15 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
 
         let dl_label = if batch_busy {
             format!(
-                "İndiriliyor ({}/{})",
-                app.playlist_download_done, app.playlist_download_total
+                "{} ({}/{})",
+                app.l("İndiriliyor", "Downloading"),
+                app.playlist_download_done,
+                app.playlist_download_total
             )
         } else if all_downloaded {
-            "Tümü İndirildi".to_string()
+            app.l("Tümü İndirildi", "All Downloaded").to_string()
         } else {
-            "Listeyi İndir".to_string()
+            app.l("Listeyi İndir", "Download Playlist").to_string()
         };
 
         let dl_icon_col = if batch_busy {
@@ -1047,7 +1052,7 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
 
     if let Some(pl) = active_custom_pl {
         action_row = action_row.push(
-            motion_button(text("Kapak Seç").size(12).font(font_bold), scheme, g)
+            motion_button(text(app.l("Kapak Seç", "Set Cover")).size(12).font(font_bold), scheme, g)
                 .variant(ButtonVariant::Surface { selected: false })
                 .padding([8, 14])
                 .radius(999.0)
@@ -1115,12 +1120,12 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface_variant))
                 .width(Length::Fixed(28.0)),
-            text("Başlık")
+            text(app.l("Başlık", "Title"))
                 .size(11)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface_variant))
                 .width(Fill),
-            text("Süre")
+            text(app.l("Süre", "Duration"))
                 .size(11)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface_variant))
@@ -1150,7 +1155,10 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
 
     if shown.is_empty() {
         col = col.push(waterfall_item(
-            text("Bu çalma listesinde henüz şarkı yok. Keşfet'ten, aramadan veya Spotify'dan şarkı ekleyebilirsin.")
+            text(app.l(
+                "Bu çalma listesinde henüz şarkı yok. Keşfet'ten, aramadan veya Spotify'dan şarkı ekleyebilirsin.",
+                "No tracks in this playlist yet. Add songs from Discover, Search, or Spotify.",
+            ))
                 .size(13)
                 .font(font)
                 .color(to_iced(scheme.on_surface_variant)),

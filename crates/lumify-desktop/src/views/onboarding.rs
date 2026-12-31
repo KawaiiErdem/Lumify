@@ -350,7 +350,7 @@ fn step_appearance(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
         ]
         .spacing(10),
         Space::new().height(Length::Fixed(2.0)),
-        text("20 Hazır Renk Paleti (sürükle veya kaydır)")
+        text(app.l("20 Hazır Renk Paleti (sürükle veya kaydır)", "20 Curated Color Palettes (drag or scroll)"))
             .size(12)
             .font(font)
             .color(to_iced(scheme.on_surface_variant)),
@@ -393,7 +393,10 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
                         .size(16)
                         .font(font_bold)
                         .color(to_iced(scheme.on_surface)),
-                    text("Ücretsiz resmi şarkı arama, hızlı akış, çevrimdışı indirme ve Akıllı Karıştırma hazır.")
+                    text(app.l(
+                        "Ücretsiz resmi şarkı arama, hızlı akış, çevrimdışı indirme ve Akıllı Karıştırma hazır.",
+                        "Free official song search, fast streaming, offline downloads, and AI Smart Mix ready.",
+                    ))
                         .size(13)
                         .font(font)
                         .color(to_iced(scheme.on_surface_variant)),
@@ -425,11 +428,14 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
         // Spotify Playlist Importer!
         container(
             column![
-                text("Spotify Çalma Listesini Aktar")
+                text(app.l("Spotify Çalma Listesini Aktar", "Import Spotify Playlist"))
                     .size(15)
                     .font(font_bold)
                     .color(to_iced(scheme.on_surface)),
-                text("Herkese açık bir Spotify çalma listesi bağlantısı yapıştır; Lumify şarkıları otomatik eşleştirsin.")
+                text(app.l(
+                    "Herkese açık bir Spotify çalma listesi bağlantısı yapıştır; Lumify şarkıları otomatik eşleştirsin.",
+                    "Paste a public Spotify playlist URL and Lumify will match tracks automatically.",
+                ))
                     .size(12)
                     .font(font)
                     .color(to_iced(scheme.on_surface_variant)),
@@ -478,7 +484,7 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
                                 app.settings.spotify.username.as_deref().unwrap_or("Hesap")
                             )
                         } else {
-                            "Spotify Hesabı Bağla".to_string()
+                            app.l("Spotify Hesabı Bağla", "Connect Spotify Account").to_string()
                         })
                         .size(15)
                         .font(font_bold)
@@ -499,9 +505,9 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
                     } else {
                         motion_button(
                             text(if app.spotify_auth_busy {
-                                "Tarayıcı bekleniyor..."
+                                app.l("Tarayıcı bekleniyor...", "Waiting for browser...")
                             } else {
-                                "Spotify ile Giriş Yap"
+                                app.l("Spotify ile Giriş Yap", "Sign in with Spotify")
                             })
                             .size(13)
                             .font(font_bold),
@@ -519,26 +525,26 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
                 if app.spotify_guide_open && !app.settings.spotify.connected {
                     Element::from(
                         column![
-                            text("1. Tarayıcıda açılan Spotify Developer sayfasında 'Create app' tıkla.")
+                            text(app.l("1. Tarayıcıda açılan Spotify Developer sayfasında 'Create app' tıkla.", "1. Click 'Create app' on the Spotify Developer page that opens."))
                                 .size(12)
                                 .font(font)
                                 .color(to_iced(scheme.on_surface_variant)),
-                            text(format!("2. Redirect URI kısmına şunu yapıştır: {SPOTIFY_REDIRECT_URI}"))
+                            text(format!("{} {SPOTIFY_REDIRECT_URI}", app.l("2. Redirect URI kısmına şunu yapıştır:", "2. Paste this Redirect URI:")))
                                 .size(12)
                                 .font(font)
                                 .color(to_iced(scheme.primary)),
-                            text("3. Oluşturulan Client ID'yi aşağıya yapıştırıp 'Girişi Başlat'a bas:")
+                            text(app.l("3. Oluşturulan Client ID'yi aşağıya yapıştırıp 'Girişi Başlat'a bas:", "3. Paste your Client ID below and click 'Start Sign-In':"))
                                 .size(12)
                                 .font(font)
                                 .color(to_iced(scheme.on_surface_variant)),
                             row![
-                                text_input("Client ID yapıştır...", &app.spotify_client_id_input)
+                                text_input(app.l("Client ID yapıştır...", "Paste Client ID..."), &app.spotify_client_id_input)
                                     .on_input(Message::SpotifyClientIdChanged)
                                     .on_submit(Message::StartSpotifyOAuth)
                                     .padding(9)
                                     .width(Fill)
                                     .style(move |_, status| input_style(scheme, g, status)),
-                                motion_button(text("Girişi Başlat").size(12).font(font_bold), scheme, g)
+                                motion_button(text(app.l("Girişi Başlat", "Start Sign-In")).size(12).font(font_bold), scheme, g)
                                     .variant(ButtonVariant::Primary)
                                     .padding([9, 16])
                                     .radius(999.0)

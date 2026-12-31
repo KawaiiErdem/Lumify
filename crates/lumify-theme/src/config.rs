@@ -38,15 +38,32 @@ impl ThemeStyle {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Material3 => "Material 3",
-            Self::LiquidGlass => "Liquid Glass",
-            Self::LiquidMaterial => "Liquid Material",
-            Self::Frosted => "Buzlu Cam",
-            Self::MangaPaper => "Manga Kâğıdı",
-            Self::SakuraBlossom => "Sakura Yaprakları",
-            Self::Velvet => "Gece Kadifesi",
-            Self::Custom => "Özel Stil",
+        self.label_localized(false)
+    }
+
+    pub fn label_localized(self, is_tr: bool) -> &'static str {
+        if is_tr {
+            match self {
+                Self::Material3 => "Material 3",
+                Self::LiquidGlass => "Liquid Glass",
+                Self::LiquidMaterial => "Liquid Material",
+                Self::Frosted => "Buzlu Cam",
+                Self::MangaPaper => "Manga Kâğıdı",
+                Self::SakuraBlossom => "Sakura Yaprakları",
+                Self::Velvet => "Gece Kadifesi",
+                Self::Custom => "Özel Stil",
+            }
+        } else {
+            match self {
+                Self::Material3 => "Material 3",
+                Self::LiquidGlass => "Liquid Glass",
+                Self::LiquidMaterial => "Liquid Material",
+                Self::Frosted => "Frosted Glass",
+                Self::MangaPaper => "Manga Paper",
+                Self::SakuraBlossom => "Sakura Petals",
+                Self::Velvet => "Midnight Velvet",
+                Self::Custom => "Custom Style",
+            }
         }
     }
 }
@@ -86,15 +103,32 @@ impl BlurLayout {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::FullCanvas => "Tüm Ekran",
-            Self::CoverHalo => "Kapak Etrafı Hale",
-            Self::DualDiagonal => "Sol Üst + Sağ Kapak",
-            Self::SplitStage => "Bölünmüş Sahne",
-            Self::AmbientFrame => "Kenar Çerçevesi",
-            Self::DockBloom => "Alt Oynatıcı Işığı",
-            Self::DriftingOrbs => "Sürüklenen Bulutlar",
-            Self::CustomAnchor => "Özel Konum (X/Y)",
+        self.label_localized(false)
+    }
+
+    pub fn label_localized(self, is_tr: bool) -> &'static str {
+        if is_tr {
+            match self {
+                Self::FullCanvas => "Tüm Ekran",
+                Self::CoverHalo => "Kapak Etrafı Hale",
+                Self::DualDiagonal => "Sol Üst + Sağ Kapak",
+                Self::SplitStage => "Bölünmüş Sahne",
+                Self::AmbientFrame => "Kenar Çerçevesi",
+                Self::DockBloom => "Alt Oynatıcı Işığı",
+                Self::DriftingOrbs => "Sürüklenen Bulutlar",
+                Self::CustomAnchor => "Özel Konum (X/Y)",
+            }
+        } else {
+            match self {
+                Self::FullCanvas => "Full Canvas",
+                Self::CoverHalo => "Cover Halo",
+                Self::DualDiagonal => "Dual Diagonal",
+                Self::SplitStage => "Split Stage",
+                Self::AmbientFrame => "Ambient Frame",
+                Self::DockBloom => "Dock Bloom",
+                Self::DriftingOrbs => "Drifting Clouds",
+                Self::CustomAnchor => "Custom Anchor (X/Y)",
+            }
         }
     }
 
@@ -253,14 +287,24 @@ pub enum FontChoice {
 
 impl FontChoice {
     pub fn label(&self) -> String {
+        self.label_localized(false)
+    }
+
+    pub fn label_localized(&self, is_tr: bool) -> String {
         match self {
-            Self::Outfit => "Outfit (Varsayılan)".into(),
+            Self::Outfit => if is_tr { "Outfit (Varsayılan)" } else { "Outfit (Default)" }.into(),
             Self::RoundedMplus => "M PLUS Rounded 1c".into(),
             Self::Fredoka => "Fredoka".into(),
-            Self::SystemSans => "Sistem Sans".into(),
+            Self::SystemSans => if is_tr { "Sistem Sans" } else { "System Sans" }.into(),
             Self::SerifEditorial => "Editorial Serif".into(),
-            Self::MonoTechnical => "Teknik Mono".into(),
-            Self::CustomFile { family_name, .. } => format!("Özel: {family_name}"),
+            Self::MonoTechnical => if is_tr { "Teknik Mono" } else { "Technical Mono" }.into(),
+            Self::CustomFile { family_name, .. } => {
+                if is_tr {
+                    format!("Özel: {family_name}")
+                } else {
+                    format!("Custom: {family_name}")
+                }
+            }
         }
     }
 }

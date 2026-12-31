@@ -52,19 +52,19 @@ jobs:
       - name: Build release binary
         run: cargo build --release -p lumify-desktop
 
-      - name: Package Linux archive (binary + yt-dlp + app drawer installer)
+      - name: Package Linux archive (lumify + install.sh + data/)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          mkdir -p dist/lumify
+          mkdir -p dist/lumify/data
           cp target/release/lumify-desktop dist/lumify/lumify
           chmod +x dist/lumify/lumify
-          curl -fSL -o dist/lumify/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
-          chmod +x dist/lumify/yt-dlp
-          cp crates/lumify-desktop/assets/lumify-icon.png dist/lumify/lumify-icon.png
+          curl -fSL -o dist/lumify/data/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+          chmod +x dist/lumify/data/yt-dlp
+          cp crates/lumify-desktop/assets/lumify-icon.png dist/lumify/data/lumify-icon.png
           cp scripts/linux/install.sh dist/lumify/install.sh
           cp scripts/linux/uninstall.sh dist/lumify/uninstall.sh
           chmod +x dist/lumify/install.sh dist/lumify/uninstall.sh
-          cp README.md LICENSE dist/lumify/ 2>/dev/null || true
+          cp README.md LICENSE dist/lumify/data/ 2>/dev/null || true
           tar -czf lumify-linux-x86_64.tar.gz -C dist lumify
 
       - name: Upload Linux artifact
@@ -74,7 +74,7 @@ jobs:
           name: lumify-linux-x86_64
           path: lumify-linux-x86_64.tar.gz
 
-      - name: Package Windows portable zip + Inno Setup installer (with bundled yt-dlp.exe)
+      - name: Package Windows clean zip (Lumify.exe + LumifySetup.exe + data/)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
@@ -84,26 +84,28 @@ jobs:
           } else {
             $ver = $tag.TrimStart("v")
           }
-          New-Item -ItemType Directory -Force -Path dist\lumify | Out-Null
+          New-Item -ItemType Directory -Force -Path dist\lumify\data | Out-Null
           New-Item -ItemType Directory -Force -Path release-out | Out-Null
           Copy-Item target\release\lumify-desktop.exe dist\lumify\Lumify.exe
-          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "dist\lumify\yt-dlp.exe"
-          Copy-Item crates\lumify-desktop\assets\lumify-icon.ico dist\lumify\lumify-icon.ico
-          Copy-Item crates\lumify-desktop\assets\lumify-icon.png dist\lumify\lumify-icon.png
-          if (Test-Path README.md) { Copy-Item README.md dist\lumify\ }
-          if (Test-Path LICENSE) { Copy-Item LICENSE dist\lumify\ }
-          Compress-Archive -Path dist\lumify\* -DestinationPath lumify-windows-x86_64.zip -Force
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "dist\lumify\data\yt-dlp.exe"
+          Copy-Item crates\lumify-desktop\assets\lumify-icon.ico dist\lumify\data\lumify-icon.ico
+          Copy-Item crates\lumify-desktop\assets\lumify-icon.png dist\lumify\data\lumify-icon.png
+          if (Test-Path README.md) { Copy-Item README.md dist\lumify\data\ }
+          if (Test-Path LICENSE) { Copy-Item LICENSE dist\lumify\data\ }
 
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
           & $iscc "/DMyAppVersion=$ver" scripts\windows\lumify.iss
-          if (-not (Test-Path "release-out\Lumify-Setup-v$ver.exe")) {
-            throw "Installer build failed: Lumify-Setup-v$ver.exe not found"
+          if (-not (Test-Path "release-out\LumifySetup.exe")) {
+            throw "Installer build failed: LumifySetup.exe not found"
           }
+          Copy-Item release-out\LumifySetup.exe dist\lumify\LumifySetup.exe
+          Copy-Item release-out\LumifySetup.exe "release-out\Lumify-Setup-v$ver.exe"
+          Compress-Archive -Path dist\lumify\* -DestinationPath lumify-windows-x86_64.zip -Force
 
-      - name: Upload Windows portable & installer artifacts
+      - name: Upload Windows artifacts
         if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:
@@ -124,7 +126,7 @@ jobs:
           merge-multiple: true
 
       - name: List downloaded artifacts
-        run: ls -la artifacts
+        run: find artifacts -maxdepth 3 -ls
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -135,9 +137,9 @@ jobs:
             ## Lumify ${{ github.ref_name }}
 
             ### Downloads
-            - **Windows Installer (Recommended):** `Lumify-Setup-${{ github.ref_name }}.exe` — Start Menu & Desktop shortcut, embedded icon, bundled `yt-dlp.exe` (works out of the box), clean uninstaller, no admin required.
-            - **Windows Portable:** `lumify-windows-x86_64.zip` — extract and run `Lumify.exe` (includes bundled `yt-dlp.exe`).
-            - **Linux (`x86_64`):** `lumify-linux-x86_64.tar.gz` — extract and run `./install.sh` to add Lumify + icon to your app drawer (includes bundled `yt-dlp`), or run `./lumify` directly.
+            - **Windows Installer (Recommended):** `Lumify-Setup-${{ github.ref_name }}.exe` — Start Menu & Desktop shortcut, embedded icon, clean uninstaller, no admin required.
+            - **Windows Zip:** `lumify-windows-x86_64.zip` — contains `Lumify.exe`, `LumifySetup.exe`, and `data/` (helpers & assets tucked cleanly inside `data/`).
+            - **Linux (`x86_64`):** `lumify-linux-x86_64.tar.gz` — contains `lumify`, `install.sh`, `uninstall.sh`, and `data/`.
           files: |
             artifacts/release-out/Lumify-Setup-*.exe
             artifacts/Lumify-Setup-*.exe

@@ -196,6 +196,18 @@ impl AudioEngine {
     }
 }
 
+/// Converts linear UI slider volume (`0.0..=1.0`) to a perceptual logarithmic audio gain.
+/// Makes 20–30% genuinely quiet (great for Discord voice chat) while keeping 100% full volume.
+#[inline]
+fn perceptual_gain(slider: f32) -> f32 {
+    let v = slider.clamp(0.0, 1.0);
+    if v <= 0.002 {
+        0.0
+    } else {
+        v.powf(2.35)
+    }
+}
+
 fn run_audio_thread(
     rx: mpsc::Receiver<AudioCommand>,
     snapshot: Arc<Mutex<AudioSnapshot>>,
@@ -217,7 +229,7 @@ fn run_audio_thread(
         .as_ref()
         .map(|h| Player::connect_new(h.mixer()));
     if let Some(p) = &player {
-        p.set_volume(initial_volume.clamp(0.0, 1.0));
+        p.set_volume(perceptual_gain(initial_volume));
     }
 
     let mut has_active_track = false;
@@ -248,7 +260,7 @@ fn run_audio_thread(
 
                     if let Some(p) = &player {
                         p.stop();
-                        p.set_volume(current_volume);
+                        p.set_volume(perceptual_gain(current_volume));
                         if uri == DEMO_SOUNDCHECK_URI {
                             let wav = synthesize_ambient_demo_wav();
                             match Decoder::new_wav(Cursor::new(wav)) {
@@ -374,7 +386,7 @@ fn run_audio_thread(
                             AudioCommand::SetVolume(vol) => {
                                 current_volume = vol.clamp(0.0, 1.0);
                                 if let Some(p) = &player {
-                                    p.set_volume(current_volume);
+                                    p.set_volume(perceptual_gain(current_volume));
                                 }
                             }
                             _ => break,
@@ -398,7 +410,7 @@ fn run_audio_thread(
                             // Clean recovery: reopen current URI, seek the fresh decoder, preserve pause state
                             if let Some(uri) = current_uri.clone() {
                                 p.stop();
-                                p.set_volume(current_volume);
+                                p.set_volume(perceptual_gain(current_volume));
                                 bands.clear();
                                 if uri == DEMO_SOUNDCHECK_URI {
                                     let wav = synthesize_ambient_demo_wav();
@@ -436,7 +448,7 @@ fn run_audio_thread(
                 AudioCommand::SetVolume(vol) => {
                     current_volume = vol.clamp(0.0, 1.0);
                     if let Some(p) = &player {
-                        p.set_volume(current_volume);
+                        p.set_volume(perceptual_gain(current_volume));
                     }
                 }
             },

@@ -133,6 +133,37 @@ pub struct ColorPalettePreset {
     pub tertiary_hex: &'static str,
 }
 
+impl ColorPalettePreset {
+    pub fn name_localized(&self, is_tr: bool) -> &'static str {
+        if is_tr {
+            return self.name;
+        }
+        match self.id {
+            "sakura" => "Sakura",
+            "peach" => "Peach Cloud",
+            "lavender" => "Lavender Mist",
+            "matcha" => "Matcha Leaf",
+            "sky" => "Sky Blue",
+            "terracotta" => "Terracotta",
+            "amber" => "Amber Vinyl",
+            "dusty_rose" => "Dusty Rose",
+            "sage" => "Sage",
+            "cobalt" => "Cobalt Night",
+            "cream" => "Cream Vanilla",
+            "mint" => "Mint Ice",
+            "plum" => "Velvet Plum",
+            "coral" => "Coral",
+            "yuzu" => "Yuzu Blossom",
+            "teal" => "Ocean Teal",
+            "berry" => "Berry",
+            "pine" => "Pine Forest",
+            "slate" => "Slate Gray",
+            "mono" => "Pure Mono",
+            _ => self.name,
+        }
+    }
+}
+
 /// 20 curated color palettes independent of surface theme.
 /// Index 0 is Sakura — Lumi's signature primary color.
 pub const COLOR_PALETTES: &[ColorPalettePreset] = &[
