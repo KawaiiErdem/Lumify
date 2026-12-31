@@ -918,7 +918,7 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
     ));
     wf += 1;
 
-    // 3. Spotify-Style Action Bar: Big Primary Play Button + Shuffle + Cover Picker + Delete + Inline Filter!
+    // 3. Spotify-Style Action Bar: Big Play + Shuffle + Listeyi İndir + Cover Picker + Delete + Inline Filter!
     let mut action_row = Row::new().spacing(10).align_y(Alignment::Center).width(Fill);
     action_row = action_row.push(
         motion_button(
@@ -954,6 +954,60 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
         .intensity(cfg.animation_intensity)
         .on_press(Message::ToggleShuffle),
     );
+
+    if app.selected_playlist_id.as_deref() != Some("__downloaded__") && !all_in_view.is_empty() {
+        let pending_dl = all_in_view
+            .iter()
+            .filter(|t| t.source_uri != "lumify://demo-soundcheck" && !t.is_downloaded)
+            .count();
+        let batch_busy = app.playlist_download_total > 0
+            && app.playlist_download_done < app.playlist_download_total;
+        let all_downloaded = pending_dl == 0 && !batch_busy;
+
+        let dl_label = if batch_busy {
+            format!(
+                "İndiriliyor ({}/{})",
+                app.playlist_download_done, app.playlist_download_total
+            )
+        } else if all_downloaded {
+            "Tümü İndirildi".to_string()
+        } else {
+            "Listeyi İndir".to_string()
+        };
+
+        let dl_icon_col = if batch_busy {
+            scheme.on_primary
+        } else if all_downloaded {
+            scheme.primary
+        } else {
+            scheme.on_surface
+        };
+
+        action_row = action_row.push(
+            motion_button(
+                row![
+                    icon_canvas(IconKind::Download(all_downloaded), 15.0, dl_icon_col),
+                    text(dl_label).size(12).font(font_bold),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                scheme,
+                g,
+            )
+            .variant(if batch_busy {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Surface {
+                    selected: all_downloaded,
+                }
+            })
+            .padding([8, 14])
+            .radius(999.0)
+            .morph_to(12.0)
+            .intensity(cfg.animation_intensity)
+            .on_press(Message::DownloadCurrentPlaylist),
+        );
+    }
 
     if let Some(pl) = active_custom_pl {
         action_row = action_row.push(

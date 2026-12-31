@@ -23,7 +23,7 @@ pub fn parse_lrc(input: &str) -> Vec<SyncedLyricLine> {
             cursor = &cursor[end_idx + 1..];
         }
 
-        let text = cursor.trim().to_string();
+        let text = strip_inline_word_tags(cursor.trim());
         for ts in timestamps {
             lines.push(SyncedLyricLine {
                 timestamp_ms: ts,
@@ -54,6 +54,36 @@ fn parse_timestamp_ms(tag: &str) -> Option<u64> {
     Some(mins * 60_000 + secs * 1_000 + millis)
 }
 
+/// Strips enhanced LRC inline word timestamps like `<00:12.34>` from display text.
+fn strip_inline_word_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            let mut buf = String::new();
+            let mut closed = false;
+            for inner in chars.by_ref() {
+                if inner == '>' {
+                    closed = true;
+                    break;
+                }
+                buf.push(inner);
+            }
+            if closed && parse_timestamp_ms(&buf).is_some() {
+                continue;
+            }
+            out.push('<');
+            out.push_str(&buf);
+            if closed {
+                out.push('>');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Returns the active lyric index and line for a given playback position in milliseconds.
 pub fn active_line_at(
     lines: &[SyncedLyricLine],
@@ -69,6 +99,381 @@ pub fn active_line_at(
         let active_idx = idx - 1;
         Some((active_idx, &lines[active_idx]))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Sekaipop-Grade Syllable Timing, Continuous Cursor & Parabolic Hop Math
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricToken {
+    pub text: String,
+    pub has_gap: bool,
+    pub is_adlib: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WordSpan {
+    pub from_sec: f32,
+    pub to_sec: f32,
+    pub is_adlib: bool,
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+    )
+}
+
+fn is_kana_or_hangul(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0xAC00..=0xD7AF)
+}
+
+fn is_vowel(c: char) -> bool {
+    matches!(
+        c,
+        'a' | 'e'
+            | 'i'
+            | 'o'
+            | 'u'
+            | 'y'
+            | 'A'
+            | 'E'
+            | 'I'
+            | 'O'
+            | 'U'
+            | 'Y'
+            | 'ı'
+            | 'İ'
+            | 'ö'
+            | 'Ö'
+            | 'ü'
+            | 'Ü'
+            | 'ä'
+            | 'Ä'
+            | 'á'
+            | 'é'
+            | 'í'
+            | 'ó'
+            | 'ú'
+    )
+}
+
+/// Counts approximate vocal syllables in a Latin/Turkish word.
+pub fn latin_syllables(word: &str) -> f32 {
+    let letters: Vec<char> = word.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.is_empty() {
+        return 0.0;
+    }
+    if letters.len() <= 3 {
+        return 1.0;
+    }
+    let mut groups = 0usize;
+    let mut prev_vowel = false;
+    for &ch in &letters {
+        let v = is_vowel(ch);
+        if v && !prev_vowel {
+            groups += 1;
+        }
+        prev_vowel = v;
+    }
+    if groups > 1 && letters.iter().all(|c| c.is_ascii_alphabetic()) {
+        let lower: String = letters.iter().map(|c| c.to_ascii_lowercase()).collect();
+        if (lower.ends_with('e') && !lower.ends_with("le"))
+            || (lower.ends_with("ed") && !lower.ends_with("ted") && !lower.ends_with("ded"))
+        {
+            groups = groups.saturating_sub(1);
+        }
+    }
+    groups.max(1) as f32
+}
+
+/// Estimates sung syllable/timing units for a single token (Latin, Turkish, Japanese, Korean, Chinese).
+pub fn word_units(word: &str) -> f32 {
+    let mut units = 0.0_f32;
+    let mut latin_buf = String::new();
+    let mut digits = 0usize;
+
+    for ch in word.chars() {
+        if is_cjk(ch) {
+            if !latin_buf.is_empty() {
+                units += latin_syllables(&latin_buf);
+                latin_buf.clear();
+            }
+            units += if is_kana_or_hangul(ch) { 1.0 } else { 2.0 };
+        } else if ch.is_alphabetic() {
+            latin_buf.push(ch);
+        } else if ch.is_ascii_digit() {
+            if !latin_buf.is_empty() {
+                units += latin_syllables(&latin_buf);
+                latin_buf.clear();
+            }
+            digits += 1;
+        } else if !latin_buf.is_empty() {
+            units += latin_syllables(&latin_buf);
+            latin_buf.clear();
+        }
+    }
+    if !latin_buf.is_empty() {
+        units += latin_syllables(&latin_buf);
+    }
+    units += digits as f32;
+    units.max(1.0)
+}
+
+/// Tokenizes a lyric line into words while marking parenthesized `(ad libs)` and grouping CJK characters.
+pub fn tokenize_lyric_line(text: &str) -> Vec<LyricToken> {
+    let mut tokens = Vec::new();
+    let mut depth = 0usize;
+    let mut cur = String::new();
+    let mut cur_adlib = false;
+    let mut cur_cjk = false;
+    let mut cjk_count = 0usize;
+    let mut pending_gap = false;
+
+    let flush = |tokens: &mut Vec<LyricToken>,
+                 cur: &mut String,
+                 cur_adlib: bool,
+                 pending_gap: &mut bool| {
+        if !cur.is_empty() {
+            let gap = !tokens.is_empty() && *pending_gap;
+            tokens.push(LyricToken {
+                text: std::mem::take(cur),
+                has_gap: gap,
+                is_adlib: cur_adlib,
+            });
+            *pending_gap = false;
+        }
+    };
+
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            flush(&mut tokens, &mut cur, cur_adlib, &mut pending_gap);
+            cur_cjk = false;
+            cjk_count = 0;
+            pending_gap = true;
+            continue;
+        }
+
+        if ch == '(' || ch == '（' {
+            flush(&mut tokens, &mut cur, cur_adlib, &mut pending_gap);
+            depth += 1;
+            cur_adlib = true;
+            cur_cjk = false;
+            cjk_count = 0;
+            cur.push(ch);
+            continue;
+        }
+
+        if ch == ')' || ch == '）' {
+            cur.push(ch);
+            flush(&mut tokens, &mut cur, cur_adlib, &mut pending_gap);
+            depth = depth.saturating_sub(1);
+            cur_adlib = depth > 0;
+            cur_cjk = false;
+            cjk_count = 0;
+            pending_gap = true;
+            continue;
+        }
+
+        let ch_is_cjk = is_cjk(ch);
+        if ch_is_cjk {
+            if !cur.is_empty() && (!cur_cjk || cjk_count >= 3) {
+                flush(&mut tokens, &mut cur, cur_adlib, &mut pending_gap);
+                cjk_count = 0;
+            }
+            if cur.is_empty() {
+                cur_adlib = depth > 0;
+            }
+            cur.push(ch);
+            cur_cjk = true;
+            cjk_count += 1;
+        } else {
+            if !cur.is_empty() && cur_cjk {
+                flush(&mut tokens, &mut cur, cur_adlib, &mut pending_gap);
+                cjk_count = 0;
+            }
+            if cur.is_empty() {
+                cur_adlib = depth > 0;
+            }
+            cur.push(ch);
+            cur_cjk = false;
+        }
+    }
+    flush(&mut tokens, &mut cur, cur_adlib, &mut pending_gap);
+    tokens
+}
+
+/// Total main vocal syllable units in a lyric line (ignoring parenthesized ad-libs unless all tokens are ad-libs).
+pub fn line_units(text: &str) -> f32 {
+    let tokens = tokenize_lyric_line(text);
+    let main_sum: f32 = tokens
+        .iter()
+        .filter(|t| !t.is_adlib)
+        .map(|t| word_units(&t.text))
+        .sum();
+    if main_sum > 0.0 {
+        main_sum
+    } else {
+        tokens.iter().map(|t| word_units(&t.text)).sum::<f32>().max(1.0)
+    }
+}
+
+/// Learns the song's natural vocal delivery rate (syllables/sec) from median line durations.
+pub fn song_rate(lines: &[SyncedLyricLine]) -> f32 {
+    let mut rates = Vec::new();
+    for i in 0..lines.len().saturating_sub(1) {
+        let room = (lines[i + 1].timestamp_ms.saturating_sub(lines[i].timestamp_ms)) as f32 / 1000.0;
+        if !(0.6..=10.0).contains(&room) {
+            continue;
+        }
+        let u = line_units(&lines[i].text);
+        if u >= 2.0 {
+            rates.push(u / room);
+        }
+    }
+    if rates.is_empty() {
+        return 4.2;
+    }
+    rates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = rates[rates.len() / 2];
+    median.clamp(2.0, 9.0)
+}
+
+/// Realistic duration the singer actually spends singing `text` inside an available `room_secs` window.
+pub fn sung_span(text: &str, room_secs: f32, rate: f32) -> f32 {
+    let room = room_secs.max(0.35);
+    let u = line_units(text);
+    let est = (u / rate.clamp(2.0, 9.0) + 0.25) * 1.22;
+    (room * 0.92).min(est).clamp(0.28, room)
+}
+
+/// Computes syllable-weighted per-word timing spans for a lyric line, matching `sekaipop`'s timing model.
+pub fn compute_word_spans(
+    text: &str,
+    line_start_sec: f32,
+    next_line_sec: f32,
+    rate: f32,
+) -> (Vec<LyricToken>, Vec<WordSpan>) {
+    let tokens = tokenize_lyric_line(text);
+    if tokens.is_empty() {
+        return (tokens, Vec::new());
+    }
+    let room = (next_line_sec - line_start_sec).max(0.35);
+    let span = sung_span(text, room, rate);
+    let last_main = tokens.iter().rposition(|t| !t.is_adlib);
+
+    let weights: Vec<f32> = tokens
+        .iter()
+        .enumerate()
+        .map(|(i, tok)| {
+            let mut w = word_units(&tok.text) + 0.35;
+            if tok.is_adlib {
+                w *= 0.65;
+            }
+            if last_main == Some(i) {
+                w *= 1.3;
+            }
+            w
+        })
+        .collect();
+    let total_w: f32 = weights.iter().sum::<f32>().max(0.01);
+
+    let mut spans = Vec::with_capacity(tokens.len());
+    let mut cursor = line_start_sec;
+    for (tok, w) in tokens.iter().zip(weights.iter()) {
+        let dur = span * (*w / total_w);
+        spans.push(WordSpan {
+            from_sec: cursor,
+            to_sec: cursor + dur,
+            is_adlib: tok.is_adlib,
+        });
+        cursor += dur;
+    }
+    (tokens, spans)
+}
+
+/// Smooth continuous lyric index cursor that begins gliding toward the next line `lead_sec` (default 0.45s) early.
+pub fn lyrics_cursor(lines: &[SyncedLyricLine], t_sec: f32, lead_sec: f32) -> f32 {
+    if lines.is_empty() {
+        return 0.0;
+    }
+    let first_t = lines[0].timestamp_ms as f32 / 1000.0;
+    if t_sec < first_t {
+        return 0.0;
+    }
+    let t_ms = (t_sec.max(0.0) * 1000.0) as u64;
+    let idx = lines.partition_point(|l| l.timestamp_ms <= t_ms);
+    let cur = idx.saturating_sub(1).min(lines.len() - 1);
+    if cur + 1 >= lines.len() {
+        return cur as f32;
+    }
+    let start_t = lines[cur].timestamp_ms as f32 / 1000.0;
+    let next_t = lines[cur + 1].timestamp_ms as f32 / 1000.0;
+    let room = (next_t - start_t).max(0.1);
+    let eff_lead = lead_sec.min(room * 0.45).max(0.05);
+    let climb_start = next_t - eff_lead;
+    if t_sec <= climb_start {
+        cur as f32
+    } else {
+        let u = ((t_sec - climb_start) / eff_lead).clamp(0.0, 1.0);
+        let smooth = u * u * (3.0 - 2.0 * u);
+        cur as f32 + smooth
+    }
+}
+
+/// Returns `(from_word_idx, to_word_idx, hop_progress, hop_arch)` for the bouncing marker over main words.
+pub fn hop_state(spans: &[WordSpan], t_sec: f32) -> Option<(usize, usize, f32, f32)> {
+    let main_indices: Vec<usize> = spans
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (!s.is_adlib).then_some(i))
+        .collect();
+    let indices = if main_indices.is_empty() {
+        (0..spans.len()).collect::<Vec<_>>()
+    } else {
+        main_indices
+    };
+    if indices.is_empty() {
+        return None;
+    }
+
+    let mut pos = 0usize;
+    for (m_idx, &sp_idx) in indices.iter().enumerate() {
+        if t_sec >= spans[sp_idx].from_sec {
+            pos = m_idx;
+        } else {
+            break;
+        }
+    }
+
+    let from_idx = indices[pos];
+    let to_idx = indices.get(pos + 1).copied().unwrap_or(from_idx);
+    let from_t = spans[from_idx].from_sec;
+    let to_t = if to_idx != from_idx {
+        spans[to_idx].from_sec
+    } else {
+        spans[from_idx].to_sec
+    };
+    let dur = (to_t - from_t).max(0.08);
+    let p = ((t_sec - from_t) / dur).clamp(0.0, 1.0);
+    let arch = 4.0 * p * (1.0 - p);
+    Some((from_idx, to_idx, p, arch))
+}
+
+/// Progressive left-to-right fill ratio `[0.0, 1.0]` for a single word span at playback time `t_sec`.
+pub fn word_sung(span: WordSpan, t_sec: f32) -> f32 {
+    let dur = (span.to_sec - span.from_sec).max(0.08);
+    ((t_sec - span.from_sec) / dur).clamp(0.0, 1.0)
+}
+
+/// Landing impulse `[0.0, 1.0]` right when the bouncing marker strikes a word (decays over 220ms).
+pub fn word_hit(span: WordSpan, t_sec: f32) -> f32 {
+    if t_sec < span.from_sec {
+        return 0.0;
+    }
+    (1.0 - (t_sec - span.from_sec) / 0.22).clamp(0.0, 1.0)
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -326,5 +731,33 @@ mod tests {
         let (_, active) = active_line_at(&parsed, 6_000).expect("active line");
         assert_eq!(active.text, "Chorus line");
         assert!(active_line_at(&parsed, 500).is_none());
+    }
+
+    #[test]
+    fn sekaipop_syllables_spans_and_cursor_behave_smoothly() {
+        assert_eq!(latin_syllables("sakura"), 3.0);
+        assert_eq!(latin_syllables("müziğin"), 3.0);
+        assert_eq!(latin_syllables("love"), 1.0);
+
+        let (tokens, spans) = compute_word_spans("You know (yeah) that's right", 10.0, 14.0, 4.2);
+        assert_eq!(tokens.len(), 5);
+        assert!(tokens[2].is_adlib);
+        assert_eq!(spans.len(), 5);
+        assert!(spans[0].from_sec >= 10.0);
+        assert!(spans[4].to_sec <= 14.0);
+
+        let (from_i, to_i, _p, arch) = hop_state(&spans, spans[1].from_sec + 0.05).unwrap();
+        assert_eq!(from_i, 1);
+        assert_eq!(to_i, 3); // skips ad-lib token 2!
+        assert!(arch >= 0.0 && arch <= 1.0);
+
+        let lines = vec![
+            SyncedLyricLine { timestamp_ms: 1_000, text: "Line one".into() },
+            SyncedLyricLine { timestamp_ms: 4_000, text: "Line two".into() },
+        ];
+        assert!((lyrics_cursor(&lines, 2.0, 0.45) - 0.0).abs() < 1e-4);
+        let climbing = lyrics_cursor(&lines, 3.80, 0.45);
+        assert!(climbing > 0.1 && climbing < 0.95);
+        assert!((lyrics_cursor(&lines, 4.1, 0.45) - 1.0).abs() < 1e-4);
     }
 }

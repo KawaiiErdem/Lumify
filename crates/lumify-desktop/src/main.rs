@@ -16,11 +16,12 @@ use lumify_core::{
 };
 use lumify_discord::DiscordPresenceManager;
 use lumify_i18n::Language;
-use lumify_lyrics::{active_line_at, fetch_lrclib, parse_lrc, translate_lyrics};
+use lumify_lyrics::{active_line_at, fetch_lrclib, parse_lrc, song_rate, translate_lyrics};
 use lumify_providers::{
     CURATED_MIXES, DISCOVER_CATEGORIES, authenticate_spotify_pkce, build_recommendation_queries,
     demo_soundcheck_lrc, demo_soundcheck_track, ensure_rounded_cover_sync, fetch_and_cache_cover,
-    import_spotify_playlist, open_url_in_browser, resolve_and_download_audio, search_online,
+    import_spotify_playlist, open_url_in_browser, resolve_and_download_audio,
+    resolve_lazy_track_ytm, search_online,
 };
 use lumify_theme::{
     BackgroundSource, BlurLayout, ColorMode, FontChoice, ThemeConfig, ThemeStyle,
@@ -242,6 +243,32 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         startup_tasks.push(iced::font::load(bytes).map(Message::FontLoaded));
     }
 
+    // Detect Spotify-imported tracks whose cover is missing, unresolved (`ytm-query:`), or stamped
+    // with a shared duplicate playlist cover URL (>= 3 tracks sharing the exact same cover_url),
+    // and queue them for real per-track YouTube Music artwork & URI resolution!
+    let mut url_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for t in &tracks {
+        if let Some(u) = &t.cover_url {
+            *url_counts.entry(u.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut pending_metadata_resolve = Vec::new();
+    for t in &mut tracks {
+        let is_dup_cover = t.id.starts_with("sp:")
+            && t.cover_url
+                .as_ref()
+                .is_some_and(|u| url_counts.get(u).copied().unwrap_or(0) >= 3);
+        let needs_ytm = t.source_uri.starts_with("ytm-query:")
+            || (t.id.starts_with("sp:") && (t.cover_path.is_none() || is_dup_cover));
+        if needs_ytm {
+            if is_dup_cover || t.source_uri.starts_with("ytm-query:") {
+                t.cover_path = None;
+                t.cover_url = None;
+            }
+            pending_metadata_resolve.push(t.clone());
+        }
+    }
+
     // Fetch ALL missing cover art for tracks already in SQLite so every single row has its real cover!
     startup_tasks.push(spawn_cover_fetches(&tracks));
 
@@ -286,7 +313,11 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         }
     });
 
-    let app = LumifyApp {
+    let demo_lyrics = parse_lrc(demo_soundcheck_lrc());
+    let demo_rate = song_rate(&demo_lyrics);
+    let demo_focus = vec![0.0; demo_lyrics.len()];
+
+    let mut app = LumifyApp {
         store,
         settings,
         language,
@@ -319,6 +350,12 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         searching_online: true,
         resolving_track_id: None,
         downloading_track_id: None,
+        playlist_download_queue: Vec::new(),
+        playlist_download_done: 0,
+        playlist_download_total: 0,
+        playlist_download_active: 0,
+        pending_metadata_resolve,
+        metadata_resolving_active: 0,
         liked_ids,
         playlists,
         selected_playlist_id: None,
@@ -329,6 +366,7 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         play_request_seq: 0,
         playback_status: PlaybackStatus::Stopped,
         position_ms: 0,
+        smooth_pos_secs: 0.0,
         duration_ms: 28_000,
         pre_mute_volume,
         shuffle_mode,
@@ -350,8 +388,9 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         fullscreen_cover_size: 320.0,
         active_cover_texture: None,
         active_cover_luma: None,
-        lyrics: parse_lrc(demo_soundcheck_lrc()),
-        lyric_focus: vec![0.0; parse_lrc(demo_soundcheck_lrc()).len()],
+        lyrics: demo_lyrics,
+        lyrics_rate: demo_rate,
+        lyric_focus: demo_focus,
         translated_lyrics: Vec::new(),
         translating_lyrics: false,
         active_lyric_index: None,
@@ -368,6 +407,9 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         shader_time: 0.0,
         verify_suite,
     };
+
+    let heal_task = pump_metadata_resolves(&mut app);
+    startup_tasks.push(heal_task);
 
     (app, Task::batch(startup_tasks))
 }
@@ -402,6 +444,14 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
 
             let color_t = (dt * 9.0).clamp(0.0, 1.0);
             app.active_scheme = app.active_scheme.lerp(app.target_scheme, color_t);
+
+            // Monotonic 140 FPS smooth lyric clock (zero jitter, zero accidental jump-back!)
+            if app.playback_status == PlaybackStatus::Playing {
+                let max_sec = (app.duration_ms as f32 / 1000.0).max(1.0) + 0.5;
+                app.smooth_pos_secs = (app.smooth_pos_secs + dt).min(max_sec);
+                let eff_ms = (app.effective_lyric_time_sec() * 1000.0) as u64;
+                app.active_lyric_index = active_line_at(&app.lyrics, eff_ms).map(|(i, _)| i);
+            }
 
             // Smooth continuous per-line lyric focus interpolation (silky line-to-line cross-fade & scale!)
             if app.lyric_focus.len() != app.lyrics.len() {
@@ -651,6 +701,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::SeekToRatio(ratio) => {
             let target_ms = (ratio.clamp(0.0, 1.0) * app.duration_ms as f32) as u64;
             app.position_ms = target_ms;
+            app.smooth_pos_secs = target_ms as f32 / 1000.0;
+            let eff_ms = (app.effective_lyric_time_sec() * 1000.0) as u64;
+            app.active_lyric_index = active_line_at(&app.lyrics, eff_ms).map(|(i, _)| i);
             app.audio.seek(Duration::from_millis(target_ms));
             Task::none()
         }
@@ -764,6 +817,117 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     offline_save: true,
                 },
             )
+        }
+        Message::DownloadCurrentPlaylist => {
+            if app.playlist_download_total > 0
+                && app.playlist_download_done < app.playlist_download_total
+            {
+                return Task::none();
+            }
+            let targets: Vec<Track> = match app.selected_playlist_id.as_deref() {
+                Some("__liked__") => app
+                    .tracks
+                    .iter()
+                    .filter(|t| {
+                        app.is_liked(&t.id)
+                            && t.source_uri != DEMO_SOUNDCHECK_URI
+                            && !t.is_downloaded
+                    })
+                    .cloned()
+                    .collect(),
+                Some("__downloaded__") => Vec::new(),
+                Some(pid) => app
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .map(|pl| {
+                        pl.track_ids
+                            .iter()
+                            .filter_map(|tid| app.tracks.iter().find(|t| &t.id == tid))
+                            .filter(|t| t.source_uri != DEMO_SOUNDCHECK_URI && !t.is_downloaded)
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                None => app
+                    .tracks
+                    .iter()
+                    .filter(|t| t.source_uri != DEMO_SOUNDCHECK_URI && !t.is_downloaded)
+                    .cloned()
+                    .collect(),
+            };
+            if targets.is_empty() {
+                return Task::none();
+            }
+            app.playlist_download_total = targets.len();
+            app.playlist_download_done = 0;
+            app.playlist_download_active = 0;
+            app.playlist_download_queue = targets;
+            app.springs.press_pulse.impulse(6.5);
+            pump_playlist_downloads(app)
+        }
+        Message::PlaylistTrackDownloaded { track_id, ok } => {
+            app.playlist_download_active = app.playlist_download_active.saturating_sub(1);
+            app.playlist_download_done = app.playlist_download_done.saturating_add(1);
+            if ok {
+                let mut updated_track: Option<Track> = None;
+                for list in [
+                    &mut app.tracks,
+                    &mut app.recommended_tracks,
+                    &mut app.discover_tracks,
+                    &mut app.search_results,
+                ] {
+                    if let Some(existing) = list.iter_mut().find(|x| x.id == track_id) {
+                        existing.is_downloaded = true;
+                        if updated_track.is_none() {
+                            updated_track = Some(existing.clone());
+                        }
+                    }
+                }
+                if let (Some(st), Some(tr)) = (app.store.as_mut(), updated_track) {
+                    let _ = st.upsert_tracks(&[tr]);
+                }
+            }
+            let next_task = pump_playlist_downloads(app);
+            if app.playlist_download_active == 0 && app.playlist_download_queue.is_empty() {
+                app.playlist_download_total = 0;
+                app.playlist_download_done = 0;
+            }
+            next_task
+        }
+        Message::TrackMetadataResolved(opt) => {
+            app.metadata_resolving_active = app.metadata_resolving_active.saturating_sub(1);
+            if let Some(resolved) = opt {
+                if let Some(existing) = app.tracks.iter_mut().find(|x| x.id == resolved.id) {
+                    existing.source_uri = resolved.source_uri.clone();
+                    existing.duration_ms = resolved.duration_ms;
+                    existing.cover_url = resolved.cover_url.clone();
+                    existing.cover_path = resolved.cover_path.clone();
+                }
+                if let Some(st) = app.store.as_mut() {
+                    let _ = st.upsert_tracks(&[resolved.clone()]);
+                }
+                if app.current_track().is_some_and(|c| c.id == resolved.id)
+                    && let Some(path) = &resolved.cover_path
+                {
+                    app.active_cover_luma = image_average_luma(PathBuf::from(path).as_path());
+                    if !app.is_lite_effective() {
+                        app.wallpaper_version += 1;
+                        app.active_cover_texture = load_wallpaper_texture(
+                            PathBuf::from(path).as_path(),
+                            app.wallpaper_version,
+                        )
+                        .ok();
+                    }
+                    if app.theme_cfg.dynamic_color_mode
+                        && let Some(hex) = extract_dominant_color_hex(PathBuf::from(path).as_path())
+                    {
+                        app.dynamic_seed_hex = Some(hex);
+                        apply_theme_targets(app);
+                    }
+                }
+            }
+            pump_metadata_resolves(app)
         }
         Message::TrackAudioResolved {
             request_seq,
@@ -1072,6 +1236,13 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     app.show_spotify_import = false;
 
                     let mut tasks = vec![spawn_cover_fetches(&tracks)];
+                    // Queue all remaining lazy Spotify tracks (9..N) for parallel YouTube Music cover & URI resolution!
+                    for t in &tracks {
+                        if t.source_uri.starts_with("ytm-query:") || t.cover_url.is_none() {
+                            app.pending_metadata_resolve.push(t.clone());
+                        }
+                    }
+                    tasks.push(pump_metadata_resolves(app));
                     if let Some(url) = cover_url {
                         let dir = LumifyStore::default_data_dir().join("covers");
                         let pid = pl_id.clone();
@@ -1386,10 +1557,12 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::LyricsFetched { track_id, lines } => {
             if app.current_track().is_some_and(|t| t.id == track_id) {
+                app.lyrics_rate = song_rate(&lines);
                 app.lyric_focus = vec![0.0; lines.len()];
                 app.lyrics = lines;
                 app.translated_lyrics.clear();
-                app.active_lyric_index = None;
+                let eff_ms = (app.effective_lyric_time_sec() * 1000.0) as u64;
+                app.active_lyric_index = active_line_at(&app.lyrics, eff_ms).map(|(i, _)| i);
                 if app.settings.lyrics_translate_enabled && !app.lyrics.is_empty() {
                     return spawn_lyrics_translation(app);
                 }
@@ -1862,12 +2035,14 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
                 }
             }
             app.lyrics = parse_lrc(demo_soundcheck_lrc());
+            app.lyrics_rate = song_rate(&app.lyrics);
             app.lyric_focus = vec![0.0; app.lyrics.len()];
             if app.lyric_focus.len() > 2 {
                 app.lyric_focus[2] = 1.0;
             }
             app.active_lyric_index = Some(2);
             app.position_ms = 10_200;
+            app.smooth_pos_secs = 10.2;
             app.duration_ms = 28_000;
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.stage = 1;
@@ -1966,7 +2141,8 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             apply_theme_targets(app);
             app.active_scheme = app.target_scheme;
             app.fullscreen_editor_open = true;
-            app.position_ms = 11_400;
+            app.position_ms = 11_150;
+            app.smooth_pos_secs = 11.15;
             if let Some(vs) = app.verify_suite.as_mut() {
                 vs.stage = 11;
             }
@@ -2054,6 +2230,7 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
     app.current_track_index = Some(idx);
     app.duration_ms = track.duration_ms;
     app.position_ms = 0;
+    app.smooth_pos_secs = 0.0;
     app.active_lyric_index = None;
     app.translated_lyrics.clear();
     app.springs.press_pulse.impulse(8.5);
@@ -2085,6 +2262,7 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
 
     if track.source_uri == DEMO_SOUNDCHECK_URI {
         app.lyrics = parse_lrc(demo_soundcheck_lrc());
+        app.lyrics_rate = song_rate(&app.lyrics);
         app.lyric_focus = vec![0.0; app.lyrics.len()];
         app.audio.play_uri(track.source_uri.clone(), track.duration_ms);
         app.playback_status = PlaybackStatus::Playing;
@@ -2223,6 +2401,53 @@ fn spawn_cover_fetches(tracks: &[Track]) -> Task<Message> {
     Task::batch(tasks)
 }
 
+/// Pumps up to 6 concurrent background YouTube Music metadata & cover art resolvers
+/// so every imported Spotify track gets its real unique album cover & instant stream URI!
+fn pump_metadata_resolves(app: &mut LumifyApp) -> Task<Message> {
+    const MAX_CONCURRENT: usize = 6;
+    let cover_dir = LumifyStore::default_data_dir().join("covers");
+    let mut tasks = Vec::new();
+    while app.metadata_resolving_active < MAX_CONCURRENT
+        && !app.pending_metadata_resolve.is_empty()
+    {
+        let tr = app.pending_metadata_resolve.remove(0);
+        let dir = cover_dir.clone();
+        app.metadata_resolving_active += 1;
+        tasks.push(Task::perform(
+            async move { resolve_lazy_track_ytm(tr, &dir).await },
+            Message::TrackMetadataResolved,
+        ));
+    }
+    Task::batch(tasks)
+}
+
+/// Pumps up to 2 concurrent offline playlist track downloads in the background.
+fn pump_playlist_downloads(app: &mut LumifyApp) -> Task<Message> {
+    const MAX_CONCURRENT_DL: usize = 2;
+    let cache_dir = LumifyStore::default_data_dir().join("cache");
+    let dl_dir = app.settings.downloads_dir.as_ref().map(PathBuf::from);
+    let mut tasks = Vec::new();
+    while app.playlist_download_active < MAX_CONCURRENT_DL
+        && !app.playlist_download_queue.is_empty()
+    {
+        let tr = app.playlist_download_queue.remove(0);
+        let tid = tr.id.clone();
+        let cdir = cache_dir.clone();
+        let ddir = dl_dir.clone();
+        app.playlist_download_active += 1;
+        tasks.push(Task::perform(
+            async move {
+                let ok = resolve_and_download_audio(&tr, &cdir, ddir.as_deref(), true)
+                    .await
+                    .is_ok();
+                (tid, ok)
+            },
+            |(track_id, ok)| Message::PlaylistTrackDownloaded { track_id, ok },
+        ));
+    }
+    Task::batch(tasks)
+}
+
 fn spawn_lyrics_translation(app: &mut LumifyApp) -> Task<Message> {
     let Some(tid) = app.current_track().map(|t| t.id.clone()) else {
         return Task::none();
@@ -2260,9 +2485,22 @@ fn apply_audio_snapshot(
         if snap.duration_ms > 0 {
             app.duration_ms = snap.duration_ms;
         }
-        let adjusted_pos =
-            (app.position_ms as i64 + app.settings.lyrics_offset_ms as i64).max(0) as u64;
-        app.active_lyric_index = active_line_at(&app.lyrics, adjusted_pos).map(|(i, _)| i);
+        let audio_sec = snap.position_ms as f32 / 1000.0;
+        if snap.status != PlaybackStatus::Playing {
+            app.smooth_pos_secs = audio_sec;
+        } else {
+            // Smooth drift lock: never jump backward on tiny audio jitter, snap only on real seek!
+            let diff = audio_sec - app.smooth_pos_secs;
+            if diff.abs() > 0.65 {
+                app.smooth_pos_secs = audio_sec;
+            } else if diff > 0.04 {
+                app.smooth_pos_secs += diff * 0.28;
+            } else if diff < -0.20 {
+                app.smooth_pos_secs += diff * 0.16;
+            }
+        }
+        let eff_ms = (app.effective_lyric_time_sec() * 1000.0) as u64;
+        app.active_lyric_index = active_line_at(&app.lyrics, eff_ms).map(|(i, _)| i);
     }
     app.springs
         .play_morph

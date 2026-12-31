@@ -255,11 +255,12 @@ pub async fn fetch_spotify_playlist_tracks(
                 .and_then(|u| u.rsplit(':').next())
                 .unwrap_or("")
                 .to_string();
+            // NEVER stamp the playlist's cover onto individual tracks; tracks without per-track art
+            // are resolved in parallel against YouTube Music for their real unique album artwork!
             let item_cover = item
                 .pointer("/image/url")
                 .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .or_else(|| playlist_cover.clone());
+                .map(str::to_string);
             if !title.is_empty() {
                 tracks.push(SpotifyApiTrack {
                     id: if uri_id.is_empty() {
@@ -376,6 +377,49 @@ fn make_lazy_spotify_track(sp: SpotifyApiTrack, pl_name: &str) -> Track {
         is_downloaded: false,
         has_video: false,
     }
+}
+
+/// Resolves a lazy or duplicate-cover Spotify track against official YouTube Music Songs API,
+/// preserving its `track.id` (so playlist references never break) while populating its real
+/// YouTube Music `source_uri`, `duration_ms`, `cover_url`, and freshly downloaded rounded `cover_path`.
+pub async fn resolve_lazy_track_ytm(mut track: Track, cover_cache_dir: &Path) -> Option<Track> {
+    let query = if let Some(q) = track.source_uri.strip_prefix("ytm-query:") {
+        q.trim().to_string()
+    } else if track.artist.is_empty() || track.artist == "Spotify" {
+        track.title.clone()
+    } else {
+        format!("{} {}", track.artist, track.title)
+    };
+    if query.is_empty() {
+        return None;
+    }
+
+    let found = search_online(ProviderKind::YouTubeMusic, &query, 1)
+        .await
+        .ok()?
+        .into_iter()
+        .next()?;
+
+    track.source_uri = found.source_uri;
+    if found.duration_ms > 10_000 {
+        track.duration_ms = found.duration_ms;
+    }
+    track.cover_url = found.cover_url;
+
+    if let Some(url) = track.cover_url.clone() {
+        // Delete any previously cached bogus/duplicate cover PNG for this track ID before saving the real art!
+        let hash = fnv1a_hash(track.id.as_bytes());
+        let stale_r = cover_cache_dir.join(format!("{hash:016x}_r.png"));
+        let stale_old = cover_cache_dir.join(format!("{hash:016x}.png"));
+        let _ = tokio::fs::remove_file(&stale_r).await;
+        let _ = tokio::fs::remove_file(&stale_old).await;
+
+        if let Ok(local_path) = fetch_and_cache_cover(&url, &track.id, cover_cache_dir).await {
+            track.cover_path = Some(local_path);
+        }
+    }
+
+    Some(track)
 }
 
 pub fn describe_providers(spotify_connected: bool) -> Vec<ProviderDescriptor> {

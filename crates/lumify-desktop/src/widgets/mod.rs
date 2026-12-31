@@ -4,7 +4,7 @@ pub mod icons;
 pub mod motion_button;
 
 pub use effects::{
-    blurred_lyric_scaled, bouncing_word_dot, fade_veil, horizontal_wheel_row,
+    blurred_lyric_scaled, fade_veil, horizontal_wheel_row, karaoke_lyric_line,
     manga_paper_overlay, sakura_petals_overlay, scroll_edge_fade, sliding_nav_pill,
     smooth_lyrics_viewport, smooth_vertical_scroll, spinning_logo, waterfall_item,
 };

@@ -139,6 +139,12 @@ pub enum Message {
     ToggleAutoPlaySimilar(bool),
     ToggleLike(String),
     DownloadTrackOffline(Track),
+    DownloadCurrentPlaylist,
+    PlaylistTrackDownloaded {
+        track_id: String,
+        ok: bool,
+    },
+    TrackMetadataResolved(Option<Track>),
     TrackAudioResolved {
         request_seq: u64,
         track: Track,
@@ -399,6 +405,12 @@ pub struct LumifyApp {
     pub searching_online: bool,
     pub resolving_track_id: Option<String>,
     pub downloading_track_id: Option<String>,
+    pub playlist_download_queue: Vec<Track>,
+    pub playlist_download_done: usize,
+    pub playlist_download_total: usize,
+    pub playlist_download_active: usize,
+    pub pending_metadata_resolve: Vec<Track>,
+    pub metadata_resolving_active: usize,
 
     pub liked_ids: Vec<String>,
     pub playlists: Vec<Playlist>,
@@ -411,6 +423,7 @@ pub struct LumifyApp {
     pub play_request_seq: u64,
     pub playback_status: PlaybackStatus,
     pub position_ms: u64,
+    pub smooth_pos_secs: f32,
     pub duration_ms: u64,
     pub pre_mute_volume: f32,
     pub shuffle_mode: ShuffleMode,
@@ -437,6 +450,7 @@ pub struct LumifyApp {
     pub active_cover_luma: Option<f32>,
 
     pub lyrics: Vec<SyncedLyricLine>,
+    pub lyrics_rate: f32,
     pub lyric_focus: Vec<f32>,
     pub translated_lyrics: Vec<String>,
     pub translating_lyrics: bool,
@@ -492,25 +506,21 @@ impl LumifyApp {
         )
     }
 
-    /// Continuous 0.0..=1.0 playback progress across the currently active lyric line
-    /// for driving the bouncing word-by-word karaoke dot!
-    pub fn active_lyric_progress(&self) -> f32 {
-        let Some(idx) = self.active_lyric_index else {
-            return 0.0;
-        };
-        let Some(line) = self.lyrics.get(idx) else {
-            return 0.0;
-        };
-        let adjusted_pos =
-            (self.position_ms as i64 + self.settings.lyrics_offset_ms as i64).max(0) as u64;
-        let start = line.timestamp_ms;
-        let end = self
-            .lyrics
-            .get(idx + 1)
-            .map(|l| l.timestamp_ms)
-            .unwrap_or_else(|| self.duration_ms.max(start + 3600));
-        let span = end.saturating_sub(start).clamp(600, 12_000) as f32;
-        ((adjusted_pos.saturating_sub(start)) as f32 / span).clamp(0.0, 1.0)
+    /// Smooth monotonic playback clock in seconds with user's lyrics offset applied.
+    pub fn effective_lyric_time_sec(&self) -> f32 {
+        (self.smooth_pos_secs + self.settings.lyrics_offset_ms as f32 / 1000.0).max(0.0)
+    }
+
+    /// Continuous floating-point cursor (`sekaipop` style) for buttery upward-gliding lyrics viewport.
+    pub fn lyrics_cursor_value(&self) -> Option<f32> {
+        if self.lyrics.is_empty() {
+            return None;
+        }
+        Some(lumify_lyrics::lyrics_cursor(
+            &self.lyrics,
+            self.effective_lyric_time_sec(),
+            0.45,
+        ))
     }
 
     pub fn lyrics_animating(&self) -> bool {

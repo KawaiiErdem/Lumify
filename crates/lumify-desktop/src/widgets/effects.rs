@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use iced::advanced::graphics::geometry::Renderer as _;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::tree::{self, Tree};
@@ -8,9 +9,10 @@ use iced::border::Radius;
 use iced::gradient::Linear;
 use iced::widget::canvas::{self, Canvas, Geometry, LineCap, LineJoin, Path, Program, Stroke};
 use iced::{
-    Background, Border, Color, Element, Event, Gradient, Length, Point, Radians, Rectangle,
+    Background, Border, Color, Element, Event, Font, Gradient, Length, Point, Radians, Rectangle,
     Renderer, Shadow, Size, Theme, Transformation, Vector, mouse, window,
 };
+use lumify_lyrics::{WordSpan, compute_word_spans, hop_state, word_hit, word_sung};
 use lumify_theme::{MaterialScheme, Rgba};
 
 use crate::style::{is_lite_renderer, to_iced};
@@ -908,111 +910,361 @@ pub fn blurred_lyric_scaled<'a, Message: 'a>(
 }
 
 // ---------------------------------------------------------------------------
-// 8b. Karaoke Bouncing Dot Over Active Lyric Words (Desktop Widget Style!)
+// 8b. Sekaipop-Grade Measured-Word Karaoke Lyric Line (Exact Word Coords + Fill Sweep + Hop!)
 // ---------------------------------------------------------------------------
 
-struct BouncingWordDotProgram {
-    words_weights: Vec<f32>,
-    est_line_px: f32,
-    progress: f32,
+pub struct KaraokeLyricLine<'a, Message> {
+    words: Vec<Element<'a, Message>>,
+    has_gap: Vec<bool>,
+    spans: Vec<WordSpan>,
+    time_sec: f32,
     focus: f32,
-    color: Rgba,
+    font_size: f32,
+    headroom: f32,
+    dim_color: Rgba,
+    lit_color: Rgba,
+    marker_color: Rgba,
 }
 
-impl<Message> Program<Message> for BouncingWordDotProgram {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        if self.focus < 0.04 || self.words_weights.is_empty() {
-            return vec![frame.into_geometry()];
+impl<'a, Message: 'a> KaraokeLyricLine<'a, Message> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        line_text: &str,
+        line_start_sec: f32,
+        next_line_sec: f32,
+        rate: f32,
+        time_sec: f32,
+        focus: f32,
+        font_size: f32,
+        font: Font,
+        headroom: f32,
+        dim_color: Rgba,
+        lit_color: Rgba,
+        marker_color: Rgba,
+    ) -> Self {
+        let (tokens, spans) = compute_word_spans(line_text, line_start_sec, next_line_sec, rate);
+        let mut words = Vec::with_capacity(tokens.len());
+        let mut has_gap = Vec::with_capacity(tokens.len());
+        for tok in tokens {
+            let sz = if tok.is_adlib {
+                (font_size * 0.86).max(11.0)
+            } else {
+                font_size
+            };
+            words.push(
+                iced::widget::text(tok.text)
+                    .size(sz)
+                    .font(font)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .into(),
+            );
+            has_gap.push(tok.has_gap);
         }
-
-        let total_w: f32 = self.words_weights.iter().sum::<f32>().max(1.0);
-        let usable_w = self.est_line_px.min((bounds.width - 14.0).max(24.0)).max(24.0);
-
-        // Compute normalized center X (0..usable_w) of every word
-        let mut centers = Vec::with_capacity(self.words_weights.len());
-        let mut acc = 0.0_f32;
-        for &w in &self.words_weights {
-            let center_norm = (acc + w * 0.5) / total_w;
-            centers.push(6.0 + center_norm * usable_w);
-            acc += w;
+        Self {
+            words,
+            has_gap,
+            spans,
+            time_sec,
+            focus: focus.clamp(0.0, 1.0),
+            font_size,
+            headroom: headroom.max(0.0),
+            dim_color,
+            lit_color,
+            marker_color,
         }
-
-        let t = self.progress.clamp(0.0, 0.9999);
-        // Find active word index + intra-word phase u in [0.0, 1.0)
-        let mut cur_idx = 0usize;
-        let mut acc_t = 0.0_f32;
-        let mut word_u = 0.0_f32;
-        for (i, &w) in self.words_weights.iter().enumerate() {
-            let span = (w / total_w).max(0.001);
-            if t < acc_t + span || i + 1 == self.words_weights.len() {
-                cur_idx = i;
-                word_u = ((t - acc_t) / span).clamp(0.0, 1.0);
-                break;
-            }
-            acc_t += span;
-        }
-
-        // Smooth glide from current word center toward next word center during second half of word,
-        // with a lively parabolic hop arc (`sin(pi * u)`) directly above each word!
-        let x0 = centers[cur_idx];
-        let x1 = centers.get(cur_idx + 1).copied().unwrap_or(x0);
-        let glide_u = word_u * word_u * (3.0 - 2.0 * word_u);
-        let dot_x = x0 + (x1 - x0) * glide_u;
-
-        let base_y = bounds.height - 4.5;
-        let bounce_h = (bounds.height - 8.5).clamp(4.0, 11.0);
-        let hop = (word_u * std::f32::consts::PI).sin().powf(0.82) * bounce_h;
-        let dot_y = base_y - hop;
-
-        let alpha = self.focus.clamp(0.0, 1.0);
-        let r = (4.2 + (1.0 - (hop / bounce_h.max(1.0))) * 0.7) * (0.65 + 0.35 * alpha);
-
-        // Soft glowing aura halo behind the bouncing dot
-        let halo = Path::circle(Point::new(dot_x, dot_y), r * 2.25);
-        frame.fill(&halo, to_iced(self.color.with_alpha(0.30 * alpha)));
-
-        // Crisp luminous dot
-        let dot = Path::circle(Point::new(dot_x, dot_y), r);
-        frame.fill(&dot, to_iced(self.color.with_alpha(0.98 * alpha)));
-
-        vec![frame.into_geometry()]
     }
 }
 
-pub fn bouncing_word_dot<'a, Message: 'a>(
+impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricLine<'a, Message> {
+    fn children(&self) -> Vec<Tree> {
+        self.words.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.words);
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let max_w = limits.max().width.max(40.0);
+        let top_pad = self.headroom * self.focus;
+        let word_gap = (self.font_size * 0.28).max(4.0);
+        // Full marker + halo lane between wrapped rows so Row 2 hops NEVER collide with Row 1 letters!
+        let row_gap = (self.font_size * 0.22 + top_pad * 0.96).max(8.0);
+        let child_limits = layout::Limits::new(Size::ZERO, Size::new(max_w, f32::INFINITY));
+
+        let mut nodes = Vec::with_capacity(self.words.len());
+        let mut cursor_x = 0.0_f32;
+        let mut cursor_y = top_pad;
+        let mut row_h = 0.0_f32;
+
+        for (i, (word, child_tree)) in self
+            .words
+            .iter_mut()
+            .zip(tree.children.iter_mut())
+            .enumerate()
+        {
+            let node = word.as_widget_mut().layout(child_tree, renderer, &child_limits);
+            let sz = node.size();
+            let gap = if i > 0 && self.has_gap.get(i).copied().unwrap_or(true) {
+                word_gap
+            } else {
+                0.0
+            };
+
+            if cursor_x > 0.5 && cursor_x + gap + sz.width > max_w {
+                cursor_x = 0.0;
+                cursor_y += row_h + row_gap;
+                row_h = 0.0;
+            } else if cursor_x > 0.5 {
+                cursor_x += gap;
+            }
+
+            nodes.push(node.move_to(Point::new(cursor_x, cursor_y)));
+            cursor_x += sz.width;
+            row_h = row_h.max(sz.height);
+        }
+
+        let total_h = (cursor_y + row_h + 4.0).max(top_pad + self.font_size * 1.3);
+        layout::Node::with_children(Size::new(max_w, total_h), nodes)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        if bounds.intersection(viewport).is_none() || self.words.is_empty() {
+            return;
+        }
+
+        let word_bounds: Vec<Rectangle> = layout.children().map(|c| c.bounds()).collect();
+        let dim_style = renderer::Style {
+            text_color: to_iced(self.dim_color),
+        };
+        let lit_style = renderer::Style {
+            text_color: to_iced(self.lit_color),
+        };
+
+        // 1. Draw each word with exact measured bounds: dim base + clipped left-to-right sung sweep + subtle landing dip!
+        for (i, ((word, child_tree), child_layout)) in self
+            .words
+            .iter()
+            .zip(tree.children.iter())
+            .zip(layout.children())
+            .enumerate()
+        {
+            let span = self.spans.get(i).copied().unwrap_or(WordSpan {
+                from_sec: 0.0,
+                to_sec: 1.0,
+                is_adlib: false,
+            });
+            let sung = word_sung(span, self.time_sec);
+            let hit = word_hit(span, self.time_sec) * self.focus;
+            // Gentle downward dip on landing (sekaipop Word bounce)
+            let dy = if !span.is_adlib && hit > 0.01 {
+                let bell = (hit * std::f32::consts::PI).sin();
+                bell * 2.2
+            } else {
+                0.0
+            };
+
+            let wb = child_layout.bounds();
+            let draw_base = |r: &mut iced::Renderer| {
+                let adlib_style = if span.is_adlib {
+                    renderer::Style {
+                        text_color: to_iced(self.dim_color.with_alpha(self.dim_color.a * 0.72)),
+                    }
+                } else {
+                    dim_style
+                };
+                word.as_widget().draw(
+                    child_tree,
+                    r,
+                    theme,
+                    &adlib_style,
+                    child_layout,
+                    cursor,
+                    viewport,
+                );
+            };
+
+            if dy.abs() > 0.05 {
+                renderer.with_transformation(Transformation::translate(0.0, dy), draw_base);
+            } else {
+                draw_base(renderer);
+            }
+
+            if sung > 0.005 && self.focus > 0.04 {
+                let lit_rect = Rectangle {
+                    x: wb.x - 1.0,
+                    y: wb.y - 6.0,
+                    width: wb.width * sung + 1.5,
+                    height: wb.height + 14.0,
+                };
+                if let Some(clipped) = lit_rect.intersection(viewport) {
+                    let word_lit_style = if span.is_adlib {
+                        renderer::Style {
+                            text_color: to_iced(
+                                self.lit_color.with_alpha((self.lit_color.a * 0.72).clamp(0.2, 0.9)),
+                            ),
+                        }
+                    } else {
+                        lit_style
+                    };
+                    renderer.with_layer(clipped, |r| {
+                        if dy.abs() > 0.05 {
+                            r.with_transformation(Transformation::translate(0.0, dy), |sub| {
+                                word.as_widget().draw(
+                                    child_tree,
+                                    sub,
+                                    theme,
+                                    &word_lit_style,
+                                    child_layout,
+                                    cursor,
+                                    viewport,
+                                );
+                            });
+                        } else {
+                            word.as_widget().draw(
+                                child_tree,
+                                r,
+                                theme,
+                                &word_lit_style,
+                                child_layout,
+                                cursor,
+                                viewport,
+                            );
+                        }
+                    });
+                }
+            }
+        }
+
+        // 2. Draw rotating luminous bouncing diamond/dot + burst sparkles at EXACT measured word centers!
+        let marker_alpha = (self.focus * self.focus).clamp(0.0, 1.0);
+        if marker_alpha > 0.03
+            && let Some((from_i, to_i, hop_p, arch)) = hop_state(&self.spans, self.time_sec)
+            && let (Some(wa), Some(wb)) = (word_bounds.get(from_i), word_bounds.get(to_i))
+        {
+            let mut frame = canvas::Frame::new(renderer, bounds.size());
+
+            let ax = wa.center_x() - bounds.x;
+            let ay = wa.y - bounds.y;
+            let bx = wb.center_x() - bounds.x;
+            let by = wb.y - bounds.y;
+
+            // Ease-in horizontal travel (`p^2.3`) keeps the marker squarely over the currently
+            // sweeping word while lifting off, then lands DEAD CENTER on the next word right as it lights up!
+            let travel = hop_p.powf(2.3);
+            let mx = ax + (bx - ax) * travel;
+            let base_y = ay + (by - ay) * travel;
+            let hop_h = (self.headroom * self.focus * 0.48).clamp(6.0, 14.5);
+            let my = (base_y - 7.5 - arch * hop_h).max(5.5);
+
+            // Soft 2-layer radial glow aura (NEVER clipped because headroom accommodates full radius!)
+            let r_base = if self.font_size >= 20.0 { 5.4 } else { 4.2 };
+            let scale = 1.0 + 0.24 * arch;
+            let r = r_base * scale;
+
+            frame.fill(
+                &Path::circle(Point::new(mx, my), r * 2.15),
+                to_iced(self.marker_color.with_alpha(0.16 * marker_alpha)),
+            );
+            frame.fill(
+                &Path::circle(Point::new(mx, my), r * 1.45),
+                to_iced(self.marker_color.with_alpha(0.30 * marker_alpha)),
+            );
+
+            // Rotating luminous 4-point rounded star/diamond (signature sekaipop hops!)
+            frame.with_save(|f| {
+                f.translate(Vector::new(mx, my));
+                f.rotate(std::f32::consts::PI * hop_p);
+                let d = r * 1.12;
+                let inner = r * 0.42;
+                let star = Path::new(|b| {
+                    b.move_to(Point::new(0.0, -d));
+                    b.quadratic_curve_to(Point::new(inner, -inner), Point::new(d, 0.0));
+                    b.quadratic_curve_to(Point::new(inner, inner), Point::new(0.0, d));
+                    b.quadratic_curve_to(Point::new(-inner, inner), Point::new(-d, 0.0));
+                    b.quadratic_curve_to(Point::new(-inner, -inner), Point::new(0.0, -d));
+                    b.close();
+                });
+                f.fill(&star, to_iced(self.marker_color.with_alpha(0.98 * marker_alpha)));
+                f.fill(
+                    &Path::circle(Point::ORIGIN, r * 0.36),
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.90 * marker_alpha),
+                );
+            });
+
+            // Subtle burst sparkles when marker strikes the current word
+            if let Some(&cur_span) = self.spans.get(from_i) {
+                let hit = word_hit(cur_span, self.time_sec);
+                if hit > 0.05 {
+                    let spread = (1.0 - hit) * (r_base * 3.0) + r_base * 0.9;
+                    let spark_r = (1.9 * hit).max(0.6);
+                    let spark_a = hit * 0.85 * marker_alpha;
+                    for angle in [-2.45_f32, -1.92, -1.22, -0.68] {
+                        let sx = ax + angle.cos() * spread;
+                        let sy = (ay - 6.0 + angle.sin() * spread).max(2.0);
+                        frame.fill(
+                            &Path::circle(Point::new(sx, sy), spark_r),
+                            to_iced(self.marker_color.with_alpha(spark_a)),
+                        );
+                    }
+                }
+            }
+
+            renderer.with_transformation(Transformation::translate(bounds.x, bounds.y), |r| {
+                r.draw_geometry(frame.into_geometry());
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn karaoke_lyric_line<'a, Message: 'a>(
     line_text: &str,
-    font_px: f32,
-    progress: f32,
+    line_start_sec: f32,
+    next_line_sec: f32,
+    rate: f32,
+    time_sec: f32,
     focus: f32,
-    color: Rgba,
-    strip_height: f32,
+    font_size: f32,
+    font: Font,
+    headroom: f32,
+    dim_color: Rgba,
+    lit_color: Rgba,
+    marker_color: Rgba,
 ) -> Element<'a, Message> {
-    let words: Vec<f32> = line_text
-        .split_whitespace()
-        .map(|w| (w.chars().count() as f32).max(1.5) + 1.2)
-        .collect();
-    let total_chars = line_text.chars().count().max(1) as f32;
-    let est_line_px = total_chars * font_px * 0.53;
-    Canvas::new(BouncingWordDotProgram {
-        words_weights: words,
-        est_line_px,
-        progress,
+    Element::new(KaraokeLyricLine::new(
+        line_text,
+        line_start_sec,
+        next_line_sec,
+        rate,
+        time_sec,
         focus,
-        color,
-    })
-    .width(Length::Fill)
-    .height(Length::Fixed(strip_height))
-    .into()
+        font_size,
+        font,
+        headroom,
+        dim_color,
+        lit_color,
+        marker_color,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1586,13 +1838,14 @@ impl<'a, Message: 'a> From<HorizontalWheelRow<'a, Message>> for Element<'a, Mess
 }
 
 // ---------------------------------------------------------------------------
-// 11. Silky Upward-Gliding Synced Lyrics Viewport (Apple Music style smooth scroll!)
+// 11. Silky Continuous-Cursor Upward-Gliding Synced Lyrics Viewport (Sekaipop Style!)
 // ---------------------------------------------------------------------------
 
 struct LyricsScrollState {
     offset_y: f32,
     target_y: f32,
-    last_active: Option<usize>,
+    last_active_floor: Option<usize>,
+    last_child_count: usize,
     manual_until: Option<Instant>,
     last_tick: Option<Instant>,
 }
@@ -1602,7 +1855,8 @@ impl Default for LyricsScrollState {
         Self {
             offset_y: 0.0,
             target_y: 0.0,
-            last_active: None,
+            last_active_floor: None,
+            last_child_count: 0,
             manual_until: None,
             last_tick: None,
         }
@@ -1611,14 +1865,14 @@ impl Default for LyricsScrollState {
 
 pub struct SmoothLyricsViewport<'a, Message> {
     content: Element<'a, Message>,
-    active_index: Option<usize>,
+    cursor_v: Option<f32>,
 }
 
 impl<'a, Message> SmoothLyricsViewport<'a, Message> {
-    pub fn new(content: impl Into<Element<'a, Message>>, active_index: Option<usize>) -> Self {
+    pub fn new(content: impl Into<Element<'a, Message>>, cursor_v: Option<f32>) -> Self {
         Self {
             content: content.into(),
-            active_index,
+            cursor_v,
         }
     }
 }
@@ -1681,22 +1935,38 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer>
         let max_scroll = (child_layout.bounds().height - bounds.height).max(0.0);
 
         let state = tree.state.downcast_mut::<LyricsScrollState>();
+        let child_nodes: Vec<Rectangle> = child_layout.children().map(|c| c.bounds()).collect();
+        let child_count = child_nodes.len();
+        if child_count != state.last_child_count {
+            state.last_child_count = child_count;
+            state.manual_until = None;
+            state.offset_y = 0.0;
+            state.target_y = 0.0;
+        }
 
-        // When active lyric line advances (or user isn't manually scrolling), glide smoothly upward!
+        // Continuous floating-point cursor glide: smoothly interpolates between floor(cursor_v)
+        // and ceil(cursor_v) 0.45s BEFORE the next line starts (zero stepping or jumpiness!).
         let manual_active = state
             .manual_until
             .is_some_and(|t| t > Instant::now());
-        if self.active_index != state.last_active || !manual_active {
-            if self.active_index != state.last_active {
-                state.last_active = self.active_index;
+        let cur_floor = self.cursor_v.map(|c| c.max(0.0).floor() as usize);
+        if cur_floor != state.last_active_floor || !manual_active {
+            if cur_floor != state.last_active_floor {
+                state.last_active_floor = cur_floor;
                 state.manual_until = None;
             }
-            if let Some(idx) = self.active_index
-                && let Some(active_node) = child_layout.children().nth(idx)
+            if let Some(c) = self.cursor_v
+                && child_count > 0
             {
-                let rel_center_y = active_node.bounds().center_y() - child_layout.bounds().y;
+                let clamped = c.clamp(0.0, (child_count - 1) as f32);
+                let i0 = (clamped.floor() as usize).min(child_count - 1);
+                let i1 = (clamped.ceil() as usize).min(child_count - 1);
+                let frac = (clamped - i0 as f32).clamp(0.0, 1.0);
+                let y0 = child_nodes[i0].center_y() - child_layout.bounds().y;
+                let y1 = child_nodes[i1].center_y() - child_layout.bounds().y;
+                let rel_center_y = y0 + (y1 - y0) * frac;
                 let desired = (rel_center_y - bounds.height * 0.40).clamp(0.0, max_scroll);
-                if (desired - state.target_y).abs() > 0.5 {
+                if (desired - state.target_y).abs() > 0.35 {
                     state.target_y = desired;
                     shell.request_redraw();
                 }
@@ -1724,8 +1994,8 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer>
                 .unwrap_or(1.0 / 60.0);
             let diff = state.target_y - state.offset_y;
             if diff.abs() > 0.25 {
-                // Smooth Apple-Music-style upward glide (silky exponential ease)
-                let factor = 1.0 - (-7.5 * dt).exp();
+                // Smooth sekaipop-style upward glide (silky exponential ease)
+                let factor = 1.0 - (-9.5 * dt).exp();
                 state.offset_y += diff * factor;
                 state.last_tick = Some(*now);
                 shell.request_redraw();
@@ -1844,7 +2114,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer>
 
 pub fn smooth_lyrics_viewport<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
-    active_index: Option<usize>,
+    cursor_v: Option<f32>,
 ) -> Element<'a, Message> {
-    Element::new(SmoothLyricsViewport::new(content, active_index))
+    Element::new(SmoothLyricsViewport::new(content, cursor_v))
 }

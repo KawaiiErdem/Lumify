@@ -14,9 +14,10 @@ use crate::style::{
 use crate::views::home::{view_discover, view_home, view_library};
 use crate::views::studio::{view_appearance, view_settings};
 use crate::widgets::{
-    ButtonVariant, IconKind, blurred_lyric_scaled, bouncing_word_dot, expanding_slider, fade_veil,
-    icon_canvas, manga_paper_overlay, motion_button, sakura_petals_overlay, scroll_edge_fade,
-    sliding_nav_pill, smooth_lyrics_viewport, smooth_vertical_scroll, spinning_logo,
+    ButtonVariant, IconKind, blurred_lyric_scaled, expanding_slider, fade_veil, icon_canvas,
+    karaoke_lyric_line, manga_paper_overlay, motion_button, sakura_petals_overlay,
+    scroll_edge_fade, sliding_nav_pill, smooth_lyrics_viewport, smooth_vertical_scroll,
+    spinning_logo,
 };
 
 fn effective_glass(app: &LumifyApp) -> f32 {
@@ -827,9 +828,11 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Alignment::Center);
 
-    // Silky continuous per-line focus transitions + unblurred dist==1 nearby lines + bouncing word dot!
+    // Sekaipop-grade measured-word karaoke lines + continuous 0.45s anticipatory cursor glide!
     let active_idx = app.active_lyric_index.unwrap_or(0);
-    let active_prog = app.active_lyric_progress();
+    let lyric_t = app.effective_lyric_time_sec();
+    let lyric_rate = app.lyrics_rate;
+    let total_dur_sec = (app.duration_ms as f32 / 1000.0).max(lyric_t + 4.0);
     let mut lyrics_col = Column::new().spacing(12).width(Fill).padding([76, 10]);
 
     if app.lyrics.is_empty() {
@@ -850,58 +853,75 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
             } else {
                 match dist {
                     0 => (0.98, 0.0),
-                    1 => (0.70, 0.0),
+                    1 => (0.72, 0.0),
                     2 => (0.44, 0.85),
                     _ => (0.28, 1.45),
                 }
             };
             let blur_r = base_blur * (1.0 - focus);
-            let scale = 1.0 + focus * 0.14;
-            let inactive_col = scheme.on_surface.with_alpha(base_alpha);
-            let active_col = scheme.primary.lerp(scheme.on_surface, 0.25);
-            let line_color = inactive_col.lerp(active_col, focus);
-
-            let mut item_col = Column::new().spacing(2);
-            if focus > 0.05 && app.active_lyric_index == Some(i) {
-                item_col = item_col.push(bouncing_word_dot(
-                    &line.text,
-                    15.5,
-                    active_prog,
-                    focus,
-                    scheme.primary,
-                    14.0,
-                ));
-            }
-            item_col = item_col.push(
-                text(&line.text)
-                    .size(15)
-                    .font(if focus > 0.45 {
-                        lyrics_font_bold
-                    } else {
-                        lyrics_font
-                    }),
-            );
-
-            if app.settings.lyrics_translate_enabled
-                && let Some(tr_line) = app.translated_lyrics.get(i)
-                && !tr_line.is_empty()
-                && tr_line != &line.text
-            {
-                item_col = item_col.push(text(tr_line).size(12).font(lyrics_font));
-            }
-
             let target_ratio = if app.duration_ms > 0 {
                 (line.timestamp_ms as f32 / app.duration_ms as f32).clamp(0.0, 1.0)
             } else {
                 0.0
             };
 
-            let rendered_line = blurred_lyric_scaled(
-                container(item_col).padding([2, 4]).width(Fill),
-                line_color,
-                blur_r,
-                scale,
-            );
+            let rendered_line: Element<'_, Message> = if focus > 0.03 {
+                let start_sec = line.timestamp_ms as f32 / 1000.0;
+                let next_sec = app
+                    .lyrics
+                    .get(i + 1)
+                    .map(|n| n.timestamp_ms as f32 / 1000.0)
+                    .unwrap_or_else(|| total_dur_sec.max(start_sec + 4.0));
+                let dim_col = scheme.on_surface.with_alpha(0.42 + (1.0 - focus) * 0.24);
+                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.16);
+
+                let mut item_col = Column::new().spacing(4).width(Fill);
+                item_col = item_col.push(karaoke_lyric_line(
+                    &line.text,
+                    start_sec,
+                    next_sec,
+                    lyric_rate,
+                    lyric_t,
+                    focus,
+                    15.0 + focus * 1.8,
+                    lyrics_font_bold,
+                    26.0,
+                    dim_col,
+                    lit_col,
+                    scheme.primary,
+                ));
+                if app.settings.lyrics_translate_enabled
+                    && let Some(tr_line) = app.translated_lyrics.get(i)
+                    && !tr_line.is_empty()
+                    && tr_line != &line.text
+                {
+                    item_col = item_col.push(
+                        text(tr_line)
+                            .size(12)
+                            .font(lyrics_font)
+                            .color(to_iced(scheme.on_surface_variant.with_alpha(0.85))),
+                    );
+                }
+                container(item_col).padding([2, 4]).width(Fill).into()
+            } else {
+                let line_color = scheme.on_surface.with_alpha(base_alpha);
+                let mut item_col = Column::new().spacing(2);
+                item_col = item_col.push(text(&line.text).size(15).font(lyrics_font));
+                if app.settings.lyrics_translate_enabled
+                    && let Some(tr_line) = app.translated_lyrics.get(i)
+                    && !tr_line.is_empty()
+                    && tr_line != &line.text
+                {
+                    item_col = item_col.push(text(tr_line).size(12).font(lyrics_font));
+                }
+                blurred_lyric_scaled(
+                    container(item_col).padding([2, 4]).width(Fill),
+                    line_color,
+                    blur_r,
+                    1.0,
+                )
+            };
+
             lyrics_col = lyrics_col.push(
                 mouse_area(rendered_line).on_press(Message::SeekToRatio(target_ratio)),
             );
@@ -915,7 +935,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     };
     let lyrics_box = container(
         stack![
-            smooth_lyrics_viewport(lyrics_col, app.active_lyric_index),
+            smooth_lyrics_viewport(lyrics_col, app.lyrics_cursor_value()),
             scroll_edge_fade(
                 lyrics_fade_col,
                 46.0,
@@ -1647,9 +1667,11 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
         .center_x(Length::Fixed(left_col_w))
         .center_y(Fill);
 
-    // Right column: silky continuous focus interpolation, unblurred dist==1 nearby lines, bouncing word dot!
+    // Right column: Sekaipop-grade measured-word karaoke lines + continuous 0.45s anticipatory cursor glide!
     let active_idx = app.active_lyric_index.unwrap_or(0);
-    let active_prog = app.active_lyric_progress();
+    let lyric_t = app.effective_lyric_time_sec();
+    let lyric_rate = app.lyrics_rate;
+    let total_dur_sec = (app.duration_ms as f32 / 1000.0).max(lyric_t + 4.0);
     let mut fs_lyrics_col = Column::new()
         .spacing(22)
         .width(Fill)
@@ -1680,56 +1702,73 @@ fn view_fullscreen_lyrics(app: &LumifyApp) -> Element<'_, Message> {
                 }
             };
             let blur_r = base_blur * (1.0 - focus);
-            let scale = 1.0 + focus * 0.18;
-            let inactive_col = scheme.on_surface.with_alpha(base_alpha);
-            let active_col = scheme.on_surface;
-            let line_col = inactive_col.lerp(active_col, focus);
-
-            let mut block = Column::new().spacing(4);
-            if focus > 0.05 && app.active_lyric_index == Some(i) {
-                block = block.push(bouncing_word_dot(
-                    &line.text,
-                    22.5,
-                    active_prog,
-                    focus,
-                    scheme.primary,
-                    18.0,
-                ));
-            }
-            block = block.push(
-                text(&line.text)
-                    .size(22)
-                    .font(if focus > 0.45 {
-                        lyrics_font_bold
-                    } else {
-                        lyrics_font
-                    }),
-            );
-
-            if app.settings.lyrics_translate_enabled
-                && let Some(tr_line) = app.translated_lyrics.get(i)
-                && !tr_line.is_empty()
-                && tr_line != &line.text
-            {
-                block = block.push(text(tr_line).size(15).font(lyrics_font));
-            }
-
             let target_ratio = if app.duration_ms > 0 {
                 (line.timestamp_ms as f32 / app.duration_ms as f32).clamp(0.0, 1.0)
             } else {
                 0.0
             };
 
+            let rendered: Element<'_, Message> = if focus > 0.03 {
+                let start_sec = line.timestamp_ms as f32 / 1000.0;
+                let next_sec = app
+                    .lyrics
+                    .get(i + 1)
+                    .map(|n| n.timestamp_ms as f32 / 1000.0)
+                    .unwrap_or_else(|| total_dur_sec.max(start_sec + 4.0));
+                let dim_col = scheme.on_surface.with_alpha(0.40 + (1.0 - focus) * 0.28);
+                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.18);
+
+                let mut block = Column::new().spacing(6).width(Fill);
+                block = block.push(karaoke_lyric_line(
+                    &line.text,
+                    start_sec,
+                    next_sec,
+                    lyric_rate,
+                    lyric_t,
+                    focus,
+                    22.0 + focus * 3.8,
+                    lyrics_font_bold,
+                    34.0,
+                    dim_col,
+                    lit_col,
+                    scheme.primary,
+                ));
+                if app.settings.lyrics_translate_enabled
+                    && let Some(tr_line) = app.translated_lyrics.get(i)
+                    && !tr_line.is_empty()
+                    && tr_line != &line.text
+                {
+                    block = block.push(
+                        text(tr_line)
+                            .size(15)
+                            .font(lyrics_font)
+                            .color(to_iced(scheme.on_surface_variant.with_alpha(0.88))),
+                    );
+                }
+                block.into()
+            } else {
+                let line_col = scheme.on_surface.with_alpha(base_alpha);
+                let mut block = Column::new().spacing(4);
+                block = block.push(text(&line.text).size(22).font(lyrics_font));
+                if app.settings.lyrics_translate_enabled
+                    && let Some(tr_line) = app.translated_lyrics.get(i)
+                    && !tr_line.is_empty()
+                    && tr_line != &line.text
+                {
+                    block = block.push(text(tr_line).size(15).font(lyrics_font));
+                }
+                blurred_lyric_scaled(block, line_col, blur_r, 1.0)
+            };
+
             fs_lyrics_col = fs_lyrics_col.push(
-                mouse_area(blurred_lyric_scaled(block, line_col, blur_r, scale))
-                    .on_press(Message::SeekToRatio(target_ratio)),
+                mouse_area(rendered).on_press(Message::SeekToRatio(target_ratio)),
             );
         }
     }
 
     let right_pane = container(
         stack![
-            smooth_lyrics_viewport(fs_lyrics_col, app.active_lyric_index),
+            smooth_lyrics_viewport(fs_lyrics_col, app.lyrics_cursor_value()),
             scroll_edge_fade(scheme.background, 64.0, 72.0, 0.96, 0.0),
         ]
         .width(Fill)
