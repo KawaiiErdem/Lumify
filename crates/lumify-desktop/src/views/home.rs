@@ -548,32 +548,46 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                 .iter()
                 .find_map(|tid| app.tracks.iter().find(|t| &t.id == tid)?.cover_path.clone())
         });
-        let pill_content: Element<'_, Message> = if let Some(cpath) = mini_cover {
-            row![
-                image(image::Handle::from_path(cpath))
-                    .width(Length::Fixed(18.0))
-                    .height(Length::Fixed(18.0))
-                    .border_radius(5.0)
-                    .content_fit(ContentFit::Cover),
-                text(format!("{} ({})", pl.name, pl.track_ids.len()))
-                    .size(12)
-                    .font(font_bold),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            text(format!("{} ({})", pl.name, pl.track_ids.len()))
-                .size(12)
-                .font(font_bold)
+        let cover_tile: Element<'_, Message> = if let Some(cpath) = mini_cover {
+            image(image::Handle::from_path(cpath))
+                .width(Length::Fixed(38.0))
+                .height(Length::Fixed(38.0))
+                .border_radius(10.0)
+                .content_fit(ContentFit::Cover)
                 .into()
+        } else {
+            let initial = pl
+                .name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "♪".to_string());
+            container(
+                text(initial)
+                    .size(15)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_primary_container)),
+            )
+            .width(Length::Fixed(38.0))
+            .height(Length::Fixed(38.0))
+            .center_x(Length::Fixed(38.0))
+            .center_y(Length::Fixed(38.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(to_iced(scheme.primary_container))),
+                border: Border {
+                    radius: 10.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
         };
         pl_row = pl_row.push(
-            motion_button(pill_content, scheme, g)
+            motion_button(cover_tile, scheme, g)
                 .variant(ButtonVariant::Surface { selected: sel })
-                .padding([6, 13])
-                .radius(999.0)
-                .morph_to(12.0)
+                .padding(3)
+                .radius(13.0)
+                .morph_to(16.0)
                 .intensity(cfg.animation_intensity)
                 .on_press(Message::SelectPlaylist(Some(pl.id.clone()))),
         );

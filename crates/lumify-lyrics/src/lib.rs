@@ -485,6 +485,12 @@ pub fn word_hit(span: WordSpan, t_sec: f32) -> f32 {
 
 #[derive(Debug, serde::Deserialize)]
 struct LrcLibResponse {
+    #[serde(rename = "trackName", default)]
+    track_name: Option<String>,
+    #[serde(rename = "artistName", default)]
+    artist_name: Option<String>,
+    #[serde(default)]
+    instrumental: Option<bool>,
     #[serde(rename = "syncedLyrics")]
     synced_lyrics: Option<String>,
     #[serde(rename = "plainLyrics")]
@@ -493,7 +499,7 @@ struct LrcLibResponse {
 
 fn clean_query_title(raw: &str) -> String {
     let mut s = raw.to_string();
-    // Strip common YouTube noise tags in parentheses/brackets
+    // Strip common YouTube/Spotify edition noise tags
     for noise in [
         "(Official Video)",
         "(Official Audio)",
@@ -505,6 +511,8 @@ fn clean_query_title(raw: &str) -> String {
         "(Lyric Video)",
         "(Slowed)",
         "(Slowed + Reverb)",
+        "(Super Slowed)",
+        "(Ultra Slowed)",
         "(Sped Up)",
         "(Audio)",
         "(HD)",
@@ -519,6 +527,22 @@ fn clean_query_title(raw: &str) -> String {
             s.replace_range(pos..pos + needle.len(), " ");
         }
     }
+    // Strip trailing " - Super Slowed Remix" / " - Slowed" / " - Sped Up" / " - Remix" suffixes
+    if let Some((head, tail)) = s.rsplit_once(" - ") {
+        let tl = tail.to_lowercase();
+        if tl.contains("slowed")
+            || tl.contains("sped up")
+            || tl.contains("reverb")
+            || tl.contains("remix")
+            || tl.contains("nightcore")
+            || tl.contains("instrumental")
+            || tl.contains("extended")
+            || tl.contains("version")
+            || tl.contains("edit")
+        {
+            s = head.to_string();
+        }
+    }
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -529,7 +553,12 @@ fn split_artist_title(raw_title: &str, raw_artist: &str) -> (String, String) {
         .replace("VEVO", "")
         .trim()
         .to_string();
-    if let Some((a, t)) = cleaned_title.split_once(" - ") {
+    let artist_missing = cleaned_artist.is_empty()
+        || cleaned_artist.eq_ignore_ascii_case("YouTube Music")
+        || cleaned_artist.eq_ignore_ascii_case("Unknown");
+    if artist_missing
+        && let Some((a, t)) = cleaned_title.split_once(" - ")
+    {
         let a = a.trim();
         let t = t.trim();
         if !a.is_empty() && !t.is_empty() {
@@ -539,7 +568,44 @@ fn split_artist_title(raw_title: &str, raw_artist: &str) -> (String, String) {
     (cleaned_artist, cleaned_title)
 }
 
+fn norm_tokens(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn candidate_matches(req_title: &str, req_artist: &str, item: &LrcLibResponse) -> bool {
+    if item.instrumental == Some(true) {
+        return false;
+    }
+    let req_t = norm_tokens(req_title);
+    let cand_t = norm_tokens(item.track_name.as_deref().unwrap_or_default());
+    if req_t.is_empty() || cand_t.is_empty() {
+        return false;
+    }
+    let t_hits = req_t.iter().filter(|w| cand_t.contains(w)).count();
+    let t_ratio = t_hits as f32 / req_t.len().max(cand_t.len()) as f32;
+    let exact_title = req_t == cand_t;
+    if t_ratio < 0.60 && !exact_title {
+        return false;
+    }
+    let req_a = norm_tokens(req_artist);
+    let cand_a = norm_tokens(item.artist_name.as_deref().unwrap_or_default());
+    if !req_a.is_empty() && !cand_a.is_empty() {
+        let a_hit = req_a.iter().any(|w| w.len() >= 2 && cand_a.contains(w));
+        if !a_hit && !exact_title {
+            return false;
+        }
+    }
+    true
+}
+
 fn response_to_lines(payload: LrcLibResponse, duration_secs: u64) -> Vec<SyncedLyricLine> {
+    if payload.instrumental == Some(true) {
+        return Vec::new();
+    }
     if let Some(synced) = payload.synced_lyrics {
         let parsed = parse_lrc(&synced);
         if !parsed.is_empty() {
@@ -627,7 +693,8 @@ pub async fn fetch_lrclib(
             && resp.status().is_success()
             && let Ok(mut items) = resp.json::<Vec<LrcLibResponse>>().await
         {
-            // Prefer entries that actually have timestamped syncedLyrics
+            // Keep ONLY genuinely matching non-instrumental entries (never show another song's lyrics!)
+            items.retain(|it| candidate_matches(&title, &artist, it));
             if let Some(pos) = items.iter().position(|it| {
                 it.synced_lyrics
                     .as_deref()

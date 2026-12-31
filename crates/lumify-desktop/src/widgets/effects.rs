@@ -169,6 +169,8 @@ struct LiquidPlayProgram<Message> {
 struct LiquidPlayState {
     hovered: bool,
     pressed: bool,
+    hover_t: f32,
+    press_t: f32,
     load_blend: f32,
 }
 
@@ -184,12 +186,17 @@ impl<Message: Clone> Program<Message> for LiquidPlayProgram<Message> {
     ) -> Option<canvas::Action<Message>> {
         let over = cursor.is_over(bounds);
         state.hovered = over;
+        let target_h = if over { 1.0 } else { 0.0 };
+        let target_p = if state.pressed { 1.0 } else { 0.0 };
         let target_load = if self.is_loading { 1.0 } else { 0.0 };
+        state.hover_t += (target_h - state.hover_t) * 0.24;
+        state.press_t += (target_p - state.press_t) * 0.32;
         state.load_blend += (target_load - state.load_blend) * 0.22;
 
         match event {
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => {
                 state.pressed = true;
+                state.press_t = 1.0;
                 Some(canvas::Action::request_redraw())
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -203,6 +210,16 @@ impl<Message: Clone> Program<Message> for LiquidPlayProgram<Message> {
             }
             iced::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 Some(canvas::Action::request_redraw())
+            }
+            iced::Event::Window(iced::window::Event::RedrawRequested(_)) => {
+                let animating = (target_h - state.hover_t).abs() > 0.01
+                    || (target_p - state.press_t).abs() > 0.01
+                    || (target_load - state.load_blend).abs() > 0.01;
+                if animating {
+                    Some(canvas::Action::request_redraw())
+                } else {
+                    None
+                }
             }
             _ => None,
         }
@@ -233,30 +250,36 @@ impl<Message: Clone> Program<Message> for LiquidPlayProgram<Message> {
         let cx = bounds.width * 0.5;
         let cy = bounds.height * 0.5;
         let base_r = bounds.width.min(bounds.height) * 0.43;
-        let hover_scale = if state.pressed {
-            0.92
-        } else if state.hovered {
-            1.07
-        } else {
-            1.0
-        };
+        let hover_t = if state.hovered { state.hover_t.max(0.65) } else { state.hover_t };
+        let press_t = if state.pressed { state.press_t.max(0.85) } else { state.press_t };
+        let hover_scale = 1.0 + hover_t * 0.075 - press_t * 0.11;
         let load_m = if self.is_loading {
             state.load_blend.max(0.85)
         } else {
             state.load_blend * 0.5
         };
 
-        // Organic liquid-physics rotating metaball silhouette when loading; crisp circle when ready
-        let steps = 48;
+        // Smooth circle <-> rounded-squircle corner morph on hover/press (n: 2.0 -> 4.6),
+        // PLUS organic rotating liquid-physics metaball when buffering!
+        let superellipse_n = 2.0 + hover_t * 1.35 + press_t * 2.1 + self.play_morph * 0.45;
+        let steps = 56;
         let t = self.time;
         let blob = Path::new(|b| {
             for i in 0..=steps {
                 let theta = (i as f32 / steps as f32) * std::f32::consts::TAU;
+                let ct = theta.cos();
+                let st = theta.sin();
+                // Superellipse radius for smooth circle -> soft squircle corner morph
+                let sq_denom = (ct.abs().powf(superellipse_n) + st.abs().powf(superellipse_n))
+                    .powf(1.0 / superellipse_n)
+                    .max(0.001);
+                let sq_r = 1.0 / sq_denom;
                 let lobe3 = (theta * 3.0 + t * 5.2).sin() * 0.13;
                 let lobe4 = (theta * 4.0 - t * 3.7).cos() * 0.075;
                 let breathe = (t * 2.8).sin() * 0.04;
-                let r = base_r * hover_scale * (1.0 + load_m * (lobe3 + lobe4 + breathe));
-                let p = Point::new(cx + theta.cos() * r, cy + theta.sin() * r);
+                let shape_r = sq_r * (1.0 - load_m) + (1.0 + lobe3 + lobe4 + breathe) * load_m;
+                let r = base_r * hover_scale * shape_r;
+                let p = Point::new(cx + ct * r, cy + st * r);
                 if i == 0 {
                     b.move_to(p);
                 } else {
@@ -270,7 +293,7 @@ impl<Message: Clone> Program<Message> for LiquidPlayProgram<Message> {
             let pulse = 0.5 + 0.5 * (t * 3.6).sin();
             self.primary.lerp(self.secondary, pulse * 0.34 * load_m)
         } else {
-            self.primary
+            self.primary.lerp(self.fg, hover_t * 0.08 + press_t * 0.12)
         };
         frame.fill(&blob, to_iced(body_col));
 
