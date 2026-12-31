@@ -2668,7 +2668,6 @@ fn subscription(app: &LumifyApp) -> Subscription<Message> {
         || app.active_scheme != app.target_scheme
         || app.verify_suite.is_some()
         || (!app.is_lite_effective() && app.theme_cfg.sakura_petals)
-        || (!app.is_lite_effective() && app.theme_cfg.blur_motion_speed > 0.01)
         || (!app.is_lite_effective() && app.playback_status == PlaybackStatus::Playing);
 
     if needs_frame_loop {

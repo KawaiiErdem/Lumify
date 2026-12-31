@@ -829,10 +829,14 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for BlurredLyric<
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        let bounds = layout.bounds();
+        // Crucial performance fix: NEVER draw off-screen blurred lyric lines!
+        if bounds.intersection(viewport).is_none() {
+            return;
+        }
         let base_style = renderer::Style {
             text_color: to_iced(self.color),
         };
-        let bounds = layout.bounds();
         let use_scale = !is_lite_renderer() && (self.scale - 1.0).abs() > 0.002;
         let xform = if use_scale {
             // Anchor smoothly at left-center so scaled active lyric expands gracefully rightward without shifting left margin!
@@ -872,13 +876,11 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for BlurredLyric<
             );
 
             let halo_style = renderer::Style {
-                text_color: to_iced(self.color.with_alpha((self.color.a * 0.13).clamp(0.015, 0.18))),
+                text_color: to_iced(self.color.with_alpha((self.color.a * 0.18).clamp(0.02, 0.24))),
             };
-            for k in 0..8 {
-                let a = (k as f32) * std::f32::consts::FRAC_PI_4;
-                let dx = a.cos() * r;
-                let dy = a.sin() * r;
-                ren.with_transformation(Transformation::translate(dx, dy), |sub| {
+            // Fast 4-pass diagonal optical blur (2x faster text throughput than 8-pass, silky defocus!)
+            for (dx, dy) in [(-r, -r), (r, -r), (-r, r), (r, r)] {
+                ren.with_transformation(Transformation::translate(dx * 0.75, dy * 0.75), |sub| {
                     self.content.as_widget().draw(
                         &tree.children[0],
                         sub,

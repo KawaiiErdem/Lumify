@@ -554,6 +554,7 @@ struct EqualizerSource<S> {
     acc_bass: f32,
     acc_mid: f32,
     acc_treble: f32,
+    mono_samples: u32,
     env_bass: f32,
     env_mid: f32,
     env_treble: f32,
@@ -586,6 +587,7 @@ impl<S: Source> EqualizerSource<S> {
             acc_bass: 0.0,
             acc_mid: 0.0,
             acc_treble: 0.0,
+            mono_samples: 0,
             env_bass: 0.0,
             env_mid: 0.0,
             env_treble: 0.0,
@@ -641,7 +643,7 @@ impl<S: Source> Iterator for EqualizerSource<S> {
             sample
         };
 
-        // Real-time 3-band PCM energy extraction on channel 0 (zero allocations!)
+        // Real-time 3-band PCM energy extraction on channel 0 (dedicated mono_samples counter fixes stereo parity!)
         if ch == 0 {
             self.lp_bass += self.alpha_bass * (out - self.lp_bass);
             self.lp_mid += self.alpha_mid * (out - self.lp_mid);
@@ -651,19 +653,21 @@ impl<S: Source> Iterator for EqualizerSource<S> {
             self.acc_bass += bass_s * bass_s;
             self.acc_mid += mid_s * mid_s;
             self.acc_treble += treb_s * treb_s;
+            self.mono_samples += 1;
 
-            if self.sample_counter & 511 == 0 {
-                let n = (512.0 / self.cached_channels as f32).max(1.0);
-                let rms_b = ((self.acc_bass / n).sqrt() * 2.8).clamp(0.0, 1.0);
-                let rms_m = ((self.acc_mid / n).sqrt() * 3.4).clamp(0.0, 1.0);
-                let rms_t = ((self.acc_treble / n).sqrt() * 4.2).clamp(0.0, 1.0);
+            if self.mono_samples >= 256 {
+                let n = self.mono_samples as f32;
+                let rms_b = ((self.acc_bass / n).sqrt() * 3.4).clamp(0.0, 1.0);
+                let rms_m = ((self.acc_mid / n).sqrt() * 4.0).clamp(0.0, 1.0);
+                let rms_t = ((self.acc_treble / n).sqrt() * 5.0).clamp(0.0, 1.0);
                 self.acc_bass = 0.0;
                 self.acc_mid = 0.0;
                 self.acc_treble = 0.0;
+                self.mono_samples = 0;
 
-                // Snappy attack (0.58), smooth natural decay (0.18)
+                // Snappy attack (0.62), smooth natural decay (0.20)
                 let smooth = |env: &mut f32, target: f32| {
-                    let k = if target > *env { 0.58 } else { 0.18 };
+                    let k = if target > *env { 0.62 } else { 0.20 };
                     *env += (target - *env) * k;
                 };
                 smooth(&mut self.env_bass, rms_b);
@@ -777,7 +781,15 @@ mod tests {
         let wav = synthesize_ambient_demo_wav();
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
-        let decoder = Decoder::new_wav(Cursor::new(wav));
-        assert!(decoder.is_ok(), "synthesized WAV should decode cleanly");
+        let decoder = Decoder::new_wav(Cursor::new(wav)).expect("synthesized WAV should decode");
+        let eq = Arc::new(SharedEqState::new(EqSettings::default()));
+        let bands = Arc::new(SharedBands::new());
+        let mut src = EqualizerSource::new(decoder, eq, Arc::clone(&bands));
+        // Consume ~0.25s of stereo audio so the 3-band PCM analyzer populates real bass/mid/treble!
+        for _ in 0..22_050 {
+            let _ = src.next();
+        }
+        let (b, m, t) = bands.load();
+        assert!(b > 0.05 && m > 0.05 && t > 0.01, "expected real stereo PCM bands, got ({b}, {m}, {t})");
     }
 }
