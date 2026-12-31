@@ -667,10 +667,22 @@ pub async fn fetch_lrclib(
         .build()?;
 
     let (artist, title) = split_artist_title(track_name, artist_name);
+    let raw_title = track_name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let has_variant_title = !raw_title.is_empty() && !raw_title.eq_ignore_ascii_case(&title);
 
-    // Strategy 1: Exact /api/get
-    if !title.is_empty() && !artist.is_empty() {
-        let mut params = vec![("track_name", title.as_str()), ("artist_name", artist.as_str())];
+    // Strategy 1: Exact /api/get (prefer raw variant title like "MY JEALOUSY - Slowed" before stripped base title!)
+    let mut exact_titles: Vec<&str> = Vec::new();
+    if has_variant_title {
+        exact_titles.push(raw_title.as_str());
+    }
+    if !title.is_empty() {
+        exact_titles.push(title.as_str());
+    }
+    for req_t in exact_titles {
+        if artist.is_empty() {
+            continue;
+        }
+        let mut params = vec![("track_name", req_t), ("artist_name", artist.as_str())];
         let dur_str = duration_secs.to_string();
         if duration_secs > 10 {
             params.push(("duration", dur_str.as_str()));
@@ -693,12 +705,20 @@ pub async fn fetch_lrclib(
         }
     }
 
-    // Strategy 2: Fuzzy /api/search with "artist title"
-    let queries = if !artist.is_empty() {
-        vec![format!("{artist} {title}"), title.clone()]
-    } else {
-        vec![title.clone()]
-    };
+    // Strategy 2: Fuzzy /api/search — always try the EXACT variant title ("Slowed", "Sped Up", etc.) FIRST
+    // so we grab native slowed/sped-up timestamps instead of stretching the normal-speed entry!
+    let mut queries = Vec::new();
+    if has_variant_title {
+        let variant_q = raw_title.replace(" - ", " ");
+        if !artist.is_empty() {
+            queries.push(format!("{artist} {variant_q}"));
+        }
+        queries.push(variant_q);
+    }
+    if !artist.is_empty() {
+        queries.push(format!("{artist} {title}"));
+    }
+    queries.push(title.clone());
 
     for q in queries {
         if q.trim().is_empty() {
@@ -710,8 +730,11 @@ pub async fn fetch_lrclib(
             && let Ok(mut items) = resp.json::<Vec<LrcLibResponse>>().await
         {
             // Keep ONLY genuinely matching non-instrumental entries (never show another song's lyrics!)
-            items.retain(|it| candidate_matches(&title, &artist, it));
-            // Prefer synced entries whose duration is closest to the playing track (handles slowed/sped-up!)
+            items.retain(|it| {
+                (has_variant_title && candidate_matches(&raw_title, &artist, it))
+                    || candidate_matches(&title, &artist, it)
+            });
+            // Prefer synced entries whose duration matches the playing track (and penalize corrupt timestamps > duration + 12s!)
             if duration_secs > 10 {
                 items.sort_by(|a, b| {
                     let a_sync = a.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -724,8 +747,11 @@ pub async fn fetch_lrclib(
                         .duration
                         .map(|d| (d - duration_secs as f64).abs())
                         .unwrap_or(9999.0);
+                    let a_exact_var = has_variant_title && candidate_matches(&raw_title, &artist, a);
+                    let b_exact_var = has_variant_title && candidate_matches(&raw_title, &artist, b);
                     b_sync
                         .cmp(&a_sync)
+                        .then_with(|| b_exact_var.cmp(&a_exact_var))
                         .then_with(|| a_diff.total_cmp(&b_diff))
                 });
             }
