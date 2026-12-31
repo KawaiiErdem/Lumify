@@ -7,9 +7,9 @@
 **A next-generation, richly animated, ultra-lightweight desktop music streaming & experience app built in 100% Pure Rust.**  
 *by **Lumi Studio***
 
-[![Version](https://img.shields.io/badge/version-v1.0.0-F06B9B?style=for-the-badge)](https://github.com/KawaiiErdem/lumify/releases/tag/v1.0.0)
+[![Version](https://img.shields.io/badge/version-v1.0.1-F06B9B?style=for-the-badge)](https://github.com/KawaiiErdem/Lumify/releases/tag/v1.0.1)
 [![Language](https://img.shields.io/badge/Rust-100%25_Pure-DEA584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Linux_%7C_Windows-7E57C2?style=for-the-badge)](https://github.com/KawaiiErdem/lumify/releases)
+[![Platform](https://img.shields.io/badge/Platform-Linux_%7C_Windows-7E57C2?style=for-the-badge)](https://github.com/KawaiiErdem/Lumify/releases)
 [![License](https://img.shields.io/badge/License-MIT-4ED4B4?style=for-the-badge)](LICENSE)
 
 </div>
@@ -112,15 +112,16 @@ lumify/
 
 ## Download & Build
 
-### Prebuilt Binaries (Linux & Windows)
-Grab the latest release from [GitHub Releases](https://github.com/KawaiiErdem/lumify/releases):
-- **Linux (`x86_64`)**: `lumify-linux-x86_64.tar.gz` → `./lumify` (use `./lumify --lite` for Ultra-Lite Mode)
-- **Windows (`x86_64`)**: `lumify-windows-x86_64.zip` → `Lumify.exe`
+### Prebuilt Binaries & Installers (Linux & Windows)
+Grab the latest release from [GitHub Releases](https://github.com/KawaiiErdem/Lumify/releases):
+- **Windows Installer (Recommended):** `Lumify-Setup-v1.0.1.exe` — installs to `%LocalAppData%\Programs\Lumify` with Start Menu & Desktop shortcuts, embedded icon, bundled `yt-dlp.exe` (zero setup needed), and clean uninstaller.
+- **Windows Portable:** `lumify-windows-x86_64.zip` — extract and run `Lumify.exe` (includes bundled `yt-dlp.exe`).
+- **Linux (`x86_64`):** `lumify-linux-x86_64.tar.gz` — extract and run `./install.sh` to install Lumify, icons, and the app drawer entry (includes bundled `yt-dlp`), or run `./lumify` directly (`./lumify --lite` for Ultra-Lite Mode).
 
 ### Build From Source
 ```bash
-git clone https://github.com/KawaiiErdem/lumify.git
-cd lumify
+git clone https://github.com/KawaiiErdem/Lumify.git
+cd Lumify
 cargo build --release -p lumify-desktop
 ./target/release/lumify-desktop
 ```

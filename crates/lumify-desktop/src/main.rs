@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod media_controls;
 mod shaders;
 mod state;
@@ -1332,6 +1334,11 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     }
                 }
                 Err(err) => {
+                    tracing::warn!("Audio resolution failed for '{}': {err}", track.title);
+                    if !offline_save {
+                        app.playback_status = PlaybackStatus::Stopped;
+                        app.springs.play_morph.set_target(0.0);
+                    }
                     app.notice = Some(err);
                 }
             }

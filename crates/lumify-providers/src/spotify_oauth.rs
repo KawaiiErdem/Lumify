@@ -400,9 +400,13 @@ fn open_system_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
     let status = std::process::Command::new("xdg-open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
+    let status = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(0x0800_0000)
+            .spawn()
+    };
     #[cfg(target_os = "macos")]
     let status = std::process::Command::new("open").arg(url).spawn();
 

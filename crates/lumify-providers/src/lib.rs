@@ -769,8 +769,137 @@ fn save_rounded_cover_png(bytes: &[u8], target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Resolves an online track to a playable local `.m4a` file (either in temporary stream cache
-/// or permanently in the user's offline downloads directory).
+fn configure_hidden_command(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        // CREATE_NO_WINDOW prevents black CMD flashes behind the GUI when spawning yt-dlp / ffmpeg.
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+fn yt_dlp_bin_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    }
+}
+
+fn yt_dlp_download_url() -> Option<&'static str> {
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64")
+    } else if cfg!(target_os = "macos") {
+        Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos")
+    } else {
+        None
+    }
+}
+
+static YT_DLP_BOOTSTRAP_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+    std::sync::OnceLock::new();
+
+async fn command_works(program: &Path) -> bool {
+    let mut cmd = Command::new(program);
+    configure_hidden_command(&mut cmd);
+    cmd.kill_on_drop(true)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    matches!(cmd.status().await, Ok(st) if st.success())
+}
+
+/// Locates a usable `yt-dlp` binary in priority order:
+/// 1. Bundled right next to the Lumify executable (`exe_dir/yt-dlp(.exe)`)
+/// 2. Previously auto-bootstrapped inside `cache_dir/bin/yt-dlp(.exe)`
+/// 3. System `PATH`
+/// 4. Automatic standalone download into `cache_dir/bin/` (zero manual setup!)
+pub async fn ensure_yt_dlp(cache_dir: &Path) -> Result<PathBuf> {
+    let bin_name = yt_dlp_bin_name();
+
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let bundled = dir.join(bin_name);
+        if bundled.is_file() {
+            return Ok(bundled);
+        }
+    }
+
+    let managed = cache_dir.join("bin").join(bin_name);
+    if managed.is_file() {
+        return Ok(managed);
+    }
+
+    let sys_path = PathBuf::from(bin_name);
+    if command_works(&sys_path).await {
+        return Ok(sys_path);
+    }
+
+    // Serialize first-run auto-download so concurrent song clicks wait cleanly.
+    let lock = YT_DLP_BOOTSTRAP_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
+    let _guard = lock.lock().await;
+    if managed.is_file() {
+        return Ok(managed);
+    }
+
+    let url = yt_dlp_download_url()
+        .ok_or_else(|| anyhow!("yt-dlp bulunamadı ve bu platform için otomatik indirme yok"))?;
+    let bin_dir = cache_dir.join("bin");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    let part_path = bin_dir.join(format!("{bin_name}.part"));
+
+    info!("Downloading standalone yt-dlp from {url} -> {}", managed.display());
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/1.0.1")
+        .timeout(std::time::Duration::from_secs(90))
+        .build()?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .context("yt-dlp otomatik indirilemedi")?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("yt-dlp indirilemedi: HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.context("yt-dlp indirme verisi okunamadı")?;
+    if bytes.len() < 512_000 {
+        return Err(anyhow!("İndirilen yt-dlp dosyası geçersiz görünüyor"));
+    }
+    tokio::fs::write(&part_path, &bytes).await?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o755);
+        tokio::fs::set_permissions(&part_path, perms).await?;
+    }
+
+    tokio::fs::rename(&part_path, &managed).await?;
+    info!("Standalone yt-dlp installed at {}", managed.display());
+    Ok(managed)
+}
+
+fn find_playable_output(target_dir: &Path, stem: &str) -> Option<String> {
+    for ext in ["m4a", "mp4", "mp3", "ogg", "flac", "wav"] {
+        let p = target_dir.join(format!("{stem}.{ext}"));
+        if let Ok(meta) = std::fs::metadata(&p)
+            && meta.len() > 4096
+        {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+/// Resolves an online track to a playable local `.m4a` (or native `.mp3`/`.ogg`) file.
 pub async fn resolve_and_download_audio(
     track: &Track,
     cache_dir: &Path,
@@ -830,20 +959,27 @@ pub async fn resolve_and_download_audio(
     };
 
     let output_template = target_dir.join(format!("{stem}.%(ext)s"));
-    info!("Resolving audio for {} -> {}", track.title, final_path.display());
+    let yt_dlp_bin = ensure_yt_dlp(cache_dir).await?;
+    info!(
+        "Resolving audio for {} via {} -> {}",
+        track.title,
+        yt_dlp_bin.display(),
+        final_path.display()
+    );
 
-    // Fast path: `default,mweb` client downloads native `.m4a` directly with kill_on_drop so
-    // switching songs IMMEDIATELY terminates stale downloads instead of choking bandwidth!
-    let mut cmd_fast = Command::new("yt-dlp");
+    // Fast path: `default,mweb` client downloads native `.m4a`/`.mp4` directly (zero ffmpeg needed!).
+    // `kill_on_drop` terminates stale downloads immediately when switching songs.
+    let mut cmd_fast = Command::new(&yt_dlp_bin);
+    configure_hidden_command(&mut cmd_fast);
     cmd_fast.kill_on_drop(true).args([
         "--extractor-args",
         "youtube:player_client=default,mweb",
         "-f",
-        "bestaudio[ext=m4a]/bestaudio[ext=mp4]/140",
+        "bestaudio[ext=m4a]/bestaudio[ext=mp4]/140/bestaudio[ext=mp3]/bestaudio[ext=ogg]",
         "--concurrent-fragments",
         "6",
         "--socket-timeout",
-        "8",
+        "10",
         "--no-playlist",
         "--no-warnings",
         "-o",
@@ -855,51 +991,86 @@ pub async fn resolve_and_download_audio(
         .await
         .context("yt-dlp ses indirme başlatılamadı")?;
 
-    if out_mweb.status.success() && final_path.exists() {
-        return Ok(final_path.to_string_lossy().to_string());
+    if out_mweb.status.success()
+        && let Some(found) = find_playable_output(&target_dir, &stem)
+    {
+        return Ok(found);
     }
 
-    // Fallback path: format 251/250/249 Opus + fast m4a remux/extract (kill_on_drop enabled!)
-    let mut cmd_fb = Command::new("yt-dlp");
-    cmd_fb.kill_on_drop(true).args([
+    // Fallback 1 (zero ffmpeg required): try android/ios/web default client selection for native m4a/mp3/ogg.
+    let mut cmd_native = Command::new(&yt_dlp_bin);
+    configure_hidden_command(&mut cmd_native);
+    cmd_native.kill_on_drop(true).args([
         "-f",
-        "251/250/249/bestaudio",
-        "--extract-audio",
-        "--audio-format",
-        "m4a",
+        "140/bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio[ext=mp3]/bestaudio[ext=ogg]",
         "--concurrent-fragments",
         "6",
         "--socket-timeout",
-        "8",
+        "10",
         "--no-playlist",
         "--no-warnings",
         "-o",
         &output_template.to_string_lossy(),
         &resolved_uri,
     ]);
-    let output = cmd_fb
+    let out_native = cmd_native
         .output()
         .await
         .context("yt-dlp yedek ses indirme başlatılamadı")?;
 
-    if !output.status.success() {
+    if out_native.status.success()
+        && let Some(found) = find_playable_output(&target_dir, &stem)
+    {
+        return Ok(found);
+    }
+
+    // Fallback 2 (when ffmpeg is installed): extract Opus/WebM stream into native .m4a.
+    let ffmpeg_ok = command_works(Path::new(if cfg!(target_os = "windows") {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    }))
+    .await;
+    if ffmpeg_ok {
+        let mut cmd_fb = Command::new(&yt_dlp_bin);
+        configure_hidden_command(&mut cmd_fb);
+        cmd_fb.kill_on_drop(true).args([
+            "-f",
+            "251/250/249/bestaudio",
+            "--extract-audio",
+            "--audio-format",
+            "m4a",
+            "--concurrent-fragments",
+            "6",
+            "--socket-timeout",
+            "10",
+            "--no-playlist",
+            "--no-warnings",
+            "-o",
+            &output_template.to_string_lossy(),
+            &resolved_uri,
+        ]);
+        let output = cmd_fb
+            .output()
+            .await
+            .context("yt-dlp ffmpeg dönüştürme başlatılamadı")?;
+
+        if output.status.success()
+            && let Some(found) = find_playable_output(&target_dir, &stem)
+        {
+            return Ok(found);
+        }
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(anyhow!("Ses akışı alınamadı: {}", stderr.trim()));
     }
 
-    if final_path.exists() {
-        return Ok(final_path.to_string_lossy().to_string());
+    let stderr = String::from_utf8_lossy(&out_native.stderr);
+    let fallback_err = stderr.trim();
+    if fallback_err.is_empty() {
+        Err(anyhow!("Ses akışı alınamadı (yt-dlp çıktı üretmedi)"))
+    } else {
+        Err(anyhow!("Ses akışı alınamadı: {fallback_err}"))
     }
-
-    // Check alternate container fallback if yt-dlp produced mp3/opus
-    for ext in ["mp3", "opus", "ogg", "webm"] {
-        let alt = target_dir.join(format!("{stem}.{ext}"));
-        if alt.exists() {
-            return Ok(alt.to_string_lossy().to_string());
-        }
-    }
-
-    Err(anyhow!("İndirilen ses dosyası bulunamadı"))
 }
 
 fn sanitize_filename(name: &str) -> String {

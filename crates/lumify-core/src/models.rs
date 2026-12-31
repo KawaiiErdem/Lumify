@@ -160,7 +160,7 @@ impl Default for UpdaterConfig {
     fn default() -> Self {
         Self {
             auto_check: true,
-            github_repo: "KawaiiErdem/lumify".to_string(),
+            github_repo: "KawaiiErdem/Lumify".to_string(),
         }
     }
 }
