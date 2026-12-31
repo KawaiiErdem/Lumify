@@ -126,6 +126,11 @@ pub enum Message {
 
     // Audio, Queue, EQ & AI Smart Mix
     PlayTrack(Track),
+    PlayFromList {
+        track: Track,
+        context: Vec<Track>,
+    },
+    EnqueueTrackNext(Track),
     PlayDemoSoundcheck,
     TogglePlayPause,
     NextTrack,
@@ -200,16 +205,23 @@ pub enum Message {
     NewPlaylistNameChanged(String),
     CreatePlaylist,
     DeletePlaylist(String),
+    OpenPlaylistPicker(Track),
+    ClosePlaylistPicker,
+    AddTrackToSpecificPlaylist {
+        playlist_id: String,
+        track: Track,
+    },
+    RemoveTrackFromPlaylist {
+        playlist_id: String,
+        track_id: String,
+    },
     AddTrackToPlaylist(String),
     ClearListeningHistory,
 
-    // Synced Lyrics Side Panel, Queue Panel, Fullscreen Lyrics & Translation
+    // Synced Lyrics Side Panel, Fullscreen Lyrics, Visualizer & Translation
     ToggleLyricsPanel,
-    ToggleQueuePanel,
-    SetRightPanelMode(RightPanelMode),
-    PlayQueueIndex(usize),
-    RemoveFromQueue(usize),
     ToggleFullscreenLyrics,
+    CycleFsVizMode,
     ToggleFullscreenEditor,
     SetFullscreenCoverSize(f32),
     LyricsFetched {
@@ -309,6 +321,9 @@ pub struct SpringBank {
     pub press_pulse: Spring,
     pub step_progress: Spring,
     pub audio_energy: Spring,
+    pub audio_bass: Spring,
+    pub audio_mid: Spring,
+    pub audio_treble: Spring,
     pub nav_pill_y: Spring,
     pub logo_angle: Spring,
     pub easter_fade: Spring,
@@ -325,14 +340,17 @@ impl SpringBank {
             play_morph: Spring::new(0.0, SpringConfig::BOUNCY),
             press_pulse: Spring::new(0.0, SpringConfig::SNAPPY),
             step_progress: Spring::new(0.0, SpringConfig::FLUID),
-            audio_energy: Spring::new(0.0, SpringConfig::GENTLE),
+            audio_energy: Spring::new(0.0, SpringConfig::SNAPPY),
+            audio_bass: Spring::new(0.0, SpringConfig::SNAPPY),
+            audio_mid: Spring::new(0.0, SpringConfig::SNAPPY),
+            audio_treble: Spring::new(0.0, SpringConfig::SNAPPY),
             nav_pill_y: Spring::new(0.0, SpringConfig::BOUNCY),
             logo_angle: Spring::new(0.0, SpringConfig::FLUID),
             easter_fade: Spring::new(0.0, SpringConfig::FLUID),
             lyrics_scroll: Spring::new(0.0, SpringConfig::GENTLE),
             onboarding_fade: Spring::new(1.0, SpringConfig::GENTLE),
             studio_fade: Spring::new(1.0, SpringConfig::GENTLE),
-            fullscreen_fade: Spring::new(0.0, SpringConfig::GENTLE),
+            fullscreen_fade: Spring::new(0.0, SpringConfig::FLUID),
         }
     }
 
@@ -342,6 +360,9 @@ impl SpringBank {
             || !self.press_pulse.is_settled()
             || !self.step_progress.is_settled()
             || !self.audio_energy.is_settled()
+            || !self.audio_bass.is_settled()
+            || !self.audio_mid.is_settled()
+            || !self.audio_treble.is_settled()
             || !self.nav_pill_y.is_settled()
             || !self.logo_angle.is_settled()
             || !self.easter_fade.is_settled()
@@ -357,6 +378,9 @@ impl SpringBank {
         self.press_pulse.step(dt, intensity);
         self.step_progress.step(dt, intensity);
         self.audio_energy.step(dt, intensity);
+        self.audio_bass.step(dt, intensity);
+        self.audio_mid.step(dt, intensity);
+        self.audio_treble.step(dt, intensity);
         self.nav_pill_y.step(dt, intensity);
         self.logo_angle.step(dt, intensity);
         self.easter_fade.step(dt, intensity);
@@ -398,6 +422,12 @@ pub struct LumifyApp {
 
     pub audio: AudioEngine,
     pub tracks: Vec<Track>,
+    pub playback_queue: Vec<Track>,
+    pub up_next_queue: Vec<Track>,
+    pub shuffle_order: Vec<usize>,
+    pub ai_mix_track_ids: Vec<String>,
+    pub active_play_abort: Option<iced::task::Handle>,
+    pub playlist_picker_track: Option<Track>,
     pub recommended_tracks: Vec<Track>,
     pub discover_tracks: Vec<Track>,
     pub discover_category_idx: usize,
@@ -441,9 +471,9 @@ pub struct LumifyApp {
     pub new_playlist_name: String,
     pub discord_client_id_input: String,
 
-    // Right Panel Mode (Lyrics vs Queue) + Fullscreen Lyrics Mode + Cover Contrast
-    pub right_panel_mode: RightPanelMode,
+    // Fullscreen Lyrics Mode + 3-Band Visualizer Mode + Cover Contrast
     pub fullscreen_lyrics: bool,
+    pub fs_viz_mode: u32,
     pub fullscreen_editor_open: bool,
     pub fullscreen_cover_size: f32,
     pub active_cover_texture: Option<WallpaperTexture>,
@@ -483,7 +513,9 @@ impl LumifyApp {
     }
 
     pub fn current_track(&self) -> Option<&Track> {
-        self.current_track_index.and_then(|i| self.tracks.get(i))
+        self.current_track_index
+            .and_then(|i| self.playback_queue.get(i))
+            .or_else(|| self.current_track_index.and_then(|i| self.tracks.get(i)))
     }
 
     pub fn is_liked(&self, track_id: &str) -> bool {

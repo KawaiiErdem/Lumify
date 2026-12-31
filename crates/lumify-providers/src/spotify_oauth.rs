@@ -317,6 +317,81 @@ pub async fn fetch_spotify_playlist_api(
     Ok((name, cover_url, out))
 }
 
+/// Searches the official Spotify Web API track catalog when the user has connected Spotify OAuth.
+pub async fn search_spotify_tracks_api(
+    query: &str,
+    access_token: &str,
+    limit: usize,
+) -> Result<Vec<SpotifyApiTrack>> {
+    let q = query.trim();
+    if q.is_empty() || access_token.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let lim = limit.clamp(1, 30).to_string();
+    let url = reqwest::Url::parse_with_params(
+        "https://api.spotify.com/v1/search",
+        &[("q", q), ("type", "track"), ("limit", lim.as_str())],
+    )?;
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/0.1.0")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let resp = client.get(url).bearer_auth(access_token).send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("Spotify arama hatası: HTTP {}", resp.status()));
+    }
+    let val: serde_json::Value = resp.json().await?;
+    let mut out = Vec::new();
+    if let Some(items) = val.pointer("/tracks/items").and_then(|v| v.as_array()) {
+        for tr in items {
+            let title = tr.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if title.is_empty() {
+                continue;
+            }
+            let artist = tr
+                .get("artists")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let album = tr
+                .pointer("/album/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Spotify")
+                .to_string();
+            let duration_ms = tr
+                .get("duration_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(180_000);
+            let cover_url = tr
+                .pointer("/album/images")
+                .and_then(|v| v.as_array())
+                .and_then(|imgs| imgs.get(1).or_else(|| imgs.first()))
+                .and_then(|img| img.get("url"))
+                .and_then(|u| u.as_str())
+                .map(str::to_string);
+            let sp_id = tr
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            out.push(SpotifyApiTrack {
+                id: sp_id,
+                title: title.to_string(),
+                artist,
+                album,
+                duration_ms,
+                cover_url,
+            });
+        }
+    }
+    Ok(out)
+}
+
 pub fn open_url_in_browser(url: &str) -> Result<()> {
     open_system_browser(url)
 }

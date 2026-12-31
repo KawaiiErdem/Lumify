@@ -1122,10 +1122,12 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
             scheme.surface_container,
         ));
     } else {
+        let context_tracks: Vec<Track> = shown.iter().map(|t| (*t).clone()).collect();
+        let active_pl_id = active_custom_pl.map(|p| p.id.as_str());
         let mut list = Column::new().spacing(4).width(Fill);
         for (idx, track) in shown.iter().enumerate() {
             list = list.push(waterfall_item(
-                track_row(app, idx + 1, track),
+                track_row_in_context(app, idx + 1, track, Some(&context_tracks), active_pl_id),
                 app.waterfall_motion(wf + idx),
                 scheme.surface_container,
             ));
@@ -1226,6 +1228,16 @@ fn album_card<'a>(app: &'a LumifyApp, track: &'a Track) -> Element<'a, Message> 
 }
 
 pub fn track_row<'a>(app: &'a LumifyApp, number: usize, track: &'a Track) -> Element<'a, Message> {
+    track_row_in_context(app, number, track, None, None)
+}
+
+fn track_row_in_context<'a>(
+    app: &'a LumifyApp,
+    number: usize,
+    track: &'a Track,
+    context: Option<&[Track]>,
+    remove_from_pl_id: Option<&str>,
+) -> Element<'a, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let g = effective_glass(app);
@@ -1264,6 +1276,15 @@ pub fn track_row<'a>(app: &'a LumifyApp, number: usize, track: &'a Track) -> Ele
             ..Default::default()
         })
         .into()
+    };
+
+    let play_msg = if let Some(ctx) = context {
+        Message::PlayFromList {
+            track: track.clone(),
+            context: ctx.to_vec(),
+        }
+    } else {
+        Message::PlayTrack(track.clone())
     };
 
     let main_btn = motion_button(
@@ -1321,7 +1342,7 @@ pub fn track_row<'a>(app: &'a LumifyApp, number: usize, track: &'a Track) -> Ele
     .padding([7, 10])
     .width(Fill)
     .radius(10.0)
-    .on_press(Message::PlayTrack(track.clone()));
+    .on_press(play_msg);
 
     let add_pl_btn = motion_button(
         icon_canvas(IconKind::Plus, 15.0, scheme.on_surface_variant),
@@ -1331,7 +1352,7 @@ pub fn track_row<'a>(app: &'a LumifyApp, number: usize, track: &'a Track) -> Ele
     .variant(ButtonVariant::Ghost { selected: false })
     .padding(8)
     .radius(999.0)
-    .on_press(Message::AddTrackToPlaylist(track.id.clone()));
+    .on_press(Message::OpenPlaylistPicker(track.clone()));
 
     let like_btn = motion_button(
         icon_canvas(
@@ -1369,11 +1390,29 @@ pub fn track_row<'a>(app: &'a LumifyApp, number: usize, track: &'a Track) -> Ele
     .radius(999.0)
     .on_press(Message::DownloadTrackOffline(track.clone()));
 
-    row![main_btn, add_pl_btn, like_btn, dl_btn]
+    let mut r = row![main_btn, add_pl_btn, like_btn, dl_btn]
         .spacing(2)
         .align_y(Alignment::Center)
-        .width(Fill)
-        .into()
+        .width(Fill);
+
+    if let Some(pid) = remove_from_pl_id {
+        r = r.push(
+            motion_button(
+                icon_canvas(IconKind::Close, 13.0, scheme.on_surface_variant),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Ghost { selected: false })
+            .padding(8)
+            .radius(999.0)
+            .on_press(Message::RemoveTrackFromPlaylist {
+                playlist_id: pid.to_string(),
+                track_id: track.id.clone(),
+            }),
+        );
+    }
+
+    r.into()
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {

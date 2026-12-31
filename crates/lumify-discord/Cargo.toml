@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-thiserror.workspace = true
-discord-rich-presence.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 lumify-core.workspace = true

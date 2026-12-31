@@ -35,6 +35,7 @@ struct BackdropUniforms {
     secondary_color: [f32; 4],
     tertiary_color: [f32; 4],
     surface_color: [f32; 4],
+    audio_bands: [f32; 4],
 }
 
 #[derive(Debug, Clone)]
@@ -44,8 +45,10 @@ pub struct BackdropProgram {
     pub darkness: f32,
     pub glass_mix: f32,
     pub audio_energy: f32,
+    pub audio_bands: [f32; 4],
     pub blur_layout: BlurLayout,
     pub fullscreen_split_blur: bool,
+    pub fs_viz_mode: u32,
     pub anchor: [f32; 2],
     pub blur_spread: f32,
     pub motion_speed: f32,
@@ -320,7 +323,7 @@ impl<Message> Program<Message> for BackdropProgram {
                 has_wallpaper: has_wp,
                 audio_energy: self.audio_energy,
                 blur_layout: if self.fullscreen_split_blur {
-                    8
+                    8 + (self.fs_viz_mode % 4)
                 } else {
                     self.blur_layout.shader_id()
                 },
@@ -331,6 +334,7 @@ impl<Message> Program<Message> for BackdropProgram {
                 secondary_color: self.secondary.to_array(),
                 tertiary_color: self.tertiary.to_array(),
                 surface_color: self.surface.to_array(),
+                audio_bands: self.audio_bands,
             },
             wallpaper: self.wallpaper.clone(),
         }

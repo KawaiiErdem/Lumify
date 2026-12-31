@@ -27,6 +27,7 @@ struct Uniforms {
     secondary_color: vec4<f32>,
     tertiary_color: vec4<f32>,
     surface_color: vec4<f32>,
+    audio_bands: vec4<f32>, // x = bass (top), y = mid (center), z = treble (bottom), w = fs_mix
 };
 
 @group(0) @binding(0)
@@ -203,27 +204,64 @@ fn evaluate_layout_field(uv: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(w1, w2, w3, clamp(w1 + w2 * 0.5, 0.12, 1.0));
     }
 
-    if (u.blur_layout == 8u) {
-        // FullscreenLyricsSplit: Living cover halo centered directly behind the album cover (u.anchor)
-        // with bass-reactive expanding aura ring, sweeping light beams, and organic spatial blur!
-        let delta = (uv - u.anchor) * aspect;
-        let d_cover = length(delta);
-        let ang = atan2(delta.y, delta.x);
-        let left_zone = 1.0 - smoothstep(0.30, 0.56, uv.x);
+    if (u.blur_layout >= 8u) {
+        // Fullscreen 3-Band Full-Left Visualizers (ZERO circular halo ring!):
+        //   Top (uv.y ~ 0.0..0.38) = BASS (audio_bands.x)
+        //   Middle (uv.y ~ 0.30..0.70) = MID (audio_bands.y)
+        //   Bottom (uv.y ~ 0.62..1.0) = TREBLE (audio_bands.z)
+        let bass = u.audio_bands.x;
+        let mid = u.audio_bands.y;
+        let treble = u.audio_bands.z;
+        let react = clamp(u.music_reactivity, 0.2, 1.8);
 
-        let wave_a = 0.5 + 0.5 * sin(uv.x * 5.2 + uv.y * 3.1 + t * 0.95);
-        let wave_b = 0.5 + 0.5 * cos(uv.x * 3.7 - uv.y * 4.8 - t * 0.78);
-        let dynamic_blur = clamp(0.18 + 0.82 * (wave_a * 0.58 + wave_b * 0.42), 0.14, 1.0);
+        let w_bass = exp(-pow((uv.y - 0.16) / 0.29, 2.0));
+        let w_mid = exp(-pow((uv.y - 0.50) / 0.26, 2.0));
+        let w_treb = exp(-pow((uv.y - 0.84) / 0.29, 2.0));
+        let local_band = (w_bass * bass + w_mid * mid + w_treb * treble) / max(w_bass + w_mid + w_treb, 0.001);
 
-        // Orbiting cover halo + bass-pulsing concentric aura ring + sweeping light beams
-        let halo_core = exp(-d_cover * d_cover / (0.16 * spread)) * (1.0 + beat * 0.65);
-        let ring_r = 0.24 + beat * 0.15 + 0.02 * sin(t * 1.4);
-        let bass_ring = exp(-pow(d_cover - ring_r, 2.0) / 0.012) * (0.30 + beat * 1.15);
-        let beams = (0.5 + 0.5 * sin(ang * 3.0 - t * 0.85)) * exp(-d_cover * d_cover / (0.30 * spread)) * (0.35 + beat * 0.55);
+        let wave_a = 0.5 + 0.5 * sin(uv.x * 4.6 + uv.y * 2.8 + t * 0.85);
+        let wave_b = 0.5 + 0.5 * cos(uv.x * 3.3 - uv.y * 4.2 - t * 0.65);
+        let dynamic_blur = clamp(0.24 + 0.76 * (wave_a * 0.55 + wave_b * 0.45), 0.18, 1.0);
 
-        let w1 = (halo_core + bass_ring * 0.85) * (0.45 + left_zone * 0.55);
-        let w2 = (beams + left_zone * wave_b * 0.35) * (0.75 + beat * 0.45);
-        let w3 = bass_ring * 0.65 + (1.0 - left_zone) * 0.12;
+        if (u.blur_layout == 9u) {
+            let bars = 26.0;
+            let bar_id = floor(uv.y * bars);
+            let bar_local = fract(uv.y * bars);
+            let bar_y = (bar_id + 0.5) / bars;
+            let wb = exp(-pow((bar_y - 0.16) / 0.28, 2.0));
+            let wm = exp(-pow((bar_y - 0.50) / 0.25, 2.0));
+            let wt = exp(-pow((bar_y - 0.84) / 0.28, 2.0));
+            let b_val = (wb * bass + wm * mid + wt * treble) / max(wb + wm + wt, 0.001);
+            let harmonic = 0.80 + 0.20 * sin(bar_id * 1.9 + t * 3.2);
+            let bar_len = 0.36 + clamp(b_val * harmonic * react * 0.30, 0.0, 0.34);
+            let in_bar_y = smoothstep(0.10, 0.24, bar_local) * (1.0 - smoothstep(0.76, 0.90, bar_local));
+            let bar_fill = (1.0 - smoothstep(bar_len - 0.05, bar_len + 0.02, uv.x)) * in_bar_y;
+            let base_curtain = 1.0 - smoothstep(0.32, 0.48, uv.x);
+            let w1 = clamp(base_curtain * 0.35 + bar_fill * (0.45 + b_val * 0.75), 0.0, 1.0);
+            let w2 = bar_fill * wm * (0.40 + mid * 0.60);
+            let w3 = bar_fill * wt * (0.40 + treble * 0.60);
+            return vec4<f32>(w1, w2, w3, dynamic_blur);
+        }
+
+        if (u.blur_layout == 10u) {
+            let ripple = sin(uv.y * 9.5 - t * 2.1) * 0.032 + cos(uv.y * 5.2 + t * 1.3) * 0.024;
+            let edge_x = 0.38 + local_band * react * 0.24 + ripple * (0.55 + local_band * 1.2);
+            let curtain = 1.0 - smoothstep(edge_x - 0.16, edge_x + 0.10, uv.x);
+            let crest = exp(-pow((uv.x - edge_x) / 0.055, 2.0)) * (0.35 + local_band * 0.95);
+            return vec4<f32>(curtain * (0.40 + w_bass * bass * 0.6) + crest * 0.7, curtain * w_mid * (0.4 + mid * 0.6), crest * 0.6 + curtain * w_treb * treble, dynamic_blur);
+        }
+
+        if (u.blur_layout == 11u) {
+            let calm_mask = 1.0 - smoothstep(0.32, 0.50, uv.x);
+            return vec4<f32>(calm_mask * 0.22, calm_mask * 0.16, 0.0, dynamic_blur);
+        }
+
+        let edge_x = 0.39 + local_band * react * 0.24;
+        let curtain = 1.0 - smoothstep(edge_x - 0.18, edge_x + 0.11, uv.x);
+        let edge_glow = exp(-pow((uv.x - (edge_x - 0.03)) / 0.08, 2.0)) * (0.18 + local_band * 0.85);
+        let w1 = curtain * (0.28 + w_bass * bass * 0.72) + edge_glow * w_bass;
+        let w2 = curtain * (0.20 + w_mid * mid * 0.68) + edge_glow * w_mid;
+        let w3 = curtain * (0.18 + w_treb * treble * 0.68) + edge_glow * w_treb;
         return vec4<f32>(w1, w2, w3, dynamic_blur);
     }
 
@@ -249,47 +287,54 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var color: vec3<f32>;
 
     if (u.has_wallpaper > 0.5) {
-        if (u.blur_layout == 8u) {
-            // Fullscreen Lyrics living split backdrop:
-            // Left stage (uv.x < 0.44) = animated spatially-varying album cover blur,
-            // strictly mode-balanced so Dark Mode is ALWAYS rich dark & Light Mode is ALWAYS airy pastel frosted!
-            // Right lyrics stage (uv.x >= 0.44) = 100% pure Light/Dark surface for razor-sharp legibility!
-            let left_mask = 1.0 - smoothstep(0.26, 0.44, in.uv.x);
-            let local_blur = clamp(0.20 + field.w * 0.80, 0.16, 1.0);
+        if (u.blur_layout >= 8u) {
+            let bass = u.audio_bands.x;
+            let mid = u.audio_bands.y;
+            let treble = u.audio_bands.z;
+            let react = clamp(u.music_reactivity, 0.2, 1.8);
+            let wb = exp(-pow((in.uv.y - 0.16) / 0.29, 2.0));
+            let wm = exp(-pow((in.uv.y - 0.50) / 0.26, 2.0));
+            let wt = exp(-pow((in.uv.y - 0.84) / 0.29, 2.0));
+            let local_band = (wb * bass + wm * mid + wt * treble) / max(wb + wm + wt, 0.001);
+            let expand = select(local_band * react * 0.22, 0.0, u.blur_layout == 11u);
+            let edge_x = 0.39 + expand;
+            let left_mask = 1.0 - smoothstep(edge_x - 0.18, edge_x + 0.12, in.uv.x);
+
+            let local_blur = clamp(0.22 + field.w * 0.78, 0.18, 1.0);
             let wp = sample_blurred_wallpaper(in.uv, local_blur);
             let surf_luma = dot(u.surface_color.rgb, vec3<f32>(0.299, 0.587, 0.114));
             var left_tinted: vec3<f32>;
             if (surf_luma > 0.55) {
-                // Light Mode: dreamy luminous pastel frosted wash — even pitch-black covers stay bright & readable!
-                let lifted = mix(wp, vec3<f32>(1.0, 1.0, 1.0), 0.42);
-                left_tinted = mix(lifted, u.surface_color.rgb, 0.46);
+                let lifted = mix(wp, vec3<f32>(1.0, 1.0, 1.0), 0.40);
+                left_tinted = mix(lifted, u.surface_color.rgb, 0.44);
             } else {
-                // Dark Mode: rich deep velvet cover wash — even bright B&W covers stay moody & crisp under white text!
-                let moody = wp * 0.48;
-                left_tinted = mix(moody, u.surface_color.rgb, 0.42);
+                let moody = wp * 0.50;
+                left_tinted = mix(moody, u.surface_color.rgb, 0.38);
             }
             color = mix(u.surface_color.rgb, left_tinted, left_mask);
-            // Bass-reactive cover halo + sweeping light caustics centered on the album cover!
-            let halo_gain = select(0.30, 0.18, surf_luma > 0.55);
-            color = mix(color, u.primary_color.rgb, clamp(field.x * halo_gain * beat_boost, 0.0, 0.34));
-            color = mix(color, u.secondary_color.rgb, clamp(field.y * halo_gain * 0.72, 0.0, 0.22));
-            color = mix(color, u.tertiary_color.rgb, clamp(field.z * halo_gain * 0.65, 0.0, 0.18));
+            let accent_gain = select(0.26, 0.15, surf_luma > 0.55);
+            color = mix(color, u.primary_color.rgb, clamp(field.x * accent_gain, 0.0, 0.28));
+            color = mix(color, u.secondary_color.rgb, clamp(field.y * accent_gain * 0.8, 0.0, 0.22));
+            color = mix(color, u.tertiary_color.rgb, clamp(field.z * accent_gain * 0.8, 0.0, 0.20));
+            let fs_mix = clamp(u.audio_bands.w, 0.0, 1.0);
+            color = mix(u.surface_color.rgb, color, fs_mix);
         } else {
             let spatial_blur = u.blur_intensity * mix(0.22, 1.0, field.w);
             let wp = sample_blurred_wallpaper(in.uv, spatial_blur);
             let scrim = clamp(u.darkness, 0.0, 0.94);
             color = mix(wp, u.surface_color.rgb * 0.72, scrim);
-            // Subtle reactive color mist layered gently on top of wallpaper
             color = mix(color, u.primary_color.rgb, clamp(field.x * glow_gain * 0.32, 0.0, 0.30));
             color = mix(color, u.secondary_color.rgb, clamp(field.y * glow_gain * 0.24, 0.0, 0.24));
         }
     } else {
-        if (u.blur_layout == 8u) {
-            let left_mask = 1.0 - smoothstep(0.26, 0.44, in.uv.x);
+        if (u.blur_layout >= 8u) {
+            let left_mask = 1.0 - smoothstep(0.24, 0.50, in.uv.x);
             var left_col = u.surface_color.rgb;
-            left_col = mix(left_col, u.primary_color.rgb, clamp(field.x * 0.56 * beat_boost, 0.0, 0.62));
-            left_col = mix(left_col, u.secondary_color.rgb, clamp(field.y * 0.42, 0.0, 0.48));
+            left_col = mix(left_col, u.primary_color.rgb, clamp(field.x * 0.48, 0.0, 0.52));
+            left_col = mix(left_col, u.secondary_color.rgb, clamp(field.y * 0.38, 0.0, 0.42));
+            left_col = mix(left_col, u.tertiary_color.rgb, clamp(field.z * 0.34, 0.0, 0.36));
             color = mix(u.surface_color.rgb, left_col, left_mask);
+            color = mix(u.surface_color.rgb, color, clamp(u.audio_bands.w, 0.0, 1.0));
         } else {
             var col = u.surface_color.rgb;
             col = mix(col, u.primary_color.rgb, clamp(field.x * glow_gain, 0.0, 0.62));

@@ -1,25 +1,41 @@
+use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
 use lumify_core::{DiscordConfig, Track};
+use serde_json::{Value, json};
 use tracing::{debug, info};
 
-/// Minimum spacing between Discord IPC presence writes to avoid rate-limit drops.
-const MIN_IPC_UPDATE_INTERVAL: Duration = Duration::from_secs(4);
-/// Backoff after any Discord IPC connect or send failure so we never hammer the socket.
-const IPC_FAILURE_BACKOFF: Duration = Duration::from_secs(60);
-/// Default placeholder client ID that must never attempt a live IPC handshake.
+const BACKOFF_MIN: Duration = Duration::from_secs(10);
+const BACKOFF_MAX: Duration = Duration::from_secs(90);
 const PLACEHOLDER_CLIENT_ID: &str = "1324567890123456789";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresenceSnapshot {
     pub details: String,
     pub state: String,
+    pub album: String,
     pub cover_url: Option<String>,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub is_playing: bool,
+}
+
+/// Formats Discord fields to satisfy Discord's strict 2..=128 char requirement.
+fn field(s: &str) -> String {
+    let mut out: String = s.trim().chars().take(128).collect();
+    while out.chars().count() < 2 {
+        out.push(' ');
+    }
+    out
+}
+
+fn clock_ms(ms: u64) -> String {
+    let s = ms / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
 pub fn format_presence_payload(
@@ -27,36 +43,54 @@ pub fn format_presence_payload(
     active_lyric: Option<&str>,
     show_live_lyrics: bool,
 ) -> PresenceSnapshot {
-    let details = truncate_discord(&format!("{} - {}", track.title, track.artist), 120);
+    let details = field(&track.title);
+    let artist = if track.artist.trim().is_empty() {
+        "Lumify"
+    } else {
+        track.artist.as_str()
+    };
     let state = if show_live_lyrics {
         if let Some(line) = active_lyric.map(str::trim).filter(|s| !s.is_empty()) {
-            truncate_discord(&format!("\"{line}\""), 120)
+            field(&format!("\"{line}\""))
         } else {
-            truncate_discord(&format!("{} | Lumify", track.album), 120)
+            field(artist)
         }
     } else {
-        truncate_discord(&format!("{} | Lumify", track.album), 120)
+        field(artist)
     };
     PresenceSnapshot {
         details,
         state,
+        album: track.album.clone(),
         cover_url: track.cover_url.clone(),
+        position_ms: 0,
+        duration_ms: track.duration_ms,
+        is_playing: true,
     }
 }
 
-fn truncate_discord(s: &str, max_chars: usize) -> String {
-    let mut out: String = s.chars().take(max_chars).collect();
-    if s.chars().count() > max_chars && max_chars > 3 {
-        let target_len = out.chars().count().saturating_sub(3);
-        out = out.chars().take(target_len).collect();
-        out.push_str("...");
+fn resolve_client_id(config_id: &str) -> Option<String> {
+    if let Ok(env_id) = std::env::var("LUMIFY_DISCORD_ID") {
+        let trimmed = env_id.trim();
+        if !trimmed.is_empty()
+            && trimmed != PLACEHOLDER_CLIENT_ID
+            && trimmed.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(trimmed.to_string());
+        }
     }
-    out
+    let trimmed = config_id.trim();
+    if !trimmed.is_empty()
+        && trimmed != PLACEHOLDER_CLIENT_ID
+        && trimmed.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(trimmed.to_string());
+    }
+    None
 }
 
 fn is_valid_client_id(id: &str) -> bool {
-    let trimmed = id.trim();
-    !trimmed.is_empty() && trimmed != PLACEHOLDER_CLIENT_ID
+    resolve_client_id(id).is_some()
 }
 
 enum WorkerMsg {
@@ -112,12 +146,14 @@ impl DiscordPresenceManager {
         let _ = self.tx.send(WorkerMsg::SetPresence(None));
     }
 
-    /// 100% non-blocking: computes presence preview, deduplicates, and posts to worker thread.
+    /// Non-blocking presence update (Vynz-grade coalesced IPC + live timestamps + paused indicator).
     pub fn sync_now_playing(
         &mut self,
         track: Option<&Track>,
         active_lyric: Option<&str>,
         is_playing: bool,
+        position_ms: u64,
+        duration_ms: u64,
     ) -> Option<PresenceSnapshot> {
         if !self.config.enabled {
             if self.last_preview.take().is_some() {
@@ -135,11 +171,38 @@ impl DiscordPresenceManager {
 
         let mut payload =
             format_presence_payload(track, active_lyric, self.config.show_live_lyrics);
+        payload.position_ms = position_ms;
+        payload.duration_ms = if duration_ms > 0 {
+            duration_ms
+        } else {
+            track.duration_ms
+        };
+        payload.is_playing = is_playing;
+
         if !is_playing {
-            payload.state = truncate_discord(&format!("Duraklatıldı | {}", track.album), 120);
+            let artist = if track.artist.trim().is_empty() {
+                "Lumify"
+            } else {
+                track.artist.as_str()
+            };
+            payload.state = if payload.duration_ms > 0 {
+                field(&format!(
+                    "⏸ {} / {} · {artist}",
+                    clock_ms(payload.position_ms),
+                    clock_ms(payload.duration_ms)
+                ))
+            } else {
+                field(&format!("⏸ {} · {artist}", clock_ms(payload.position_ms)))
+            };
         }
 
-        if self.last_preview.as_ref() != Some(&payload) {
+        let changed = self.last_preview.as_ref().is_none_or(|prev| {
+            prev.details != payload.details
+                || prev.state != payload.state
+                || prev.is_playing != payload.is_playing
+                || prev.cover_url != payload.cover_url
+        });
+        if changed {
             self.last_preview = Some(payload.clone());
             let _ = self.tx.send(WorkerMsg::SetPresence(Some(payload.clone())));
         }
@@ -148,121 +211,331 @@ impl DiscordPresenceManager {
     }
 }
 
+fn build_activity(p: &PresenceSnapshot, no_type: bool, plain: bool) -> Value {
+    let mut a = json!({
+        "details": field(&p.details),
+        "state": field(&p.state),
+    });
+    if !no_type {
+        // ActivityType::Listening (2) + status_display_type = 2 (shows song title in member list!)
+        a["type"] = json!(2);
+        a["status_display_type"] = json!(2);
+    }
+    let mut assets = serde_json::Map::new();
+    if !plain
+        && let Some(url) = p.cover_url.as_deref()
+        && url.starts_with("https://")
+        && url.len() <= 256
+    {
+        assets.insert("large_image".into(), json!(url));
+        let txt = if p.album.trim().is_empty() {
+            p.details.as_str()
+        } else {
+            p.album.as_str()
+        };
+        assets.insert("large_text".into(), json!(field(txt)));
+    }
+    if !p.is_playing {
+        assets.insert("small_text".into(), json!("Duraklatıldı"));
+    }
+    if !assets.is_empty() {
+        a["assets"] = Value::Object(assets);
+    }
+    if p.is_playing && !plain {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let start = now_ms - p.position_ms as i64;
+        let mut ts = json!({ "start": start });
+        if p.duration_ms > 0 {
+            ts["end"] = json!(start + p.duration_ms as i64);
+        }
+        a["timestamps"] = ts;
+    }
+    a
+}
+
 fn run_discord_worker(
     rx: mpsc::Receiver<WorkerMsg>,
     connected: Arc<AtomicBool>,
     mut config: DiscordConfig,
 ) {
-    let mut client: Option<DiscordIpcClient> = None;
-    let mut last_sent: Option<Instant> = None;
-    let mut last_sent_payload: Option<PresenceSnapshot> = None;
-    let mut pending_payload: Option<PresenceSnapshot> = None;
-    let mut last_failed: Option<Instant> = None;
-
-    let close_client = |client: &mut Option<DiscordIpcClient>, connected: &AtomicBool| {
-        if let Some(mut c) = client.take() {
-            let _ = c.clear_activity();
-            let _ = c.close();
-        }
-        connected.store(false, Ordering::Relaxed);
-    };
+    let mut conn: Option<Conn> = None;
+    let mut pending: Option<PresenceSnapshot> = None;
+    let mut dirty = false;
+    let mut backoff = BACKOFF_MIN;
+    let mut last_try: Option<Instant> = None;
+    let mut no_type = false;
 
     loop {
-        match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(WorkerMsg::UpdateConfig(next)) => {
-                let disabled = !next.enabled;
-                let client_changed = next.client_id != config.client_id;
-                config = next;
-                if disabled || client_changed {
-                    close_client(&mut client, &connected);
-                    last_failed = None;
-                    last_sent_payload = None;
-                }
+        let waiting = config.enabled && conn.is_none() && dirty;
+        let ev = if waiting {
+            let wait = last_try
+                .map(|t| backoff.saturating_sub(t.elapsed()))
+                .unwrap_or_default();
+            match rx.recv_timeout(wait) {
+                Ok(e) => Some(e),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
             }
-            Ok(WorkerMsg::SetPresence(payload)) => {
-                pending_payload = payload;
-                if pending_payload.is_none() && client.is_some() {
-                    if let Some(c) = client.as_mut() {
-                        let _ = c.clear_activity();
-                    }
-                    last_sent_payload = None;
-                }
+        } else {
+            match rx.recv() {
+                Ok(e) => Some(e),
+                Err(_) => break,
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+
+        if let Some(first) = ev {
+            apply_worker_msg(first, &mut config, &mut pending, &mut conn, &connected);
+            // Coalesce bursty track/lyric updates over 150ms (Vynz pattern!)
+            while let Ok(more) = rx.recv_timeout(Duration::from_millis(150)) {
+                apply_worker_msg(more, &mut config, &mut pending, &mut conn, &connected);
+            }
+            dirty = true;
         }
 
-        if !config.enabled || !is_valid_client_id(&config.client_id) {
-            if client.is_some() {
-                close_client(&mut client, &connected);
-            }
+        if !config.enabled {
+            dirty = false;
             continue;
         }
 
-        let Some(target) = pending_payload.clone() else {
+        let Some(client_id) = resolve_client_id(&config.client_id) else {
+            if conn.is_some() {
+                conn = None;
+                connected.store(false, Ordering::Relaxed);
+            }
+            dirty = false;
             continue;
         };
 
-        if last_sent_payload.as_ref() == Some(&target) {
+        if !dirty {
             continue;
         }
 
-        if let Some(ts) = last_sent
-            && ts.elapsed() < MIN_IPC_UPDATE_INTERVAL
-        {
-            continue;
-        }
-
-        if let Some(failed_at) = last_failed
-            && failed_at.elapsed() < IPC_FAILURE_BACKOFF
-        {
-            continue;
-        }
-
-        if client.is_none() {
-            let mut c = DiscordIpcClient::new(&config.client_id);
-            match c.connect() {
-                Ok(()) => {
-                    info!("Connected to local Discord IPC");
-                    client = Some(c);
+        if conn.is_none() {
+            if last_try.is_some_and(|t| t.elapsed() < backoff) {
+                continue;
+            }
+            last_try = Some(Instant::now());
+            match Conn::open(&client_id) {
+                Some(c) => {
+                    info!("Connected to local Discord IPC (multi-socket)");
+                    conn = Some(c);
                     connected.store(true, Ordering::Relaxed);
-                    last_failed = None;
+                    backoff = BACKOFF_MIN;
                 }
-                Err(err) => {
-                    debug!("Discord IPC unavailable (backing off 60s): {err}");
+                None => {
+                    debug!("Discord IPC not found; backing off {:?}", backoff);
                     connected.store(false, Ordering::Relaxed);
-                    last_failed = Some(Instant::now());
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
                     continue;
                 }
             }
         }
 
-        if let Some(c) = client.as_mut() {
-            let mut act = activity::Activity::new()
-                .activity_type(activity::ActivityType::Listening)
-                .details(&target.details)
-                .state(&target.state);
-            if let Some(url) = target.cover_url.as_deref()
-                && url.starts_with("http")
-            {
-                act = act.assets(activity::Assets::new().large_image(url).large_text("Lumify"));
+        let Some(c) = conn.as_mut() else {
+            continue;
+        };
+        let act = pending
+            .as_ref()
+            .map(|p| build_activity(p, no_type, false))
+            .unwrap_or(Value::Null);
+
+        match c.set_activity(act) {
+            Ok(None) => dirty = false,
+            Ok(Some(err)) => {
+                debug!("Discord rejected activity: {err}");
+                let type_err = !no_type && err.to_lowercase().contains("type");
+                let fallback = pending
+                    .as_ref()
+                    .map(|p| build_activity(p, no_type || type_err, !type_err))
+                    .unwrap_or(Value::Null);
+                match c.set_activity(fallback) {
+                    Ok(None) => no_type |= type_err,
+                    Ok(Some(e2)) => debug!("Discord rejected fallback activity: {e2}"),
+                    Err(_) => {
+                        conn = None;
+                        connected.store(false, Ordering::Relaxed);
+                        last_try = None;
+                    }
+                }
+                dirty = false;
             }
-            match c.set_activity(act) {
-                Ok(()) => {
-                    last_sent = Some(Instant::now());
-                    last_sent_payload = Some(target);
-                    last_failed = None;
-                }
-                Err(err) => {
-                    debug!("Failed to update Discord presence (backing off 60s): {err}");
-                    close_client(&mut client, &connected);
-                    last_failed = Some(Instant::now());
-                }
+            Err(_) => {
+                conn = None;
+                connected.store(false, Ordering::Relaxed);
+                last_try = None;
+                no_type = false;
             }
         }
     }
 
-    close_client(&mut client, &connected);
+    if let Some(mut c) = conn {
+        let _ = c.set_activity(Value::Null);
+    }
+    connected.store(false, Ordering::Relaxed);
+}
+
+fn apply_worker_msg(
+    msg: WorkerMsg,
+    config: &mut DiscordConfig,
+    pending: &mut Option<PresenceSnapshot>,
+    conn: &mut Option<Conn>,
+    connected: &AtomicBool,
+) {
+    match msg {
+        WorkerMsg::UpdateConfig(next) => {
+            let close = !next.enabled || next.client_id != config.client_id;
+            *config = next;
+            if close {
+                if let Some(mut c) = conn.take() {
+                    let _ = c.set_activity(Value::Null);
+                }
+                connected.store(false, Ordering::Relaxed);
+            }
+        }
+        WorkerMsg::SetPresence(p) => {
+            *pending = p;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Dependency Multi-Socket Discord IPC (Standard, Flatpak, Snap, Vesktop, Windows)
+// ---------------------------------------------------------------------------
+
+trait Pipe: Read + Write + Send {}
+impl<T: Read + Write + Send> Pipe for T {}
+
+struct Conn {
+    io: Box<dyn Pipe>,
+    nonce: u64,
+}
+
+impl Conn {
+    fn open(id: &str) -> Option<Self> {
+        for io in ipc_candidates() {
+            let mut c = Self { io, nonce: 0 };
+            if c.handshake(id).is_ok() {
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    fn write_frame(&mut self, op: u32, body: &Value) -> std::io::Result<()> {
+        let data = serde_json::to_vec(body)?;
+        let mut buf = Vec::with_capacity(8 + data.len());
+        buf.extend_from_slice(&op.to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&data);
+        self.io.write_all(&buf)?;
+        self.io.flush()
+    }
+
+    fn read_frame(&mut self) -> std::io::Result<(u32, Value)> {
+        let mut head = [0u8; 8];
+        self.io.read_exact(&mut head)?;
+        let op = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+        let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        if len > 1 << 20 {
+            return Err(std::io::Error::other("Discord IPC frame too large"));
+        }
+        let mut data = vec![0u8; len];
+        self.io.read_exact(&mut data)?;
+        Ok((op, serde_json::from_slice(&data).unwrap_or(Value::Null)))
+    }
+
+    fn handshake(&mut self, id: &str) -> std::io::Result<()> {
+        self.write_frame(0, &json!({ "v": 1, "client_id": id }))?;
+        let (op, body) = self.read_frame()?;
+        if op == 1 && body["evt"] == "READY" {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("Discord handshake rejected"))
+        }
+    }
+
+    fn set_activity(&mut self, activity: Value) -> std::io::Result<Option<String>> {
+        self.nonce += 1;
+        let req = json!({
+            "cmd": "SET_ACTIVITY",
+            "args": { "pid": std::process::id(), "activity": activity },
+            "nonce": self.nonce.to_string(),
+        });
+        self.write_frame(1, &req)?;
+        for _ in 0..8 {
+            let (op, body) = self.read_frame()?;
+            if op == 2 {
+                return Err(std::io::Error::other("Discord closed IPC connection"));
+            }
+            if body["nonce"] == req["nonce"] {
+                if body["evt"] == "ERROR" {
+                    let msg = body["data"]["message"].as_str().unwrap_or("unknown error");
+                    return Ok(Some(format!("{} ({})", msg, body["data"]["code"])));
+                }
+                return Ok(None);
+            }
+        }
+        Ok(Some("no response from Discord IPC".into()))
+    }
+}
+
+#[cfg(unix)]
+fn ipc_candidates() -> Vec<Box<dyn Pipe>> {
+    use std::os::unix::net::UnixStream;
+    let mut bases = Vec::new();
+    for var in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
+        if let Ok(v) = std::env::var(var)
+            && !v.is_empty()
+            && !bases.contains(&v)
+        {
+            bases.push(v);
+        }
+    }
+    if !bases.iter().any(|b| b == "/tmp") {
+        bases.push("/tmp".to_string());
+    }
+    // Covers Native Discord, Flatpak Discord, Flatpak Canary, Snap Discord, and Vesktop!
+    let subs = [
+        "",
+        "app/com.discordapp.Discord/",
+        "app/com.discordapp.DiscordCanary/",
+        "snap.discord/",
+        ".flatpak/dev.vencord.Vesktop/xdg-run/",
+    ];
+    let mut out: Vec<Box<dyn Pipe>> = Vec::new();
+    for b in &bases {
+        for s in subs {
+            for i in 0..10 {
+                let p = format!("{}/{}discord-ipc-{}", b.trim_end_matches('/'), s, i);
+                if let Ok(st) = UnixStream::connect(&p) {
+                    let _ = st.set_read_timeout(Some(Duration::from_secs(5)));
+                    let _ = st.set_write_timeout(Some(Duration::from_secs(5)));
+                    out.push(Box::new(st));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn ipc_candidates() -> Vec<Box<dyn Pipe>> {
+    let mut out: Vec<Box<dyn Pipe>> = Vec::new();
+    for i in 0..10 {
+        let p = format!(r"\\.\pipe\discord-ipc-{i}");
+        if let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&p) {
+            out.push(Box::new(f));
+        }
+    }
+    out
+}
+
+#[cfg(not(any(unix, windows)))]
+fn ipc_candidates() -> Vec<Box<dyn Pipe>> {
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -281,17 +554,23 @@ mod tests {
             duration_ms: 180_000,
             source_uri: "demo".into(),
             cover_path: None,
-            cover_url: None,
+            cover_url: Some("https://i.ytimg.com/test.jpg".into()),
             is_downloaded: true,
             has_video: false,
         };
 
         let with_lyric = format_presence_payload(&track, Some("Isik kenarlarda kirilir"), true);
-        assert_eq!(with_lyric.details, "Glass Horizon - Lumify Lab");
+        assert_eq!(with_lyric.details, "Glass Horizon");
         assert_eq!(with_lyric.state, "\"Isik kenarlarda kirilir\"");
 
-        let without_lyric = format_presence_payload(&track, Some("Ignored"), false);
-        assert_eq!(without_lyric.state, "First Light | Lumify");
+        let act = build_activity(&with_lyric, false, false);
+        assert_eq!(act["type"], 2);
+        assert_eq!(act["status_display_type"], 2);
+        assert!(act["timestamps"]["end"].as_i64().unwrap() > act["timestamps"]["start"].as_i64().unwrap());
+
+        let plain = build_activity(&with_lyric, false, true);
+        assert_eq!(plain["type"], 2);
+        assert!(plain.get("assets").is_none());
     }
 
     #[test]
@@ -299,5 +578,6 @@ mod tests {
         assert!(!is_valid_client_id(PLACEHOLDER_CLIENT_ID));
         assert!(!is_valid_client_id("   "));
         assert!(is_valid_client_id("123456789012345678"));
+        assert_eq!(field("x"), "x ");
     }
 }

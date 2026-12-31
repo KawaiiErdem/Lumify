@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::{BufReader, Cursor};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -21,6 +21,9 @@ pub struct AudioSnapshot {
     pub duration_ms: u64,
     pub volume: f32,
     pub energy: f32,
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
     pub track_finished: bool,
     pub last_error: Option<String>,
 }
@@ -33,9 +36,46 @@ impl Default for AudioSnapshot {
             duration_ms: 0,
             volume: 0.85,
             energy: 0.0,
+            bass: 0.0,
+            mid: 0.0,
+            treble: 0.0,
             track_finished: false,
             last_error: None,
         }
+    }
+}
+
+struct SharedBands {
+    bass: AtomicU32,
+    mid: AtomicU32,
+    treble: AtomicU32,
+}
+
+impl SharedBands {
+    fn new() -> Self {
+        Self {
+            bass: AtomicU32::new(0.0_f32.to_bits()),
+            mid: AtomicU32::new(0.0_f32.to_bits()),
+            treble: AtomicU32::new(0.0_f32.to_bits()),
+        }
+    }
+
+    fn store(&self, b: f32, m: f32, t: f32) {
+        self.bass.store(b.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.mid.store(m.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.treble.store(t.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load(&self) -> (f32, f32, f32) {
+        (
+            f32::from_bits(self.bass.load(Ordering::Relaxed)),
+            f32::from_bits(self.mid.load(Ordering::Relaxed)),
+            f32::from_bits(self.treble.load(Ordering::Relaxed)),
+        )
+    }
+
+    fn clear(&self) {
+        self.store(0.0, 0.0, 0.0);
     }
 }
 
@@ -186,6 +226,7 @@ fn run_audio_thread(
     let mut fallback_clock: Option<Instant> = None;
     let mut fallback_offset_ms: u64 = 0;
     let mut fallback_paused = false;
+    let bands = Arc::new(SharedBands::new());
 
     loop {
         match rx.recv_timeout(Duration::from_millis(40)) {
@@ -206,7 +247,12 @@ fn run_audio_thread(
                             let wav = synthesize_ambient_demo_wav();
                             match Decoder::new_wav(Cursor::new(wav)) {
                                 Ok(source) => {
-                                    p.append(EqualizerSource::new(source, Arc::clone(&eq_shared)));
+                                    bands.clear();
+                                    p.append(EqualizerSource::new(
+                                        source,
+                                        Arc::clone(&eq_shared),
+                                        Arc::clone(&bands),
+                                    ));
                                     p.play();
                                     has_active_track = true;
                                     info!("Started playback: {uri}");
@@ -225,9 +271,17 @@ fn run_audio_thread(
                             match File::open(&path) {
                                 Ok(f) => match Decoder::try_from(BufReader::new(f)) {
                                     Ok(source) => {
+                                        if let Some(d) = source.total_duration() {
+                                            let ms = d.as_millis() as u64;
+                                            if ms > 1000 {
+                                                current_duration_ms = ms;
+                                            }
+                                        }
+                                        bands.clear();
                                         p.append(EqualizerSource::new(
                                             source,
                                             Arc::clone(&eq_shared),
+                                            Arc::clone(&bands),
                                         ));
                                         p.play();
                                         has_active_track = true;
@@ -355,14 +409,17 @@ fn run_audio_thread(
             }
         };
 
-        let energy = if status == PlaybackStatus::Playing {
-            let t = pos_ms as f32 * 0.001;
-            let pulse = (t * 2.4).sin().abs() * 0.55
-                + (t * 5.1 + 0.8).sin().abs() * 0.30
-                + (t * 1.1).cos().abs() * 0.15;
-            (pulse * current_volume).clamp(0.05, 1.0)
+        let (bass, mid, treble, energy) = if status == PlaybackStatus::Playing {
+            let (b, m, t) = bands.load();
+            let vol = current_volume.clamp(0.0, 1.0);
+            let b = (b * vol).clamp(0.0, 1.0);
+            let m = (m * vol).clamp(0.0, 1.0);
+            let t = (t * vol).clamp(0.0, 1.0);
+            let e = (b * 0.50 + m * 0.34 + t * 0.16).clamp(0.0, 1.0);
+            (b, m, t, e)
         } else {
-            0.0
+            bands.clear();
+            (0.0, 0.0, 0.0, 0.0)
         };
 
         if let Ok(mut s) = snapshot.lock() {
@@ -371,6 +428,9 @@ fn run_audio_thread(
             s.duration_ms = current_duration_ms;
             s.volume = current_volume;
             s.energy = energy;
+            s.bass = bass;
+            s.mid = mid;
+            s.treble = treble;
             if finished {
                 s.track_finished = true;
             }
@@ -485,12 +545,27 @@ struct EqualizerSource<S> {
     cached_channels: usize,
     cached_rate: f32,
     sample_counter: u32,
+    // Real-time 3-band PCM crossover analyzer (<200Hz Bass, 200-2400Hz Mid, >2400Hz Treble)
+    bands: Arc<SharedBands>,
+    lp_bass: f32,
+    lp_mid: f32,
+    alpha_bass: f32,
+    alpha_mid: f32,
+    acc_bass: f32,
+    acc_mid: f32,
+    acc_treble: f32,
+    env_bass: f32,
+    env_mid: f32,
+    env_treble: f32,
 }
 
 impl<S: Source> EqualizerSource<S> {
-    fn new(inner: S, shared: Arc<SharedEqState>) -> Self {
+    fn new(inner: S, shared: Arc<SharedEqState>, bands: Arc<SharedBands>) -> Self {
         let ch = (inner.channels().get() as usize).clamp(1, 2);
-        let sr = inner.sample_rate().get() as f32;
+        let sr = (inner.sample_rate().get() as f32).max(8000.0);
+        let dt = 1.0 / sr;
+        let rc_bass = 1.0 / (2.0 * std::f32::consts::PI * 200.0);
+        let rc_mid = 1.0 / (2.0 * std::f32::consts::PI * 2400.0);
         let mut src = Self {
             inner,
             shared,
@@ -503,6 +578,17 @@ impl<S: Source> EqualizerSource<S> {
             cached_channels: ch,
             cached_rate: sr,
             sample_counter: 0,
+            bands,
+            lp_bass: 0.0,
+            lp_mid: 0.0,
+            alpha_bass: (dt / (rc_bass + dt)).clamp(0.001, 0.99),
+            alpha_mid: (dt / (rc_mid + dt)).clamp(0.001, 0.99),
+            acc_bass: 0.0,
+            acc_mid: 0.0,
+            acc_treble: 0.0,
+            env_bass: 0.0,
+            env_mid: 0.0,
+            env_treble: 0.0,
         };
         src.refresh_coeffs();
         src
@@ -542,18 +628,52 @@ impl<S: Source> Iterator for EqualizerSource<S> {
         if self.sample_counter & 255 == 0 {
             self.refresh_coeffs();
         }
-        if !self.enabled {
-            return Some(sample);
-        }
         let ch = self.channel_cursor % self.cached_channels;
         self.channel_cursor = (self.channel_cursor + 1) % self.cached_channels;
 
-        let mut y = sample * self.preamp_lin;
-        for b in 0..6 {
-            y = self.states[ch][b].process(y, &self.coeffs[b]);
+        let out = if self.enabled {
+            let mut y = sample * self.preamp_lin;
+            for b in 0..6 {
+                y = self.states[ch][b].process(y, &self.coeffs[b]);
+            }
+            y.clamp(-0.98, 0.98)
+        } else {
+            sample
+        };
+
+        // Real-time 3-band PCM energy extraction on channel 0 (zero allocations!)
+        if ch == 0 {
+            self.lp_bass += self.alpha_bass * (out - self.lp_bass);
+            self.lp_mid += self.alpha_mid * (out - self.lp_mid);
+            let bass_s = self.lp_bass;
+            let mid_s = self.lp_mid - self.lp_bass;
+            let treb_s = out - self.lp_mid;
+            self.acc_bass += bass_s * bass_s;
+            self.acc_mid += mid_s * mid_s;
+            self.acc_treble += treb_s * treb_s;
+
+            if self.sample_counter & 511 == 0 {
+                let n = (512.0 / self.cached_channels as f32).max(1.0);
+                let rms_b = ((self.acc_bass / n).sqrt() * 2.8).clamp(0.0, 1.0);
+                let rms_m = ((self.acc_mid / n).sqrt() * 3.4).clamp(0.0, 1.0);
+                let rms_t = ((self.acc_treble / n).sqrt() * 4.2).clamp(0.0, 1.0);
+                self.acc_bass = 0.0;
+                self.acc_mid = 0.0;
+                self.acc_treble = 0.0;
+
+                // Snappy attack (0.58), smooth natural decay (0.18)
+                let smooth = |env: &mut f32, target: f32| {
+                    let k = if target > *env { 0.58 } else { 0.18 };
+                    *env += (target - *env) * k;
+                };
+                smooth(&mut self.env_bass, rms_b);
+                smooth(&mut self.env_mid, rms_m);
+                smooth(&mut self.env_treble, rms_t);
+                self.bands.store(self.env_bass, self.env_mid, self.env_treble);
+            }
         }
-        // Soft limiter prevents harsh clipping on high bass boost
-        Some(y.clamp(-0.98, 0.98))
+
+        Some(out)
     }
 }
 

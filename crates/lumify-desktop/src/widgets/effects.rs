@@ -1017,7 +1017,9 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
         limits: &layout::Limits,
     ) -> layout::Node {
         let max_w = limits.max().width.max(40.0);
-        let top_pad = self.headroom * self.focus;
+        // CONSTANT top_pad (independent of `focus`!) guarantees 0.0px layout height shift on line change:
+        // ZERO down-then-up jump and ZERO scroll-target oscillation/jitter!
+        let top_pad = self.headroom;
 
         if self.is_blank || self.words.is_empty() {
             return layout::Node::new(Size::new(max_w, (self.font_size * 1.6).max(24.0)));
@@ -1026,7 +1028,6 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
         let word_gap = (self.font_size * 0.28).max(4.0);
         let unlim = layout::Limits::new(Size::ZERO, Size::new(max_w, f32::INFINITY));
 
-        // 1. Measure all words cleanly in 1:1 native pixel coordinates (zero scale distortion!)
         let mut raw_nodes = Vec::with_capacity(self.words.len());
         let mut total_single_w = 0.0_f32;
         for (i, (word, child_tree)) in self
@@ -1046,8 +1047,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
             raw_nodes.push(node);
         }
 
-        // 2. If it fits on 1 row, place on 1 row; if it needs 2+ rows, use balanced wrap width
-        //    so a lonely orphan last word NEVER drops alone onto row 2!
+        // Balanced wrapping prevents lonely orphan last words while keeping row_gap tight and natural!
         let wrap_limit = if total_single_w <= max_w {
             max_w
         } else if total_single_w <= max_w * 1.85 {
@@ -1055,7 +1055,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
         } else {
             max_w
         };
-        let row_gap = (self.font_size * 0.22 + (top_pad * 0.55).min(18.0)).max(6.0);
+        let row_gap = (self.font_size * 0.22 + 5.0).max(6.0);
 
         let mut nodes = Vec::with_capacity(raw_nodes.len());
         let mut cx = 0.0_f32;
@@ -1261,14 +1261,14 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
             let ay = wa.y - bounds.y;
             let bx = wb.center_x() - bounds.x;
             let by = wb.y - bounds.y;
-            let top_pad = self.headroom * self.focus;
+            let top_pad = self.headroom;
 
             // Lively linear X leap + energetic parabolic arch + 180-degree spin (exact sekaipop!)
             let mx = ax + (bx - ax) * hop_p;
             let base_y = ay + (by - ay) * hop_p;
-            let r_base = (self.font_size * 0.22).clamp(3.6, 5.8);
-            let hop_h = (top_pad - r_base * 2.2 - 6.0).clamp(7.0, 19.0);
-            let my = (base_y - (r_base * 1.45).max(5.5) - arch * hop_h).max(r_base * 1.6 + 2.0);
+            let r_base = (self.font_size * 0.20).clamp(3.4, 5.2);
+            let hop_h = (top_pad - r_base * 2.1 - 4.0).clamp(6.0, 14.0);
+            let my = (base_y - (r_base * 1.35).max(5.0) - arch * hop_h).max(r_base * 1.5 + 1.5);
 
             let scale = 1.0 + 0.28 * arch;
             let r = r_base * scale;

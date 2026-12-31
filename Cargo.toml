@@ -33,7 +33,6 @@ walkdir = "2.5"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 lofty = "0.26.0"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
-discord-rich-presence = "1.2.0"
 rfd = "0.18.0"
 iced = { version = "0.14.0", features = ["wgpu", "tiny-skia", "tokio", "image", "svg", "canvas", "advanced", "crisp", "fira-sans"] }
 

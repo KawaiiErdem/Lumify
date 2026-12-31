@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub use spotify_oauth::{
     SPOTIFY_REDIRECT_URI, SpotifyApiTrack, SpotifyAuthSession, authenticate_spotify_pkce,
-    fetch_spotify_playlist_api, open_url_in_browser,
+    fetch_spotify_playlist_api, open_url_in_browser, search_spotify_tracks_api,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -482,6 +482,26 @@ pub fn demo_soundcheck_lrc() -> &'static str {
 "
 }
 
+/// Smart catalog search: when Spotify is connected (`spotify_token` is Some), fetches songs directly
+/// from the official Spotify Web API (real Spotify catalog & covers), falling back to YouTube Music!
+pub async fn search_catalog_smart(
+    query: &str,
+    limit: usize,
+    spotify_token: Option<&str>,
+) -> Result<Vec<Track>> {
+    if let Some(tok) = spotify_token
+        && !tok.trim().is_empty()
+        && let Ok(sp_tracks) = search_spotify_tracks_api(query, tok, limit).await
+        && !sp_tracks.is_empty()
+    {
+        return Ok(sp_tracks
+            .into_iter()
+            .map(|sp| make_lazy_spotify_track(sp, "Spotify"))
+            .collect());
+    }
+    search_online(ProviderKind::YouTubeMusic, query, limit).await
+}
+
 /// Searches official **YouTube Music Songs** directly via the Innertube `WEB_REMIX` API (~0.5s).
 /// Returns ONLY genuine songs with real artist names, durations, and high-res square cover URLs —
 /// completely eliminating non-music YouTube videos (trailers, podcasts, news, long compilations).
@@ -812,21 +832,25 @@ pub async fn resolve_and_download_audio(
     let output_template = target_dir.join(format!("{stem}.%(ext)s"));
     info!("Resolving audio for {} -> {}", track.title, final_path.display());
 
-    // Fast path: `default,mweb` client downloads native `.m4a` directly (NO 403 Forbidden, NO slow re-encode!)
-    let out_mweb = Command::new("yt-dlp")
-        .args([
-            "--extractor-args",
-            "youtube:player_client=default,mweb",
-            "-f",
-            "bestaudio[ext=m4a]/bestaudio[ext=mp4]",
-            "--concurrent-fragments",
-            "4",
-            "--no-playlist",
-            "--no-warnings",
-            "-o",
-            &output_template.to_string_lossy(),
-            &resolved_uri,
-        ])
+    // Fast path: `default,mweb` client downloads native `.m4a` directly with kill_on_drop so
+    // switching songs IMMEDIATELY terminates stale downloads instead of choking bandwidth!
+    let mut cmd_fast = Command::new("yt-dlp");
+    cmd_fast.kill_on_drop(true).args([
+        "--extractor-args",
+        "youtube:player_client=default,mweb",
+        "-f",
+        "bestaudio[ext=m4a]/bestaudio[ext=mp4]/140",
+        "--concurrent-fragments",
+        "6",
+        "--socket-timeout",
+        "8",
+        "--no-playlist",
+        "--no-warnings",
+        "-o",
+        &output_template.to_string_lossy(),
+        &resolved_uri,
+    ]);
+    let out_mweb = cmd_fast
         .output()
         .await
         .context("yt-dlp ses indirme başlatılamadı")?;
@@ -835,22 +859,25 @@ pub async fn resolve_and_download_audio(
         return Ok(final_path.to_string_lossy().to_string());
     }
 
-    // Fallback path: format 251/250/249 Opus + fast m4a remux/extract (100% 403-free fallback!)
-    let output = Command::new("yt-dlp")
-        .args([
-            "-f",
-            "251/250/249/bestaudio",
-            "--extract-audio",
-            "--audio-format",
-            "m4a",
-            "--concurrent-fragments",
-            "4",
-            "--no-playlist",
-            "--no-warnings",
-            "-o",
-            &output_template.to_string_lossy(),
-            &resolved_uri,
-        ])
+    // Fallback path: format 251/250/249 Opus + fast m4a remux/extract (kill_on_drop enabled!)
+    let mut cmd_fb = Command::new("yt-dlp");
+    cmd_fb.kill_on_drop(true).args([
+        "-f",
+        "251/250/249/bestaudio",
+        "--extract-audio",
+        "--audio-format",
+        "m4a",
+        "--concurrent-fragments",
+        "6",
+        "--socket-timeout",
+        "8",
+        "--no-playlist",
+        "--no-warnings",
+        "-o",
+        &output_template.to_string_lossy(),
+        &resolved_uri,
+    ]);
+    let output = cmd_fb
         .output()
         .await
         .context("yt-dlp yedek ses indirme başlatılamadı")?;

@@ -21,7 +21,7 @@ use lumify_providers::{
     CURATED_MIXES, DISCOVER_CATEGORIES, authenticate_spotify_pkce, build_recommendation_queries,
     demo_soundcheck_lrc, demo_soundcheck_track, ensure_rounded_cover_sync, fetch_and_cache_cover,
     import_spotify_playlist, open_url_in_browser, resolve_and_download_audio,
-    resolve_lazy_track_ytm, search_online,
+    resolve_lazy_track_ytm, search_catalog_smart, search_online,
 };
 use lumify_theme::{
     BackgroundSource, BlurLayout, ColorMode, FontChoice, ThemeConfig, ThemeStyle,
@@ -29,8 +29,8 @@ use lumify_theme::{
 
 use crate::shaders::BackdropProgram;
 use crate::state::{
-    HomeFilter, LumifyApp, Message, NavTab, OnboardingStep, RightPanelMode, SearchTarget,
-    SettingsTab, SpringBank, StudioTab, VerifySuiteState, load_wallpaper_texture,
+    HomeFilter, LumifyApp, Message, NavTab, OnboardingStep, SearchTarget, SettingsTab, SpringBank,
+    StudioTab, VerifySuiteState, load_wallpaper_texture,
 };
 use crate::style::{
     extract_dominant_color_hex, image_average_luma, resolve_font, set_lite_renderer, to_iced,
@@ -342,6 +342,12 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         easter_blur_texture: None,
         window_size: (1340.0, 840.0),
         audio,
+        playback_queue: tracks.clone(),
+        up_next_queue: Vec::new(),
+        shuffle_order: Vec::new(),
+        ai_mix_track_ids: Vec::new(),
+        active_play_abort: None,
+        playlist_picker_track: None,
         tracks,
         recommended_tracks: Vec::new(),
         discover_tracks: Vec::new(),
@@ -382,8 +388,8 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         importing_spotify: false,
         new_playlist_name: String::new(),
         discord_client_id_input,
-        right_panel_mode: RightPanelMode::Lyrics,
         fullscreen_lyrics: false,
+        fs_viz_mode: 0,
         fullscreen_editor_open: false,
         fullscreen_cover_size: 320.0,
         active_cover_texture: None,
@@ -646,6 +652,19 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::PlayTrack(track) => play_track_async(app, track),
+        Message::PlayFromList { track, context } => {
+            if !context.is_empty() {
+                app.playback_queue = context;
+                rebuild_shuffle_order(app);
+            }
+            play_track_async(app, track)
+        }
+        Message::EnqueueTrackNext(track) => {
+            app.up_next_queue.push(track);
+            app.playlist_picker_track = None;
+            app.springs.press_pulse.impulse(5.0);
+            Task::none()
+        }
         Message::PlayDemoSoundcheck => {
             if let Some(t) = app
                 .tracks
@@ -661,7 +680,12 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.springs.press_pulse.impulse(8.0);
             if app.playback_status == PlaybackStatus::Stopped {
                 let idx = app.current_track_index.unwrap_or(0);
-                if let Some(t) = app.tracks.get(idx).cloned() {
+                if let Some(t) = app
+                    .playback_queue
+                    .get(idx)
+                    .or_else(|| app.tracks.get(idx))
+                    .cloned()
+                {
                     return play_track_async(app, t);
                 }
             } else {
@@ -670,29 +694,25 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::NextTrack => {
-            if !app.tracks.is_empty() {
-                let next = if app.shuffle_mode != ShuffleMode::Off && app.tracks.len() > 1 {
-                    let cur = app.current_track_index.unwrap_or(0);
-                    (cur + 3) % app.tracks.len()
-                } else {
-                    match app.current_track_index {
-                        Some(i) => (i + 1) % app.tracks.len(),
-                        None => 0,
-                    }
-                };
-                if let Some(t) = app.tracks.get(next).cloned() {
-                    return play_track_async(app, t);
-                }
+            // Explicit "Sıraya Ekle" tracks ALWAYS play next!
+            if !app.up_next_queue.is_empty() {
+                let next_tr = app.up_next_queue.remove(0);
+                return play_track_async(app, next_tr);
+            }
+            if let Some(next_idx) = compute_next_queue_index(app)
+                && let Some(t) = app.playback_queue.get(next_idx).cloned()
+            {
+                return play_track_async(app, t);
             }
             Task::none()
         }
         Message::PrevTrack => {
-            if !app.tracks.is_empty() {
+            if !app.playback_queue.is_empty() {
                 let prev = match app.current_track_index {
-                    Some(0) | None => app.tracks.len() - 1,
+                    Some(0) | None => app.playback_queue.len() - 1,
                     Some(i) => i - 1,
                 };
-                if let Some(t) = app.tracks.get(prev).cloned() {
+                if let Some(t) = app.playback_queue.get(prev).cloned() {
                     return play_track_async(app, t);
                 }
             }
@@ -729,19 +749,23 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleShuffle => {
+            let was_ai = app.shuffle_mode == ShuffleMode::SmartAi;
             app.shuffle_mode = app.shuffle_mode.next();
             app.settings.ai_smart_mix = app.shuffle_mode == ShuffleMode::SmartAi;
             app.springs.press_pulse.impulse(5.5);
             app.mark_dirty();
+            if was_ai && app.shuffle_mode != ShuffleMode::SmartAi {
+                cleanup_ai_mix_tracks(app);
+            }
             match app.shuffle_mode {
                 ShuffleMode::Off => {
-                    app.notice = Some("Karıştırma kapatıldı.".to_string());
+                    app.shuffle_order.clear();
                 }
                 ShuffleMode::Normal => {
-                    app.notice = Some("Karıştırma açıldı.".to_string());
+                    rebuild_shuffle_order(app);
                 }
                 ShuffleMode::SmartAi => {
-                    app.notice = Some("AI Akıllı Karıştırma aktif — zevkine uygun yeni şarkılar eklenecek.".to_string());
+                    rebuild_shuffle_order(app);
                     return spawn_ai_mix_task(app);
                 }
             }
@@ -761,10 +785,12 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.shuffle_mode = if v {
                 ShuffleMode::SmartAi
             } else {
+                cleanup_ai_mix_tracks(app);
                 ShuffleMode::Off
             };
             app.mark_dirty();
             if v {
+                rebuild_shuffle_order(app);
                 return spawn_ai_mix_task(app);
             }
             Task::none()
@@ -1067,10 +1093,10 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 return Task::none();
             }
             app.searching_online = true;
-            let prov = app.provider_filter.unwrap_or(ProviderKind::YouTubeMusic);
+            let sp_tok = app.spotify_access_token.clone();
             Task::perform(
                 async move {
-                    search_online(prov, &q, 14)
+                    search_catalog_smart(&q, 14, sp_tok.as_deref())
                         .await
                         .map_err(|e| format!("{e}"))
                 },
@@ -1092,9 +1118,10 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.discover_category_idx = idx;
             app.searching_online = true;
             let cat = DISCOVER_CATEGORIES[idx];
+            let sp_tok = app.spotify_access_token.clone();
             Task::perform(
                 async move {
-                    search_online(cat.provider, cat.query, 12)
+                    search_catalog_smart(cat.query, 12, sp_tok.as_deref())
                         .await
                         .map_err(|e| format!("{e}"))
                 },
@@ -1109,12 +1136,11 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 return Task::none();
             };
             app.searching_online = true;
-            app.notice = Some(format!("{} yükleniyor...", mix.title));
-            let prov = mix.provider;
             let q = mix.query.to_string();
+            let sp_tok = app.spotify_access_token.clone();
             Task::perform(
                 async move {
-                    search_online(prov, &q, 10)
+                    search_catalog_smart(&q, 10, sp_tok.as_deref())
                         .await
                         .map_err(|e| format!("{e}"))
                 },
@@ -1136,9 +1162,10 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 .into_iter()
                 .next()
                 .unwrap_or_else(|| "chill indie aesthetic official audio".to_string());
+            let sp_tok = app.spotify_access_token.clone();
             Task::perform(
                 async move {
-                    search_online(ProviderKind::YouTubeMusic, &q, 12)
+                    search_catalog_smart(&q, 12, sp_tok.as_deref())
                         .await
                         .map_err(|e| format!("{e}"))
                 },
@@ -1152,27 +1179,23 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.searching_online = false;
             match results {
                 Ok(found) => {
-                    if let Some(st) = app.store.as_mut() {
-                        let _ = st.upsert_tracks(&found);
-                    }
-                    // Merge into main queue without duplicates
-                    for t in &found {
-                        if !app.tracks.iter().any(|x| x.id == t.id) {
-                            app.tracks.push(t.clone());
-                        }
-                    }
+                    // NEVER pollute SQLite library (`app.tracks`) with casual Search/Discover/AI Mix results!
                     match target {
                         SearchTarget::Search => app.search_results = found.clone(),
                         SearchTarget::HomeRecommendations => app.recommended_tracks = found.clone(),
                         SearchTarget::Discover => app.discover_tracks = found.clone(),
                         SearchTarget::AiMixAppend => {
-                            app.notice = Some(format!(
-                                "AI Akıllı Karışım sıraya {} yeni parça ekledi",
-                                found.len()
-                            ));
+                            if app.shuffle_mode == ShuffleMode::SmartAi {
+                                for t in &found {
+                                    if !app.playback_queue.iter().any(|x| x.id == t.id) {
+                                        app.playback_queue.push(t.clone());
+                                        app.ai_mix_track_ids.push(t.id.clone());
+                                    }
+                                }
+                                rebuild_shuffle_order(app);
+                            }
                         }
                     }
-                    // Fetch cover thumbnails asynchronously in background
                     return spawn_cover_fetches(&found);
                 }
                 Err(err) => {
@@ -1352,22 +1375,33 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::PlayCurrentPlaylist => {
-            let first: Option<Track> = match app.selected_playlist_id.as_deref() {
-                Some("__liked__") => app.tracks.iter().find(|t| app.is_liked(&t.id)).cloned(),
-                Some("__downloaded__") => app.tracks.iter().find(|t| t.is_downloaded).cloned(),
+            let ctx: Vec<Track> = match app.selected_playlist_id.as_deref() {
+                Some("__liked__") => app
+                    .tracks
+                    .iter()
+                    .filter(|t| app.is_liked(&t.id))
+                    .cloned()
+                    .collect(),
+                Some("__downloaded__") => {
+                    app.tracks.iter().filter(|t| t.is_downloaded).cloned().collect()
+                }
                 Some(pid) => app
                     .playlists
                     .iter()
                     .find(|p| p.id == pid)
-                    .and_then(|pl| {
+                    .map(|pl| {
                         pl.track_ids
                             .iter()
-                            .find_map(|tid| app.tracks.iter().find(|t| &t.id == tid).cloned())
-                    }),
-                None => app.tracks.first().cloned(),
+                            .filter_map(|tid| app.tracks.iter().find(|t| &t.id == tid).cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                None => app.tracks.clone(),
             };
-            if let Some(tr) = first {
-                return play_track_async(app, tr);
+            if let Some(first) = ctx.first().cloned() {
+                app.playback_queue = ctx;
+                rebuild_shuffle_order(app);
+                return play_track_async(app, first);
             }
             Task::none()
         }
@@ -1446,37 +1480,57 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::AddTrackToPlaylist(track_id) => {
-            if app.playlists.is_empty() {
-                let pl = Playlist {
-                    id: "pl:favoriler".to_string(),
-                    name: "Favori Listem".to_string(),
-                    description: "Lumify çalma listesi".to_string(),
-                    track_ids: vec![track_id.clone()],
-                    cover_path: None,
-                };
-                if let Some(st) = app.store.as_mut() {
-                    let _ = st.upsert_playlist(&pl);
-                }
-                app.playlists.push(pl);
-                return Task::none();
+        Message::OpenPlaylistPicker(track) => {
+            app.playlist_picker_track = Some(track);
+            Task::none()
+        }
+        Message::ClosePlaylistPicker => {
+            app.playlist_picker_track = None;
+            Task::none()
+        }
+        Message::AddTrackToSpecificPlaylist { playlist_id, track } => {
+            if !app.tracks.iter().any(|t| t.id == track.id) {
+                app.tracks.push(track.clone());
             }
-            let target_idx = app
-                .selected_playlist_id
-                .as_deref()
-                .and_then(|pid| app.playlists.iter().position(|p| p.id == pid))
-                .unwrap_or(0);
-            if let Some(pl) = app.playlists.get_mut(target_idx) {
-                if !pl.track_ids.contains(&track_id) {
-                    pl.track_ids.push(track_id);
+            if let Some(st) = app.store.as_mut() {
+                let _ = st.upsert_tracks(&[track.clone()]);
+            }
+            if let Some(pl) = app.playlists.iter_mut().find(|p| p.id == playlist_id) {
+                if !pl.track_ids.contains(&track.id) {
+                    pl.track_ids.push(track.id);
                     let cloned = pl.clone();
                     if let Some(st) = app.store.as_mut() {
                         let _ = st.upsert_playlist(&cloned);
                     }
-                    app.notice = Some(format!("Şarkı \"{}\" listesine eklendi!", cloned.name));
-                } else {
-                    app.notice = Some(format!("Bu şarkı zaten \"{}\" listesinde.", pl.name));
                 }
+            }
+            app.playlist_picker_track = None;
+            Task::none()
+        }
+        Message::RemoveTrackFromPlaylist {
+            playlist_id,
+            track_id,
+        } => {
+            if let Some(pl) = app.playlists.iter_mut().find(|p| p.id == playlist_id) {
+                pl.track_ids.retain(|id| id != &track_id);
+                let cloned = pl.clone();
+                if let Some(st) = app.store.as_mut() {
+                    let _ = st.upsert_playlist(&cloned);
+                }
+            }
+            Task::none()
+        }
+        Message::AddTrackToPlaylist(track_id) => {
+            if let Some(tr) = app
+                .tracks
+                .iter()
+                .chain(app.recommended_tracks.iter())
+                .chain(app.discover_tracks.iter())
+                .chain(app.search_results.iter())
+                .find(|t| t.id == track_id)
+                .cloned()
+            {
+                app.playlist_picker_track = Some(tr);
             }
             Task::none()
         }
@@ -1484,51 +1538,12 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             if let Some(st) = &app.store {
                 let _ = st.clear_history();
             }
-            app.notice = Some("Dinleme geçmişi temizlendi.".to_string());
             Task::none()
         }
-        // Lyrics Side Panel, Queue Panel, Fullscreen Lyrics, Translation & Independent Font
+        // Lyrics Side Panel, Fullscreen Lyrics (0ms-hitch GPU transition!), Visualizer & Translation
         Message::ToggleLyricsPanel => {
-            if app.settings.lyrics_panel_open && app.right_panel_mode == RightPanelMode::Lyrics {
-                app.settings.lyrics_panel_open = false;
-            } else {
-                app.settings.lyrics_panel_open = true;
-                app.right_panel_mode = RightPanelMode::Lyrics;
-            }
+            app.settings.lyrics_panel_open = !app.settings.lyrics_panel_open;
             app.mark_dirty();
-            Task::none()
-        }
-        Message::ToggleQueuePanel => {
-            if app.settings.lyrics_panel_open && app.right_panel_mode == RightPanelMode::Queue {
-                app.settings.lyrics_panel_open = false;
-            } else {
-                app.settings.lyrics_panel_open = true;
-                app.right_panel_mode = RightPanelMode::Queue;
-            }
-            app.mark_dirty();
-            Task::none()
-        }
-        Message::SetRightPanelMode(mode) => {
-            app.right_panel_mode = mode;
-            app.settings.lyrics_panel_open = true;
-            app.mark_dirty();
-            Task::none()
-        }
-        Message::PlayQueueIndex(idx) => {
-            if let Some(track) = app.tracks.get(idx).cloned() {
-                return play_track_async(app, track);
-            }
-            Task::none()
-        }
-        Message::RemoveFromQueue(idx) => {
-            if idx < app.tracks.len() && app.current_track_index != Some(idx) {
-                app.tracks.remove(idx);
-                if let Some(cur) = app.current_track_index
-                    && idx < cur
-                {
-                    app.current_track_index = Some(cur - 1);
-                }
-            }
             Task::none()
         }
         Message::ToggleFullscreenLyrics => {
@@ -1536,23 +1551,11 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.springs
                 .fullscreen_fade
                 .set_target(if app.fullscreen_lyrics { 1.0 } else { 0.0 });
-            if app.fullscreen_lyrics
-                && let Some(path) = app.current_track().and_then(|t| t.cover_path.clone())
-            {
-                app.active_cover_luma = image_average_luma(PathBuf::from(&path).as_path());
-                if !app.is_lite_effective() {
-                    app.wallpaper_version += 1;
-                    app.active_cover_texture =
-                        load_wallpaper_texture(PathBuf::from(&path).as_path(), app.wallpaper_version).ok();
-                }
-            }
-            // Capture live workspace snapshot on entering Fullscreen so the GPU blur & fade transition is seamless!
-            if app.fullscreen_lyrics && !app.is_lite_effective() {
-                return window::latest().then(|opt| match opt {
-                    Some(id) => window::screenshot(id).map(Message::EasterBackdropCaptured),
-                    None => Task::none(),
-                });
-            }
+            Task::none()
+        }
+        Message::CycleFsVizMode => {
+            app.fs_viz_mode = (app.fs_viz_mode + 1) % 4;
+            app.springs.press_pulse.impulse(5.0);
             Task::none()
         }
         Message::ToggleFullscreenEditor => {
@@ -2019,7 +2022,6 @@ fn run_verify_step(app: &mut LumifyApp) -> Task<Message> {
             app.springs.nav_pill_y.value = NavTab::Library.index() as f32 * 54.0;
             app.springs.nav_pill_y.set_target(NavTab::Library.index() as f32 * 54.0);
             app.settings.lyrics_panel_open = true;
-            app.right_panel_mode = RightPanelMode::Lyrics;
             app.theme_cfg.apply_surface_style(ThemeStyle::Material3);
             app.theme_cfg.color_mode = ColorMode::Dark;
             app.theme_cfg.palette_index = 0;
@@ -2223,14 +2225,18 @@ for c in json.load(sys.stdin):
 }
 
 fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
-    let idx = if let Some(pos) = app.tracks.iter().position(|t| t.id == track.id) {
+    // Place track inside active playback_queue (without polluting SQLite library `app.tracks`!)
+    let idx = if let Some(pos) = app.playback_queue.iter().position(|t| t.id == track.id) {
         pos
     } else {
-        app.tracks.push(track.clone());
-        app.tracks.len() - 1
+        app.playback_queue.push(track.clone());
+        app.playback_queue.len() - 1
     };
 
-    // IMMEDIATELY silence the previous track & bump request sequence so switching feels instant!
+    // IMMEDIATELY abort any in-flight yt-dlp download so zombie processes NEVER choke bandwidth!
+    if let Some(handle) = app.active_play_abort.take() {
+        handle.abort();
+    }
     app.play_request_seq = app.play_request_seq.wrapping_add(1);
     let seq = app.play_request_seq;
     app.audio.stop();
@@ -2299,13 +2305,13 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
         |(track_id, lines)| Message::LyricsFetched { track_id, lines },
     ));
 
-    // Resolve stream via yt-dlp to cached .m4a and play!
+    // Resolve stream via yt-dlp to cached .m4a (abortable so switching tracks kills stale yt-dlp instantly!)
     app.resolving_track_id = Some(track.id.clone());
     app.playback_status = PlaybackStatus::Buffering;
     let cache_dir = LumifyStore::default_data_dir().join("cache");
     let dl_dir = app.settings.downloads_dir.as_ref().map(PathBuf::from);
     let t_clone = track.clone();
-    tasks.push(Task::perform(
+    let (dl_task, abort_handle) = Task::perform(
         async move {
             let res =
                 resolve_and_download_audio(&t_clone, &cache_dir, dl_dir.as_deref(), false)
@@ -2319,26 +2325,82 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
             local_path,
             offline_save: false,
         },
-    ));
+    )
+    .abortable();
+    app.active_play_abort = Some(abort_handle);
+    tasks.push(dl_task);
 
     // If AI Smart Shuffle is enabled and queue is running low, weave in fresh taste-matched tracks!
-    if app.shuffle_mode == ShuffleMode::SmartAi && idx + 2 >= app.tracks.len() {
+    if app.shuffle_mode == ShuffleMode::SmartAi && idx + 2 >= app.playback_queue.len() {
         tasks.push(spawn_ai_mix_task(app));
     }
 
     Task::batch(tasks)
 }
 
-/// Silently pre-fetches the next track in the queue into stream cache so Next is INSTANT!
-fn spawn_prefetch_next(app: &LumifyApp) -> Task<Message> {
-    let Some(cur) = app.current_track_index else {
-        return Task::none();
-    };
-    if app.tracks.len() <= 1 {
-        return Task::none();
+/// Real Fisher-Yates shuffle over `app.playback_queue` (replaces broken `(cur + 3) % len`!).
+fn rebuild_shuffle_order(app: &mut LumifyApp) {
+    let n = app.playback_queue.len();
+    if n <= 1 {
+        app.shuffle_order.clear();
+        return;
     }
-    let next_idx = (cur + 1) % app.tracks.len();
-    let Some(next_track) = app.tracks.get(next_idx).cloned() else {
+    let mut order: Vec<usize> = (0..n).collect();
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    for i in (1..n).rev() {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let j = ((seed >> 33) as usize) % (i + 1);
+        order.swap(i, j);
+    }
+    app.shuffle_order = order;
+}
+
+/// Computes the ACTUAL next track index in `playback_queue`, respecting real Fisher-Yates Shuffle!
+fn compute_next_queue_index(app: &LumifyApp) -> Option<usize> {
+    let n = app.playback_queue.len();
+    if n == 0 {
+        return None;
+    }
+    let cur = app.current_track_index.unwrap_or(0);
+    if app.shuffle_mode != ShuffleMode::Off && n > 1 {
+        if app.shuffle_order.len() == n
+            && let Some(pos) = app.shuffle_order.iter().position(|&idx| idx == cur)
+        {
+            return Some(app.shuffle_order[(pos + 1) % n]);
+        }
+        return Some((cur + 1) % n);
+    }
+    Some((cur + 1) % n)
+}
+
+/// Removes all AI-injected tracks from `playback_queue` immediately when AI Mix is turned OFF!
+fn cleanup_ai_mix_tracks(app: &mut LumifyApp) {
+    if app.ai_mix_track_ids.is_empty() {
+        return;
+    }
+    let current_id = app.current_track().map(|t| t.id.clone());
+    app.playback_queue.retain(|t| {
+        current_id.as_deref() == Some(t.id.as_str()) || !app.ai_mix_track_ids.contains(&t.id)
+    });
+    app.ai_mix_track_ids.clear();
+    if let Some(cid) = current_id {
+        app.current_track_index = app.playback_queue.iter().position(|t| t.id == cid);
+    }
+    app.shuffle_order.clear();
+}
+
+/// Silently pre-fetches the ACTUAL next track (up_next_queue or shuffled/sequential next) so Next is INSTANT!
+fn spawn_prefetch_next(app: &LumifyApp) -> Task<Message> {
+    let next_track = if let Some(t) = app.up_next_queue.first().cloned() {
+        t
+    } else if let Some(idx) = compute_next_queue_index(app)
+        && let Some(t) = app.playback_queue.get(idx).cloned()
+    {
+        t
+    } else {
         return Task::none();
     };
     if next_track.source_uri == DEMO_SOUNDCHECK_URI {
@@ -2367,9 +2429,10 @@ fn spawn_ai_mix_task(app: &LumifyApp) -> Task<Message> {
         .next()
         .unwrap_or_else(|| "indie electronic discovery official audio".to_string());
 
+    let sp_tok = app.spotify_access_token.clone();
     Task::perform(
         async move {
-            search_online(ProviderKind::YouTubeMusic, &q, 6)
+            search_catalog_smart(&q, 6, sp_tok.as_deref())
                 .await
                 .map_err(|e| format!("{e}"))
         },
@@ -2492,6 +2555,15 @@ fn apply_audio_snapshot(
         app.position_ms = snap.position_ms;
         if snap.duration_ms > 0 {
             app.duration_ms = snap.duration_ms;
+            if let Some(cur_id) = app.current_track().map(|t| t.id.clone()) {
+                for list in [&mut app.playback_queue, &mut app.tracks] {
+                    if let Some(tr) = list.iter_mut().find(|x| x.id == cur_id)
+                        && tr.duration_ms != snap.duration_ms
+                    {
+                        tr.duration_ms = snap.duration_ms;
+                    }
+                }
+            }
         }
         let audio_sec = snap.position_ms as f32 / 1000.0;
         if snap.status != PlaybackStatus::Playing {
@@ -2518,12 +2590,15 @@ fn apply_audio_snapshot(
             0.0
         });
     app.springs.audio_energy.set_target(snap.energy);
+    app.springs.audio_bass.set_target(snap.bass);
+    app.springs.audio_mid.set_target(snap.mid);
+    app.springs.audio_treble.set_target(snap.treble);
 
     if let Some(err) = snap.last_error {
         app.notice = Some(err);
     }
 
-    // Only notify Discord worker when actual state changes (never spam!)
+    // Only notify Discord worker when actual state changes (Vynz-grade live timestamps + paused display!)
     let cur_id = app.current_track().map(|t| t.id.clone());
     let lyric_line = app.active_lyric_text().map(str::to_string);
     let is_playing = app.playback_status == PlaybackStatus::Playing;
@@ -2535,6 +2610,8 @@ fn apply_audio_snapshot(
             current.as_ref(),
             lyric_line.as_deref(),
             is_playing,
+            app.position_ms,
+            app.duration_ms,
         );
     }
 
@@ -2662,14 +2739,22 @@ fn view(app: &LumifyApp) -> Element<'_, Message> {
         [app.theme_cfg.blur_anchor_x, app.theme_cfg.blur_anchor_y]
     };
 
+    let fs_ease = 1.0 - (1.0 - fs_p).powi(3);
     let backdrop = shader(BackdropProgram {
         time: app.shader_time,
         blur_intensity: app.theme_cfg.blur_intensity,
         darkness: app.theme_cfg.darkness,
         glass_mix: app.springs.glass_mix.value.clamp(0.0, 1.0),
         audio_energy: app.springs.audio_energy.value.clamp(0.0, 1.0),
+        audio_bands: [
+            app.springs.audio_bass.value.clamp(0.0, 1.0),
+            app.springs.audio_mid.value.clamp(0.0, 1.0),
+            app.springs.audio_treble.value.clamp(0.0, 1.0),
+            fs_ease,
+        ],
         blur_layout: app.theme_cfg.blur_layout,
         fullscreen_split_blur: use_fs_split,
+        fs_viz_mode: app.fs_viz_mode,
         anchor: live_anchor,
         blur_spread: app.theme_cfg.blur_spread,
         motion_speed: app.theme_cfg.blur_motion_speed,

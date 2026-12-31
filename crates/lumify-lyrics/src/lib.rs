@@ -302,6 +302,13 @@ pub fn tokenize_lyric_line(text: &str) -> Vec<LyricToken> {
         }
     }
     flush(&mut tokens, &mut cur, cur_adlib, &mut pending_gap);
+    // If the ENTIRE line is inside parentheses (e.g. "(Yap her istediğini)"), treat it as a normal
+    // main lyric line so it NEVER shrinks to 78% when active!
+    if !tokens.is_empty() && tokens.iter().all(|t| t.is_adlib) {
+        for tok in &mut tokens {
+            tok.is_adlib = false;
+        }
+    }
     tokens
 }
 
