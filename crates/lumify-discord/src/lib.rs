@@ -63,7 +63,8 @@ pub fn format_presence_payload(
     PresenceSnapshot {
         details,
         state,
-        album: track.album.clone(),
+        // Never expose user's playlist name on Discord Rich Presence
+        album: String::new(),
         cover_url: track.cover_url.clone(),
         position_ms: 0,
         duration_ms: track.duration_ms,

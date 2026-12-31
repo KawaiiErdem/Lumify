@@ -368,8 +368,23 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
     .width(Fill)
     .height(Length::Fixed(total_nav_h));
 
-    // Quick playlist icons + Create Playlist (+) at bottom of rail
+    // Update available badge + Quick playlist icons + Create Playlist (+) at bottom of rail
     let mut pl_col = Column::new().spacing(6).align_x(Alignment::Center);
+    if app.latest_release.as_ref().is_some_and(|r| r.is_newer) {
+        pl_col = pl_col.push(
+            motion_button(
+                icon_canvas(IconKind::Download(false), 18.0, scheme.on_primary),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Primary)
+            .padding(10)
+            .radius(14.0)
+            .morph_to(10.0)
+            .intensity(cfg.animation_intensity)
+            .on_press(Message::SelectSettingsTab(SettingsTab::Integrations)),
+        );
+    }
     pl_col = pl_col.push(
         motion_button(
             icon_canvas(IconKind::Plus, 18.0, scheme.on_surface_variant),
