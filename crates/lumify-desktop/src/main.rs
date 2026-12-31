@@ -234,11 +234,34 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
     } else {
         settings.discord.client_id.clone()
     };
-    let shuffle_mode = if settings.ai_smart_mix {
-        ShuffleMode::SmartAi
-    } else {
-        ShuffleMode::Off
+    let saved_shuffle = store
+        .as_ref()
+        .and_then(|s| s.load_kv("shuffle_mode").ok().flatten());
+    let shuffle_mode = match saved_shuffle.as_deref() {
+        Some("off") => ShuffleMode::Off,
+        Some("normal") => ShuffleMode::Normal,
+        Some("ai") => ShuffleMode::SmartAi,
+        _ => {
+            if settings.ai_smart_mix {
+                ShuffleMode::SmartAi
+            } else {
+                ShuffleMode::Off
+            }
+        }
     };
+    let saved_repeat = store
+        .as_ref()
+        .and_then(|s| s.load_kv("repeat_mode").ok().flatten());
+    let repeat_mode = match saved_repeat.as_deref() {
+        Some("all") => RepeatMode::All,
+        Some("one") => RepeatMode::One,
+        _ => RepeatMode::Off,
+    };
+    let playing_from_playlist = store
+        .as_ref()
+        .and_then(|s| s.load_kv("playing_from_playlist").ok().flatten())
+        .as_deref()
+        == Some("1");
     let pre_mute_volume = settings.volume.max(0.5);
 
     let mut startup_tasks = Vec::new();
@@ -437,7 +460,8 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         duration_ms: initial_duration_ms,
         pre_mute_volume,
         shuffle_mode,
-        repeat: RepeatMode::Off,
+        playing_from_playlist,
+        repeat: repeat_mode,
         search_query: String::new(),
         provider_filter: None,
         spotify_client_id_input,
@@ -474,6 +498,27 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         shader_time: 0.0,
         verify_suite,
     };
+
+    // Load resumed track's cover texture + dynamic color immediately on startup so right panel & fullscreen are ready!
+    if let Some(t) = &initial_track
+        && let Some(path) = &t.cover_path
+    {
+        app.active_cover_luma = image_average_luma(PathBuf::from(path).as_path());
+        if !app.is_lite_effective() {
+            app.wallpaper_version += 1;
+            app.active_cover_texture =
+                load_wallpaper_texture(PathBuf::from(path).as_path(), app.wallpaper_version).ok();
+        }
+        if app.theme_cfg.dynamic_color_mode
+            && let Some(hex) = extract_dominant_color_hex(PathBuf::from(path).as_path())
+        {
+            app.dynamic_seed_hex = Some(hex);
+            apply_theme_targets(&mut app);
+        }
+    }
+    if app.shuffle_mode != ShuffleMode::Off {
+        rebuild_shuffle_order(&mut app);
+    }
 
     let heal_task = pump_metadata_resolves(&mut app);
     startup_tasks.push(heal_task);
@@ -712,8 +757,41 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::PlayTrack(track) => play_track_async(app, track),
+        Message::PlayTrack(track) => {
+            app.playing_from_playlist = false;
+            if app.repeat == RepeatMode::All {
+                app.repeat = RepeatMode::Off;
+            }
+            if app.shuffle_mode == ShuffleMode::Normal {
+                app.shuffle_mode = ShuffleMode::Off;
+                app.shuffle_order.clear();
+            }
+            if let Some(st) = &app.store {
+                let _ = st.save_kv("playing_from_playlist", "0");
+                let _ = st.save_kv(
+                    "repeat_mode",
+                    match app.repeat {
+                        RepeatMode::Off => "off",
+                        RepeatMode::All => "all",
+                        RepeatMode::One => "one",
+                    },
+                );
+                let _ = st.save_kv(
+                    "shuffle_mode",
+                    match app.shuffle_mode {
+                        ShuffleMode::Off => "off",
+                        ShuffleMode::Normal => "normal",
+                        ShuffleMode::SmartAi => "ai",
+                    },
+                );
+            }
+            play_track_async(app, track)
+        }
         Message::PlayFromList { track, context } => {
+            app.playing_from_playlist = true;
+            if let Some(st) = &app.store {
+                let _ = st.save_kv("playing_from_playlist", "1");
+            }
             if !context.is_empty() {
                 app.playback_queue = (*context).clone();
                 rebuild_shuffle_order(app);
@@ -817,10 +895,28 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::ToggleShuffle => {
             let was_ai = app.shuffle_mode == ShuffleMode::SmartAi;
-            app.shuffle_mode = app.shuffle_mode.next();
+            app.shuffle_mode = if app.playing_from_playlist {
+                app.shuffle_mode.next()
+            } else {
+                // Outside a playlist, only AI Smart Mix makes sense (no normal playlist shuffle!)
+                match app.shuffle_mode {
+                    ShuffleMode::SmartAi => ShuffleMode::Off,
+                    _ => ShuffleMode::SmartAi,
+                }
+            };
             app.settings.ai_smart_mix = app.shuffle_mode == ShuffleMode::SmartAi;
             app.springs.press_pulse.impulse(5.5);
             app.mark_dirty();
+            if let Some(st) = &app.store {
+                let _ = st.save_kv(
+                    "shuffle_mode",
+                    match app.shuffle_mode {
+                        ShuffleMode::Off => "off",
+                        ShuffleMode::Normal => "normal",
+                        ShuffleMode::SmartAi => "ai",
+                    },
+                );
+            }
             if was_ai && app.shuffle_mode != ShuffleMode::SmartAi {
                 cleanup_ai_mix_tracks(app);
             }
@@ -839,11 +935,29 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::CycleRepeat => {
-            app.repeat = match app.repeat {
-                RepeatMode::Off => RepeatMode::All,
-                RepeatMode::All => RepeatMode::One,
-                RepeatMode::One => RepeatMode::Off,
+            app.repeat = if app.playing_from_playlist {
+                match app.repeat {
+                    RepeatMode::Off => RepeatMode::All,
+                    RepeatMode::All => RepeatMode::One,
+                    RepeatMode::One => RepeatMode::Off,
+                }
+            } else {
+                // Outside a playlist, toggle only single-track repeat (Off <-> One)
+                match app.repeat {
+                    RepeatMode::One => RepeatMode::Off,
+                    _ => RepeatMode::One,
+                }
             };
+            if let Some(st) = &app.store {
+                let _ = st.save_kv(
+                    "repeat_mode",
+                    match app.repeat {
+                        RepeatMode::Off => "off",
+                        RepeatMode::All => "all",
+                        RepeatMode::One => "one",
+                    },
+                );
+            }
             app.springs.press_pulse.impulse(5.0);
             Task::none()
         }

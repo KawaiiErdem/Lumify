@@ -457,6 +457,7 @@ pub struct LumifyApp {
     pub duration_ms: u64,
     pub pre_mute_volume: f32,
     pub shuffle_mode: ShuffleMode,
+    pub playing_from_playlist: bool,
     pub repeat: RepeatMode,
 
     pub search_query: String,

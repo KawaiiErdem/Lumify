@@ -487,60 +487,63 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
     let mut col = Column::new().spacing(16).width(Fill);
     let mut wf = 0usize;
 
-    // 1. Sleek Top Switcher Strip: Playlist pills (with mini covers!) + compact "+ Oluştur" & "Spotify Aktar" buttons
-    let mut pl_row = Row::new().spacing(8).padding([3, 2]);
-    pl_row = pl_row.push(
-        motion_button(text("Tüm Parçalar").size(12).font(font_bold), scheme, g)
-            .variant(ButtonVariant::Surface {
-                selected: app.selected_playlist_id.is_none(),
-            })
-            .padding([7, 14])
-            .radius(999.0)
-            .morph_to(12.0)
-            .intensity(cfg.animation_intensity)
-            .on_press(Message::SelectPlaylist(None)),
-    );
-    pl_row = pl_row.push(
-        motion_button(
-            row![
-                icon_canvas(
-                    IconKind::Heart(true),
-                    13.0,
-                    if app.selected_playlist_id.as_deref() == Some("__liked__") {
-                        scheme.on_primary_container
+    // 1. Sleek Top Switcher Strip: 54x54 cover-art squares for ALL collections (All, Liked, Downloaded, Playlists)
+    let tile_sz = 54.0_f32;
+    let build_special_tile = |icon: IconKind, c1: Rgba, c2: Rgba, sel: bool, msg: Message| -> Element<'_, Message> {
+        let tile = container(icon_canvas(icon, 24.0, Rgba::rgb(0.98, 0.98, 1.0)))
+            .width(Length::Fixed(tile_sz))
+            .height(Length::Fixed(tile_sz))
+            .center_x(Length::Fixed(tile_sz))
+            .center_y(Length::Fixed(tile_sz))
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(iced::Radians(2.35))
+                        .add_stop(0.0, to_iced(c1))
+                        .add_stop(1.0, to_iced(c2)),
+                ))),
+                border: Border {
+                    color: if sel {
+                        to_iced(scheme.primary)
                     } else {
-                        scheme.primary
-                    }
-                ),
-                text(format!("Beğenilenler ({})", app.liked_ids.len()))
-                    .size(12)
-                    .font(font_bold),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            scheme,
-            g,
-        )
-        .variant(ButtonVariant::Surface {
-            selected: app.selected_playlist_id.as_deref() == Some("__liked__"),
-        })
-        .padding([7, 14])
-        .radius(999.0)
-        .morph_to(12.0)
-        .intensity(cfg.animation_intensity)
-        .on_press(Message::SelectPlaylist(Some("__liked__".into()))),
-    );
-    pl_row = pl_row.push(
-        motion_button(text("İndirilenler").size(12).font(font_bold), scheme, g)
-            .variant(ButtonVariant::Surface {
-                selected: app.selected_playlist_id.as_deref() == Some("__downloaded__"),
-            })
-            .padding([7, 14])
-            .radius(999.0)
-            .morph_to(12.0)
+                        to_iced(scheme.outline_variant.with_alpha(0.18))
+                    },
+                    width: if sel { 2.2 } else { 0.8 },
+                    radius: 14.0.into(),
+                },
+                ..Default::default()
+            });
+        motion_button(tile, scheme, g)
+            .variant(ButtonVariant::Ghost { selected: false })
+            .padding(0)
+            .radius(14.0)
+            .morph_to(18.0)
             .intensity(cfg.animation_intensity)
-            .on_press(Message::SelectPlaylist(Some("__downloaded__".into()))),
-    );
+            .on_press(msg)
+            .into()
+    };
+
+    let mut pl_row = Row::new().spacing(10).padding([4, 2]).align_y(Alignment::Center);
+    pl_row = pl_row.push(build_special_tile(
+        IconKind::Library,
+        scheme.primary,
+        scheme.tertiary,
+        app.selected_playlist_id.is_none(),
+        Message::SelectPlaylist(None),
+    ));
+    pl_row = pl_row.push(build_special_tile(
+        IconKind::Heart(true),
+        Rgba::rgb(0.92, 0.32, 0.56),
+        Rgba::rgb(0.45, 0.16, 0.42),
+        app.selected_playlist_id.as_deref() == Some("__liked__"),
+        Message::SelectPlaylist(Some("__liked__".into())),
+    ));
+    pl_row = pl_row.push(build_special_tile(
+        IconKind::Download(false),
+        Rgba::rgb(0.18, 0.68, 0.56),
+        Rgba::rgb(0.12, 0.34, 0.44),
+        app.selected_playlist_id.as_deref() == Some("__downloaded__"),
+        Message::SelectPlaylist(Some("__downloaded__".into())),
+    ));
     for pl in &app.playlists {
         let sel = app.selected_playlist_id.as_deref() == Some(pl.id.as_str());
         let mini_cover = pl.cover_path.clone().or_else(|| {
@@ -548,11 +551,11 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                 .iter()
                 .find_map(|tid| app.tracks.iter().find(|t| &t.id == tid)?.cover_path.clone())
         });
-        let cover_tile: Element<'_, Message> = if let Some(cpath) = mini_cover {
+        let inner: Element<'_, Message> = if let Some(cpath) = mini_cover {
             image(image::Handle::from_path(cpath))
-                .width(Length::Fixed(38.0))
-                .height(Length::Fixed(38.0))
-                .border_radius(10.0)
+                .width(Length::Fixed(tile_sz))
+                .height(Length::Fixed(tile_sz))
+                .border_radius(13.0)
                 .content_fit(ContentFit::Cover)
                 .into()
         } else {
@@ -564,30 +567,49 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                 .unwrap_or_else(|| "♪".to_string());
             container(
                 text(initial)
-                    .size(15)
+                    .size(20)
                     .font(font_bold)
                     .color(to_iced(scheme.on_primary_container)),
             )
-            .width(Length::Fixed(38.0))
-            .height(Length::Fixed(38.0))
-            .center_x(Length::Fixed(38.0))
-            .center_y(Length::Fixed(38.0))
+            .width(Length::Fixed(tile_sz))
+            .height(Length::Fixed(tile_sz))
+            .center_x(Length::Fixed(tile_sz))
+            .center_y(Length::Fixed(tile_sz))
             .style(move |_| container::Style {
-                background: Some(Background::Color(to_iced(scheme.primary_container))),
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(iced::Radians(2.35))
+                        .add_stop(0.0, to_iced(scheme.primary_container))
+                        .add_stop(1.0, to_iced(scheme.surface_container_highest)),
+                ))),
                 border: Border {
-                    radius: 10.0.into(),
+                    radius: 13.0.into(),
                     ..Default::default()
                 },
                 ..Default::default()
             })
             .into()
         };
+        let cover_tile = container(inner)
+            .width(Length::Fixed(tile_sz))
+            .height(Length::Fixed(tile_sz))
+            .style(move |_| container::Style {
+                border: Border {
+                    color: if sel {
+                        to_iced(scheme.primary)
+                    } else {
+                        to_iced(scheme.outline_variant.with_alpha(0.18))
+                    },
+                    width: if sel { 2.2 } else { 0.8 },
+                    radius: 14.0.into(),
+                },
+                ..Default::default()
+            });
         pl_row = pl_row.push(
             motion_button(cover_tile, scheme, g)
-                .variant(ButtonVariant::Surface { selected: sel })
-                .padding(3)
-                .radius(13.0)
-                .morph_to(16.0)
+                .variant(ButtonVariant::Ghost { selected: false })
+                .padding(0)
+                .radius(14.0)
+                .morph_to(18.0)
                 .intensity(cfg.animation_intensity)
                 .on_press(Message::SelectPlaylist(Some(pl.id.clone()))),
         );
