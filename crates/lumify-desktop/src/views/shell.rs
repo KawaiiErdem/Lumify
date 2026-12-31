@@ -1306,20 +1306,21 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
     let cover_widget: Element<'_, Message> = if let Some(track) = current
         && let Some(path) = &track.cover_path
     {
+        let cov_rad = (cover_sz * 0.14).clamp(22.0, 44.0);
         container(
             image(image::Handle::from_path(path))
                 .width(Length::Fixed(cover_sz))
                 .height(Length::Fixed(cover_sz))
-                .border_radius(24.0)
+                .border_radius(cov_rad)
                 .content_fit(ContentFit::Cover),
         )
         .width(Length::Fixed(cover_sz))
         .height(Length::Fixed(cover_sz))
-        .style(|_| container::Style {
+        .style(move |_| container::Style {
             border: Border {
-                radius: 24.0.into(),
-                color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.22),
-                width: 1.0,
+                radius: cov_rad.into(),
+                color: iced::Color::TRANSPARENT,
+                width: 0.0,
             },
             shadow: if is_lite_renderer() {
                 iced::Shadow::default()

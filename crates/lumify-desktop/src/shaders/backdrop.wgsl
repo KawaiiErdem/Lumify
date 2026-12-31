@@ -304,17 +304,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
             let base_edge = 0.375;
             let local_blur = clamp(0.62 + field.w * 0.58, 0.55, 1.25);
-            let wp = sample_blurred_wallpaper(in.uv, local_blur);
+            // Center the album cover squarely on the LEFT stage (`x: 0.0..0.44 -> 0.0..1.0`)
+            // so the bright center of the artwork always shines behind the left stage!
+            let left_uv = vec2<f32>(clamp(in.uv.x / 0.44, 0.0, 1.0), in.uv.y);
+            let wp = sample_blurred_wallpaper(left_uv, local_blur);
+            let song_accent = sample_blurred_wallpaper(vec2<f32>(0.50, in.uv.y), 1.35);
             let surf_luma = dot(u.surface_color.rgb, vec3<f32>(0.299, 0.587, 0.114));
 
             var left_tinted: vec3<f32>;
             var glow_tint: vec3<f32>;
             if (surf_luma > 0.55) {
-                left_tinted = mix(mix(wp, vec3<f32>(1.0), 0.36), u.surface_color.rgb, 0.40);
-                glow_tint = mix(wp, u.primary_color.rgb, 0.35);
+                left_tinted = mix(mix(wp, vec3<f32>(1.0), 0.34), u.surface_color.rgb, 0.36);
+                glow_tint = mix(song_accent, wp, 0.45);
             } else {
-                left_tinted = mix(wp * 0.54, u.surface_color.rgb, 0.32);
-                glow_tint = mix(wp * 0.78, u.primary_color.rgb, 0.32);
+                left_tinted = mix(wp * 0.62, u.surface_color.rgb, 0.26);
+                glow_tint = mix(song_accent * 0.92, wp * 0.85, 0.40);
             }
 
             let t_anim = u.time * (0.25 + u.motion_speed * 0.65);
