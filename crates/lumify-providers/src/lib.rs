@@ -971,19 +971,24 @@ pub async fn resolve_and_download_audio(
         final_path.display()
     );
 
-    // Fast path: `default,mweb` client downloads native `.m4a`/`.mp4` directly (zero ffmpeg needed!).
+    // Fast path: `android,mweb` client skips slow JS signature decryption and downloads native
+    // `.m4a`/`.mp4` directly (zero ffmpeg needed, ~2x faster startup!).
     // `kill_on_drop` terminates stale downloads immediately when switching songs.
     let mut cmd_fast = Command::new(&yt_dlp_bin);
     configure_hidden_command(&mut cmd_fast);
     cmd_fast.kill_on_drop(true).args([
+        "--no-config",
+        "--no-cache-dir",
+        "--force-ipv4",
+        "--no-part",
         "--extractor-args",
-        "youtube:player_client=default,mweb",
+        "youtube:player_client=android,mweb",
         "-f",
         "bestaudio[ext=m4a]/bestaudio[ext=mp4]/140/bestaudio[ext=mp3]/bestaudio[ext=ogg]",
         "--concurrent-fragments",
-        "6",
+        "8",
         "--socket-timeout",
-        "10",
+        "8",
         "--no-playlist",
         "--no-warnings",
         "-o",
@@ -1001,16 +1006,20 @@ pub async fn resolve_and_download_audio(
         return Ok(found);
     }
 
-    // Fallback 1 (zero ffmpeg required): try android/ios/web default client selection for native m4a/mp3/ogg.
+    // Fallback 1 (zero ffmpeg required): try default client selection for native m4a/mp3/ogg.
     let mut cmd_native = Command::new(&yt_dlp_bin);
     configure_hidden_command(&mut cmd_native);
     cmd_native.kill_on_drop(true).args([
+        "--no-config",
+        "--no-cache-dir",
+        "--force-ipv4",
+        "--no-part",
         "-f",
         "140/bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio[ext=mp3]/bestaudio[ext=ogg]",
         "--concurrent-fragments",
-        "6",
+        "8",
         "--socket-timeout",
-        "10",
+        "8",
         "--no-playlist",
         "--no-warnings",
         "-o",

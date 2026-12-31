@@ -509,6 +509,7 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         last_pos_save: Instant::now(),
         repeat: repeat_mode,
         search_query: String::new(),
+        search_debounce_at: None,
         provider_filter: None,
         spotify_client_id_input,
         spotify_guide_open: false,
@@ -638,6 +639,16 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::SlowTick => {
             app.flush_dirty(false);
+            let mut tasks = Vec::new();
+            // Auto-fire live search 380ms after user stops typing (no Enter key required!)
+            if let Some(due) = app.search_debounce_at
+                && Instant::now() >= due
+            {
+                app.search_debounce_at = None;
+                if !app.search_query.trim().is_empty() {
+                    tasks.push(update(app, Message::SubmitOnlineSearch));
+                }
+            }
             // Periodically persist exact playback position every 2s so closing the app NEVER loses your spot!
             if app.playback_status == PlaybackStatus::Playing
                 && app.last_pos_save.elapsed() >= Duration::from_secs(2)
@@ -655,7 +666,6 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 app.duration_ms,
             );
             let media_events = app.media_controls.drain_events();
-            let mut tasks = Vec::new();
             for ev in media_events {
                 use souvlaki::MediaControlEvent;
                 match ev {
@@ -1427,10 +1437,24 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         // Search, Discover & Recommendations
         Message::SearchChanged(q) => {
+            let trimmed_empty = q.trim().is_empty();
             app.search_query = q;
+            if trimmed_empty {
+                app.search_debounce_at = None;
+                app.search_results.clear();
+                app.searching_online = false;
+            } else {
+                app.active_tab = NavTab::Home;
+                app.springs
+                    .nav_pill_y
+                    .set_target(NavTab::Home.index() as f32 * 54.0);
+                app.searching_online = true;
+                app.search_debounce_at = Some(Instant::now() + Duration::from_millis(380));
+            }
             Task::none()
         }
         Message::SubmitOnlineSearch => {
+            app.search_debounce_at = None;
             let q = app.search_query.trim().to_string();
             if q.is_empty() {
                 return Task::none();

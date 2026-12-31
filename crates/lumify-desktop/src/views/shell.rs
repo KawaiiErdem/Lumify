@@ -680,19 +680,39 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
         .into()
     };
 
+    let hero_bg_clickable: Element<'_, Message> = mouse_area(hero_bg)
+        .on_press(Message::ToggleFullscreenLyrics)
+        .interaction(iced::mouse::Interaction::Pointer)
+        .into();
+
+    let track_meta_inner = column![
+        text(title_txt)
+            .size(17)
+            .font(font_bold)
+            .color(to_iced(scheme.on_surface)),
+        text(artist_txt)
+            .size(13)
+            .font(font)
+            .color(to_iced(scheme.on_surface_variant)),
+    ]
+    .spacing(2)
+    .width(Fill);
+    let track_meta_clickable: Element<'_, Message> = if app.active_playlist_id.is_some() {
+        mouse_area(track_meta_inner)
+            .on_press(Message::OpenActivePlaylist)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
+    } else if current.is_some() {
+        mouse_area(track_meta_inner)
+            .on_press(Message::ToggleFullscreenLyrics)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
+    } else {
+        track_meta_inner.into()
+    };
+
     let track_meta = row![
-        column![
-            text(title_txt)
-                .size(17)
-                .font(font_bold)
-                .color(to_iced(scheme.on_surface)),
-            text(artist_txt)
-                .size(13)
-                .font(font)
-                .color(to_iced(scheme.on_surface_variant)),
-        ]
-        .spacing(2)
-        .width(Fill),
+        track_meta_clickable,
         if let Some(tid) = track_id_opt {
             Element::from(
                 motion_button(
@@ -740,7 +760,7 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     .width(Fill)
     .height(Length::Fixed(hero_h));
 
-    let full_bleed_hero = stack![hero_bg, hero_overlay]
+    let full_bleed_hero = stack![hero_bg_clickable, hero_overlay]
         .width(Fill)
         .height(Length::Fixed(hero_h));
 

@@ -474,6 +474,7 @@ pub struct LumifyApp {
     pub repeat: RepeatMode,
 
     pub search_query: String,
+    pub search_debounce_at: Option<Instant>,
     pub provider_filter: Option<ProviderKind>,
     pub spotify_client_id_input: String,
     pub spotify_guide_open: bool,
