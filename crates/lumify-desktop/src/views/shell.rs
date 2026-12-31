@@ -199,7 +199,21 @@ fn view_top_bar(app: &LumifyApp) -> Element<'_, Message> {
         row![
             icon_canvas(IconKind::Search, 17.0, scheme.on_surface_variant),
             text_input(
-                app.l("Ne çalmak istiyorsun? (YouTube Music)", "What do you want to play? (YouTube Music)"),
+                if app
+                    .spotify_access_token
+                    .as_deref()
+                    .is_some_and(|t| !t.trim().is_empty())
+                {
+                    app.l(
+                        "Şarkı veya albüm ara (Spotify)",
+                        "Search songs or albums (Spotify)",
+                    )
+                } else {
+                    app.l(
+                        "Şarkı veya albüm ara (YouTube Music)",
+                        "Search songs or albums (YouTube Music)",
+                    )
+                },
                 &app.search_query,
             )
                 .on_input(Message::SearchChanged)
@@ -453,6 +467,7 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
                 .iter()
                 .find_map(|tid| app.tracks.iter().find(|t| &t.id == tid)?.cover_path.clone())
         });
+        let has_cov = cov_opt.is_some();
         let item_visual: Element<'_, Message> = if let Some(cpath) = cov_opt {
             image(image::Handle::from_path(cpath))
                 .width(Length::Fixed(34.0))
@@ -474,7 +489,7 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
         pl_col = pl_col.push(
             motion_button(item_visual, scheme, g)
                 .variant(ButtonVariant::Ghost { selected: sel })
-                .padding(if pl.cover_path.is_some() { 4 } else { 8 })
+                .padding(if has_cov { 4 } else { 8 })
                 .radius(12.0)
                 .intensity(cfg.animation_intensity)
                 .on_press(Message::SelectPlaylist(Some(pl.id.clone()))),
@@ -721,7 +736,9 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     ]
     .spacing(2)
     .width(Fill);
-    let track_meta_clickable: Element<'_, Message> = if app.active_playlist_id.is_some() {
+    let can_open_album_or_playlist = app.active_playlist_id.is_some()
+        || current.is_some_and(|t| !t.album.trim().is_empty());
+    let track_meta_clickable: Element<'_, Message> = if can_open_album_or_playlist {
         mouse_area(track_meta_inner)
             .on_press(Message::OpenActivePlaylist)
             .interaction(iced::mouse::Interaction::Pointer)
@@ -1097,7 +1114,11 @@ fn view_player_bar(app: &LumifyApp) -> Element<'_, Message> {
     .spacing(10)
     .align_y(Alignment::Center);
 
-    let now_playing_clickable: Element<'_, Message> = if app.active_playlist_id.is_some() {
+    let can_open_from_bar = app.active_playlist_id.is_some()
+        || app
+            .current_track()
+            .is_some_and(|t| !t.album.trim().is_empty());
+    let now_playing_clickable: Element<'_, Message> = if can_open_from_bar {
         mouse_area(now_playing_info)
             .on_press(Message::OpenActivePlaylist)
             .interaction(iced::mouse::Interaction::Pointer)

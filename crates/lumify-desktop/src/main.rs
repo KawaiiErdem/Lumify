@@ -25,6 +25,7 @@ use lumify_providers::{
     demo_soundcheck_lrc, demo_soundcheck_track, ensure_rounded_cover_sync, fetch_and_cache_cover,
     import_spotify_playlist, open_url_in_browser, resolve_and_download_audio,
     resolve_lazy_track_ytm, search_catalog_smart, search_online,
+    search_spotify_albums_api, fetch_spotify_album_tracks,
 };
 use lumify_theme::{
     BackgroundSource, BlurLayout, ColorMode, FontChoice, ThemeConfig, ThemeStyle,
@@ -492,6 +493,8 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         discover_tracks: Vec::new(),
         discover_category_idx: 0,
         search_results: Vec::new(),
+        search_albums: Vec::new(),
+        loading_album_id: None,
         searching_online: true,
         resolving_track_id: None,
         downloading_track_id: None,
@@ -935,7 +938,13 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             play_track_async(app, track)
         }
         Message::OpenActivePlaylist => {
-            if let Some(pl_id) = app.active_playlist_id.clone() {
+            let target_id = app.active_playlist_id.clone().or_else(|| {
+                app.current_track()
+                    .map(|t| t.album.trim())
+                    .filter(|a| !a.is_empty())
+                    .map(|a| format!("__album__:{a}"))
+            });
+            if let Some(pl_id) = target_id {
                 if app.active_tab != NavTab::Library {
                     if app.theme_cfg.waterfall_transitions && !app.is_lite_effective() {
                         app.prev_tab = Some(app.active_tab);
@@ -1458,6 +1467,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             if trimmed_empty {
                 app.search_debounce_at = None;
                 app.search_results.clear();
+                app.search_albums.clear();
                 app.searching_online = false;
             } else {
                 app.active_tab = NavTab::Home;
@@ -1477,9 +1487,11 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             app.searching_online = true;
             let sp_tok = app.spotify_access_token.clone();
-            Task::perform(
+            let q_tracks = q.clone();
+            let sp_tok_tracks = sp_tok.clone();
+            let track_task = Task::perform(
                 async move {
-                    search_catalog_smart(&q, 14, sp_tok.as_deref())
+                    search_catalog_smart(&q_tracks, 14, sp_tok_tracks.as_deref())
                         .await
                         .map_err(|e| format!("{e}"))
                 },
@@ -1487,7 +1499,80 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     target: SearchTarget::Search,
                     results,
                 },
+            );
+            if let Some(tok) = sp_tok.filter(|t| !t.trim().is_empty()) {
+                let alb_task = Task::perform(
+                    async move {
+                        search_spotify_albums_api(&q, &tok, 8)
+                            .await
+                            .unwrap_or_default()
+                    },
+                    Message::SpotifyAlbumsSearchCompleted,
+                );
+                Task::batch([track_task, alb_task])
+            } else {
+                app.search_albums.clear();
+                track_task
+            }
+        }
+        Message::SpotifyAlbumsSearchCompleted(albums) => {
+            app.search_albums = albums;
+            Task::none()
+        }
+        Message::OpenSpotifyAlbum { id, name, cover_url: _ } => {
+            let Some(tok) = app.spotify_access_token.clone().filter(|t| !t.trim().is_empty()) else {
+                app.notice = Some(
+                    app.l(
+                        "Albümü açmak için Spotify bağlı olmalı.",
+                        "Connect Spotify to open this album.",
+                    )
+                    .to_string(),
+                );
+                return Task::none();
+            };
+            app.loading_album_id = Some(id.clone());
+            app.notice = Some(format!(
+                "{}: {name}",
+                app.l("Albüm yükleniyor", "Loading album")
+            ));
+            Task::perform(
+                async move {
+                    fetch_spotify_album_tracks(&id, &tok)
+                        .await
+                        .map_err(|e| format!("{e}"))
+                },
+                Message::SpotifyAlbumTracksLoaded,
             )
+        }
+        Message::SpotifyAlbumTracksLoaded(res) => {
+            app.loading_album_id = None;
+            match res {
+                Ok((alb_name, _cover_url, fetched)) => {
+                    for tr in &fetched {
+                        if !app.tracks.iter().any(|x| x.id == tr.id) {
+                            app.tracks.push(tr.clone());
+                        }
+                    }
+                    let cover_task = spawn_cover_fetches(&fetched);
+                    app.search_query.clear();
+                    app.search_results.clear();
+                    app.search_albums.clear();
+                    app.active_tab = NavTab::Library;
+                    app.springs
+                        .nav_pill_y
+                        .set_target(NavTab::Library.index() as f32 * 54.0);
+                    app.selected_playlist_id = Some(format!("__album__:{alb_name}"));
+                    app.notice = None;
+                    cover_task
+                }
+                Err(e) => {
+                    app.notice = Some(format!(
+                        "{}: {e}",
+                        app.l("Albüm yüklenemedi", "Failed to load album")
+                    ));
+                    Task::none()
+                }
+            }
         }
         Message::FilterProvider(kind) => {
             app.provider_filter = kind;

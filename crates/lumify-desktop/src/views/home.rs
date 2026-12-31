@@ -333,21 +333,34 @@ fn view_search_results(app: &LumifyApp) -> Element<'_, Message> {
     let g = effective_glass(app);
     let font = resolve_font(&cfg.font);
     let font_bold = resolve_font_semibold(&cfg.font);
+    let sp_connected = app
+        .spotify_access_token
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty());
 
     let mut col = Column::new().spacing(14).width(Fill);
 
+    let heading = if sp_connected {
+        format!("Spotify & YouTube Music: \"{}\"", app.search_query)
+    } else {
+        format!("{} \"{}\"", app.l("Arama:", "Search:"), app.search_query)
+    };
     col = col.push(
         row![
-            text(format!("YouTube Music Arama: \"{}\"", app.search_query))
+            text(heading)
                 .size(20)
                 .font(font_bold)
                 .color(to_iced(scheme.on_surface))
                 .width(Fill),
-            motion_button(text("Ara").size(12).font(font_bold), scheme, g)
-                .variant(ButtonVariant::Primary)
-                .padding([6, 16])
-                .radius(999.0)
-                .on_press(Message::SubmitOnlineSearch),
+            motion_button(
+                text(app.l("Ara", "Search")).size(12).font(font_bold),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Primary)
+            .padding([6, 16])
+            .radius(999.0)
+            .on_press(Message::SubmitOnlineSearch),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -362,12 +375,179 @@ fn view_search_results(app: &LumifyApp) -> Element<'_, Message> {
         );
     }
 
+    // Matching Albums Shelf (Spotify API albums when connected + matching local/library albums!)
+    let q_low = app.search_query.trim().to_lowercase();
+    let mut local_albums: Vec<(String, String, Option<String>)> = Vec::new();
+    for t in app.search_results.iter().chain(app.tracks.iter()) {
+        let alb = t.album.trim();
+        if alb.is_empty() || alb.eq_ignore_ascii_case("Spotify") {
+            continue;
+        }
+        let matches = alb.to_lowercase().contains(&q_low)
+            || t.artist.to_lowercase().contains(&q_low)
+            || t.title.to_lowercase().contains(&q_low);
+        if matches
+            && !local_albums
+                .iter()
+                .any(|(n, _, _)| n.eq_ignore_ascii_case(alb))
+            && !app
+                .search_albums
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(alb))
+        {
+            local_albums.push((alb.to_string(), t.artist.clone(), t.cover_path.clone()));
+            if local_albums.len() >= 8 {
+                break;
+            }
+        }
+    }
+
+    if !app.search_albums.is_empty() || !local_albums.is_empty() {
+        col = col.push(
+            text(app.l("Albümler", "Albums"))
+                .size(16)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface)),
+        );
+        let mut alb_row = Row::new().spacing(12).padding([2, 2]);
+        for sp_alb in &app.search_albums {
+            let art_sz = 124.0_f32;
+            let cov = container(
+                column![
+                    text("♪")
+                        .size(32)
+                        .font(lumify_brand_font())
+                        .color(to_iced(scheme.primary)),
+                    text("Spotify")
+                        .size(10)
+                        .font(font_bold)
+                        .color(to_iced(scheme.on_surface_variant)),
+                ]
+                .spacing(4)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fixed(art_sz))
+            .height(Length::Fixed(art_sz))
+            .center_x(Length::Fixed(art_sz))
+            .center_y(Length::Fixed(art_sz))
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(iced::Radians(2.35))
+                        .add_stop(0.0, to_iced(scheme.primary_container))
+                        .add_stop(1.0, to_iced(scheme.surface_container_highest)),
+                ))),
+                border: Border {
+                    radius: 12.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let sub = if sp_alb.total_tracks > 0 {
+                format!("{} · {}", truncate_str(&sp_alb.artist, 14), sp_alb.total_tracks)
+            } else {
+                truncate_str(&sp_alb.artist, 18)
+            };
+            alb_row = alb_row.push(
+                motion_button(
+                    column![
+                        cov,
+                        Space::new().height(Length::Fixed(4.0)),
+                        text(truncate_str(&sp_alb.name, 16))
+                            .size(12)
+                            .font(font_bold)
+                            .color(to_iced(scheme.on_surface)),
+                        text(sub)
+                            .size(11)
+                            .font(font)
+                            .color(to_iced(scheme.on_surface_variant)),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fixed(art_sz)),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Surface { selected: false })
+                .padding(8)
+                .radius(14.0)
+                .intensity(cfg.animation_intensity)
+                .on_press(Message::OpenSpotifyAlbum {
+                    id: sp_alb.id.clone(),
+                    name: sp_alb.name.clone(),
+                    cover_url: sp_alb.cover_url.clone(),
+                }),
+            );
+        }
+        for (alb_name, alb_artist, cov_path) in &local_albums {
+            let art_sz = 124.0_f32;
+            let cov: Element<'_, Message> = if let Some(path) = cov_path {
+                image(image::Handle::from_path(path))
+                    .width(Length::Fixed(art_sz))
+                    .height(Length::Fixed(art_sz))
+                    .border_radius(12.0)
+                    .content_fit(ContentFit::Cover)
+                    .into()
+            } else {
+                container(
+                    text("L")
+                        .size(32)
+                        .font(lumify_brand_font())
+                        .color(to_iced(scheme.primary)),
+                )
+                .width(Length::Fixed(art_sz))
+                .height(Length::Fixed(art_sz))
+                .center_x(Length::Fixed(art_sz))
+                .center_y(Length::Fixed(art_sz))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(to_iced(scheme.primary_container))),
+                    border: Border {
+                        radius: 12.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .into()
+            };
+            alb_row = alb_row.push(
+                motion_button(
+                    column![
+                        cov,
+                        Space::new().height(Length::Fixed(4.0)),
+                        text(truncate_str(alb_name, 16))
+                            .size(12)
+                            .font(font_bold)
+                            .color(to_iced(scheme.on_surface)),
+                        text(truncate_str(alb_artist, 18))
+                            .size(11)
+                            .font(font)
+                            .color(to_iced(scheme.on_surface_variant)),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fixed(art_sz)),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Surface { selected: false })
+                .padding(8)
+                .radius(14.0)
+                .intensity(cfg.animation_intensity)
+                .on_press(Message::SelectPlaylist(Some(format!("__album__:{alb_name}")))),
+            );
+        }
+        col = col.push(horizontal_wheel_row(alb_row));
+    }
+
     let results = if !app.search_results.is_empty() {
         &app.search_results
     } else {
         &app.tracks
     };
 
+    col = col.push(
+        text(app.l("Şarkılar", "Songs"))
+            .size(16)
+            .font(font_bold)
+            .color(to_iced(scheme.on_surface)),
+    );
     let mut rows = Column::new().spacing(4).width(Fill);
     for (idx, track) in results.iter().enumerate() {
         rows = rows.push(track_row(app, idx + 1, track));
@@ -446,6 +626,13 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
         Rgba::rgb(0.12, 0.34, 0.44),
         app.selected_playlist_id.as_deref() == Some("__downloaded__"),
         Message::SelectPlaylist(Some("__downloaded__".into())),
+    ));
+    pl_row = pl_row.push(build_special_tile(
+        IconKind::Discover,
+        Rgba::rgb(0.56, 0.38, 0.92),
+        Rgba::rgb(0.24, 0.16, 0.48),
+        app.selected_playlist_id.as_deref() == Some("__albums__"),
+        Message::SelectPlaylist(Some("__albums__".into())),
     ));
     for pl in &app.playlists {
         let sel = app.selected_playlist_id.as_deref() == Some(pl.id.as_str());
@@ -633,11 +820,115 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
         col = col.push(import_bar);
     }
 
+    // Dedicated Albums Grid View when "__albums__" is selected
+    if app.selected_playlist_id.as_deref() == Some("__albums__") {
+        let mut album_groups: Vec<(String, String, Option<String>, usize)> = Vec::new();
+        for t in &app.tracks {
+            let alb = t.album.trim();
+            if alb.is_empty() {
+                continue;
+            }
+            if let Some(entry) = album_groups.iter_mut().find(|(n, _, _, _)| n.eq_ignore_ascii_case(alb)) {
+                entry.3 += 1;
+                if entry.2.is_none() {
+                    entry.2 = t.cover_path.clone();
+                }
+            } else {
+                album_groups.push((alb.to_string(), t.artist.clone(), t.cover_path.clone(), 1));
+            }
+        }
+        album_groups.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+
+        col = col.push(
+            text(app.l("Albümler", "Albums"))
+                .size(26)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface)),
+        );
+
+        if album_groups.is_empty() {
+            col = col.push(
+                text(app.l("Henüz albüm bilgisi olan parça yok.", "No tracks with album metadata yet."))
+                    .size(13)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+            );
+        } else {
+            let mut grid = Column::new().spacing(14).width(Fill);
+            for chunk in album_groups.chunks(4) {
+                let mut r = Row::new().spacing(14).width(Fill);
+                for (alb_name, alb_artist, cov_path, count) in chunk {
+                    let art_sz = 148.0_f32;
+                    let cov: Element<'_, Message> = if let Some(path) = cov_path {
+                        image(image::Handle::from_path(path))
+                            .width(Length::Fixed(art_sz))
+                            .height(Length::Fixed(art_sz))
+                            .border_radius(12.0)
+                            .content_fit(ContentFit::Cover)
+                            .into()
+                    } else {
+                        container(
+                            text("L")
+                                .size(36)
+                                .font(lumify_brand_font())
+                                .color(to_iced(scheme.primary)),
+                        )
+                        .width(Length::Fixed(art_sz))
+                        .height(Length::Fixed(art_sz))
+                        .center_x(Length::Fixed(art_sz))
+                        .center_y(Length::Fixed(art_sz))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(to_iced(scheme.primary_container))),
+                            border: Border {
+                                radius: 12.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                        .into()
+                    };
+                    let card = motion_button(
+                        column![
+                            cov,
+                            Space::new().height(Length::Fixed(6.0)),
+                            text(truncate_str(alb_name, 20))
+                                .size(13)
+                                .font(font_bold)
+                                .color(to_iced(scheme.on_surface)),
+                            text(format!("{} · {count}", truncate_str(alb_artist, 16)))
+                                .size(11)
+                                .font(font)
+                                .color(to_iced(scheme.on_surface_variant)),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fixed(art_sz)),
+                        scheme,
+                        g,
+                    )
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding(10)
+                    .radius(14.0)
+                    .intensity(cfg.animation_intensity)
+                    .on_press(Message::SelectPlaylist(Some(format!("__album__:{alb_name}"))));
+                    r = r.push(card);
+                }
+                grid = grid.push(r);
+            }
+            col = col.push(grid);
+        }
+        return col.into();
+    }
+
     // Resolve active playlist metadata + filtered track list
     let active_custom_pl = app
         .selected_playlist_id
         .as_deref()
         .and_then(|pid| app.playlists.iter().find(|p| p.id == pid));
+
+    let active_album_name = app
+        .selected_playlist_id
+        .as_deref()
+        .and_then(|s| s.strip_prefix("__album__:"));
 
     let all_in_view: Vec<&Track> = match app.selected_playlist_id.as_deref() {
         Some("__liked__") => app
@@ -647,7 +938,12 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
             .collect(),
         Some("__downloaded__") => app.tracks.iter().filter(|t| t.is_downloaded).collect(),
         Some(_) => {
-            if let Some(pl) = active_custom_pl {
+            if let Some(alb_name) = active_album_name {
+                app.tracks
+                    .iter()
+                    .filter(|t| t.album.trim().eq_ignore_ascii_case(alb_name))
+                    .collect()
+            } else if let Some(pl) = active_custom_pl {
                 pl.track_ids
                     .iter()
                     .filter_map(|tid| app.tracks.iter().find(|t| &t.id == tid))
@@ -686,7 +982,13 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
         Some("__liked__") => (app.l("Koleksiyon", "Collection"), app.l("Beğenilen Şarkılar", "Liked Songs"), None),
         Some("__downloaded__") => (app.l("Çevrimdışı", "Offline"), app.l("İndirilenler", "Downloads"), None),
         Some(_) => {
-            if let Some(pl) = active_custom_pl {
+            if let Some(alb_name) = active_album_name {
+                (
+                    app.l("Albüm", "Album"),
+                    alb_name,
+                    all_in_view.iter().find_map(|t| t.cover_path.clone()),
+                )
+            } else if let Some(pl) = active_custom_pl {
                 let cov = pl.cover_path.clone().or_else(|| {
                     all_in_view.iter().find_map(|t| t.cover_path.clone())
                 });

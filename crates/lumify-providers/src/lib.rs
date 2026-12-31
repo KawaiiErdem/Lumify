@@ -3,8 +3,9 @@ pub mod spotify_oauth;
 use std::path::{Path, PathBuf};
 
 pub use spotify_oauth::{
-    SPOTIFY_REDIRECT_URI, SpotifyApiTrack, SpotifyAuthSession, authenticate_spotify_pkce,
-    fetch_spotify_playlist_api, open_url_in_browser, search_spotify_tracks_api,
+    SPOTIFY_REDIRECT_URI, SpotifyApiAlbum, SpotifyApiTrack, SpotifyAuthSession,
+    authenticate_spotify_pkce, fetch_spotify_album_tracks_api, fetch_spotify_playlist_api,
+    open_url_in_browser, search_spotify_albums_api, search_spotify_tracks_api,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -347,6 +348,18 @@ pub async fn import_spotify_playlist(
         return Err(anyhow!("Spotify parçaları eşleştirilemedi"));
     }
     Ok((pl_name, pl_cover, resolved))
+}
+
+pub async fn fetch_spotify_album_tracks(
+    album_id: &str,
+    access_token: &str,
+) -> Result<(String, Option<String>, Vec<Track>)> {
+    let (album_name, cover_url, items) = fetch_spotify_album_tracks_api(album_id, access_token).await?;
+    let tracks = items
+        .into_iter()
+        .map(|sp| make_lazy_spotify_track(sp, &album_name))
+        .collect();
+    Ok((album_name, cover_url, tracks))
 }
 
 fn make_lazy_spotify_track(sp: SpotifyApiTrack, pl_name: &str) -> Track {

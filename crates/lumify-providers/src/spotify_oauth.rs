@@ -392,6 +392,155 @@ pub async fn search_spotify_tracks_api(
     Ok(out)
 }
 
+#[derive(Debug, Clone)]
+pub struct SpotifyApiAlbum {
+    pub id: String,
+    pub name: String,
+    pub artist: String,
+    pub cover_url: Option<String>,
+    pub total_tracks: u32,
+}
+
+/// Searches the official Spotify Web API album catalog when the user has connected Spotify OAuth.
+pub async fn search_spotify_albums_api(
+    query: &str,
+    access_token: &str,
+    limit: usize,
+) -> Result<Vec<SpotifyApiAlbum>> {
+    let q = query.trim();
+    if q.is_empty() || access_token.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let lim = limit.clamp(1, 20).to_string();
+    let url = reqwest::Url::parse_with_params(
+        "https://api.spotify.com/v1/search",
+        &[("q", q), ("type", "album"), ("limit", lim.as_str())],
+    )?;
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/1.1")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let resp = client.get(url).bearer_auth(access_token).send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("Spotify albüm arama hatası: HTTP {}", resp.status()));
+    }
+    let val: serde_json::Value = resp.json().await?;
+    let mut out = Vec::new();
+    if let Some(items) = val.pointer("/albums/items").and_then(|v| v.as_array()) {
+        for alb in items {
+            let id = alb.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let name = alb.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if id.is_empty() || name.is_empty() {
+                continue;
+            }
+            let artist = alb
+                .get("artists")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let cover_url = alb
+                .get("images")
+                .and_then(|v| v.as_array())
+                .and_then(|imgs| imgs.get(1).or_else(|| imgs.first()))
+                .and_then(|img| img.get("url"))
+                .and_then(|u| u.as_str())
+                .map(str::to_string);
+            let total_tracks = alb
+                .get("total_tracks")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            out.push(SpotifyApiAlbum {
+                id: id.to_string(),
+                name: name.to_string(),
+                artist,
+                cover_url,
+                total_tracks,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Fetches all tracks inside a Spotify album using the official Spotify Web API.
+pub async fn fetch_spotify_album_tracks_api(
+    album_id: &str,
+    access_token: &str,
+) -> Result<(String, Option<String>, Vec<SpotifyApiTrack>)> {
+    let id = album_id.trim();
+    if id.is_empty() || access_token.trim().is_empty() {
+        return Err(anyhow!("Geçersiz albüm kimliği veya Spotify oturumu"));
+    }
+    let url = format!("https://api.spotify.com/v1/albums/{id}");
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/1.1")
+        .timeout(std::time::Duration::from_secs(12))
+        .build()?;
+    let resp = client.get(&url).bearer_auth(access_token).send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("Spotify albüm hatası: HTTP {}", resp.status()));
+    }
+    let val: serde_json::Value = resp.json().await?;
+    let album_name = val
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Album")
+        .trim()
+        .to_string();
+    let cover_url = val
+        .get("images")
+        .and_then(|v| v.as_array())
+        .and_then(|imgs| imgs.get(1).or_else(|| imgs.first()))
+        .and_then(|img| img.get("url"))
+        .and_then(|u| u.as_str())
+        .map(str::to_string);
+
+    let mut out = Vec::new();
+    if let Some(items) = val.pointer("/tracks/items").and_then(|v| v.as_array()) {
+        for tr in items {
+            let title = tr.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if title.is_empty() {
+                continue;
+            }
+            let artist = tr
+                .get("artists")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let duration_ms = tr
+                .get("duration_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(180_000);
+            let sp_id = tr
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            out.push(SpotifyApiTrack {
+                id: sp_id,
+                title: title.to_string(),
+                artist,
+                album: album_name.clone(),
+                duration_ms,
+                cover_url: cover_url.clone(),
+            });
+        }
+    }
+    if out.is_empty() {
+        return Err(anyhow!("Albümde parça bulunamadı"));
+    }
+    Ok((album_name, cover_url, out))
+}
+
 pub fn open_url_in_browser(url: &str) -> Result<()> {
     open_system_browser(url)
 }

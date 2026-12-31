@@ -500,10 +500,9 @@ fn run_audio_thread(
 
         let (bass, mid, treble, energy) = if status == PlaybackStatus::Playing {
             let (b, m, t) = bands.load();
-            let vol = current_volume.clamp(0.0, 1.0);
-            let b = (b * vol).clamp(0.0, 1.0);
-            let m = (m * vol).clamp(0.0, 1.0);
-            let t = (t * vol).clamp(0.0, 1.0);
+            let b = b.clamp(0.0, 1.0);
+            let m = m.clamp(0.0, 1.0);
+            let t = t.clamp(0.0, 1.0);
             let e = (b * 0.50 + m * 0.34 + t * 0.16).clamp(0.0, 1.0);
             (b, m, t, e)
         } else {
