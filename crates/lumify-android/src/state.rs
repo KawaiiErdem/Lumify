@@ -99,6 +99,12 @@ pub struct LumifyMobileApp {
     pub selected_playlist_id: Option<String>,
     pub appearance_subtab: usize, // 0: Stil, 1: Renkler, 2: Blur, 3: Yazı Tipi
     pub settings_subtab: usize,   // 0: Ekolayzır, 1: Platformlar, 2: Sözler, 3: Performans, 4: Dil
+    pub lyrics_panel_open: bool,
+    pub logo_clicks: u8,
+    pub logo_angle: Spring,
+    pub nav_pill_y: Spring,
+    pub lumiya_modal_open: bool,
+    pub pre_mute_volume: f32,
 
     // Fullscreen & Now Playing transitions + Orientation blur veil
     pub now_playing_open: bool,
@@ -164,6 +170,8 @@ pub struct LumifyMobileApp {
     // Textures & Animation Springs
     pub cover_textures: HashMap<String, TextureHandle>,
     pub blur_textures: HashMap<String, TextureHandle>,
+    pub google_icon_tex: Option<TextureHandle>,
+    pub discord_icon_tex: Option<TextureHandle>,
     pub bass_spring: Spring,
     pub mid_spring: Spring,
     pub treble_spring: Spring,
@@ -175,6 +183,8 @@ pub struct LumifyMobileApp {
 impl LumifyMobileApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         crate::theme_ui::install_lumify_fonts(&cc.egui_ctx);
+        let (google_icon_tex, discord_icon_tex) =
+            crate::theme_ui::load_brand_icon_textures(&cc.egui_ctx);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -258,6 +268,12 @@ impl LumifyMobileApp {
             selected_playlist_id: None,
             appearance_subtab: 0,
             settings_subtab: 0,
+            lyrics_panel_open: true,
+            logo_clicks: 0,
+            logo_angle: Spring::new(0.0, SpringConfig::FLUID),
+            nav_pill_y: Spring::new(0.0, SpringConfig::BOUNCY),
+            lumiya_modal_open: false,
+            pre_mute_volume: 0.85,
             now_playing_open: false,
             fullscreen_lyrics: false,
             fs_sync_open: false,
@@ -308,6 +324,8 @@ impl LumifyMobileApp {
             active_lyric_idx: None,
             cover_textures: HashMap::new(),
             blur_textures: HashMap::new(),
+            google_icon_tex,
+            discord_icon_tex,
             bass_spring: Spring::new(0.0, SpringConfig::SNAPPY),
             mid_spring: Spring::new(0.0, SpringConfig::SNAPPY),
             treble_spring: Spring::new(0.0, SpringConfig::SNAPPY),
@@ -315,6 +333,11 @@ impl LumifyMobileApp {
             last_frame: Instant::now(),
             notice: None,
         };
+
+        let initial_tracks: Vec<Track> = app.tracks.iter().take(12).cloned().collect();
+        for t in &initial_tracks {
+            app.ensure_cover_loaded(t);
+        }
 
         if app.settings.profile.signed_in && app.settings.profile.user_id.is_some() {
             app.trigger_cloud_sync();
@@ -989,7 +1012,7 @@ impl LumifyMobileApp {
         self.time_secs += dt;
 
         // Smooth Portrait <-> Landscape blur-morph veil & dynamic orientation lock
-        let is_tablet = screen_size.x.min(screen_size.y) >= 600.0;
+        let is_tablet = screen_size.x.min(screen_size.y) >= 520.0;
         let is_landscape = screen_size.x > screen_size.y;
         if let Some(prev_land) = self.last_was_landscape
             && prev_land != is_landscape
@@ -1081,6 +1104,8 @@ impl LumifyMobileApp {
         self.bass_spring.step(dt, self.theme_cfg.animation_intensity);
         self.mid_spring.step(dt, self.theme_cfg.animation_intensity);
         self.treble_spring.step(dt, self.theme_cfg.animation_intensity);
+        self.logo_angle.step(dt, self.theme_cfg.animation_intensity);
+        self.nav_pill_y.step(dt, self.theme_cfg.animation_intensity);
 
         // Live Jam sync loop
         if let Some(jam) = self.active_jam.clone()

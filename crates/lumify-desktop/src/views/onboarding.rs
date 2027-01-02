@@ -14,7 +14,8 @@ use crate::style::{
     resolve_font_semibold, surface_card_style, to_iced,
 };
 use crate::widgets::{
-    ButtonVariant, fade_veil, horizontal_wheel_row, motion_button, smooth_vertical_scroll,
+    ButtonVariant, discord_brand_icon, fade_veil, google_brand_icon, horizontal_wheel_row,
+    motion_button, smooth_vertical_scroll,
 };
 
 pub fn view_onboarding(app: &LumifyApp) -> Element<'_, Message> {
@@ -512,29 +513,41 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
                     .spacing(8)
                     .align_y(Alignment::Center)
                 } else {
+                    let is_dark_theme =
+                        cfg.color_mode == ColorMode::Dark || cfg.style == ThemeStyle::ExtraDark;
                     row![
                         motion_button(
-                            text(if app.supabase_auth_busy {
-                                app.l("Bekleniyor...", "Waiting...")
-                            } else {
-                                "Google"
-                            })
-                            .size(12)
-                            .font(font_bold),
-                            scheme,
-                            g,
-                        )
-                        .variant(ButtonVariant::Primary)
-                        .padding([9, 14])
-                        .radius(999.0)
-                        .on_press(Message::SignInSupabase("google".into())),
-                        motion_button(
-                            text("Discord").size(12).font(font_bold),
+                            row![
+                                google_brand_icon(14.0, is_dark_theme),
+                                text(if app.supabase_auth_busy {
+                                    app.l("Bekleniyor...", "Waiting...")
+                                } else {
+                                    "Google"
+                                })
+                                .size(12)
+                                .font(font_bold),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
                             scheme,
                             g,
                         )
                         .variant(ButtonVariant::Surface { selected: false })
-                        .padding([9, 14])
+                        .padding([9, 13])
+                        .radius(999.0)
+                        .on_press(Message::SignInSupabase("google".into())),
+                        motion_button(
+                            row![
+                                discord_brand_icon(15.0, is_dark_theme),
+                                text("Discord").size(12).font(font_bold),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            scheme,
+                            g,
+                        )
+                        .variant(ButtonVariant::Surface { selected: false })
+                        .padding([9, 13])
                         .radius(999.0)
                         .on_press(Message::SignInSupabase("discord".into())),
                         motion_button(
@@ -545,7 +558,7 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
                             g,
                         )
                         .variant(ButtonVariant::Surface { selected: false })
-                        .padding([9, 14])
+                        .padding([9, 13])
                         .radius(999.0)
                         .on_press(Message::OpenProfileModal),
                     ]

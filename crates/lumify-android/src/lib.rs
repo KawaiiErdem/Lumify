@@ -3,6 +3,7 @@
 //! `lumify-i18n`, and `lumify-audio` across Linux, Windows, and Android.
 
 pub mod bridge;
+pub mod icons;
 pub mod state;
 pub mod theme_ui;
 pub mod views;

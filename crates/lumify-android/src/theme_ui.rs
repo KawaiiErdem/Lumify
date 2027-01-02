@@ -15,12 +15,106 @@ use egui::{
 use lumify_core::SyncedLyricLine;
 use lumify_theme::{MaterialScheme, Rgba, ThemeStyle};
 
+use crate::icons::{VecIcon, draw_vec_icon};
+
 const FONT_FREDOKA: &[u8] = include_bytes!("../../lumify-desktop/assets/fonts/Fredoka-SemiBold.ttf");
 const FONT_OUTFIT: &[u8] = include_bytes!("../../lumify-desktop/assets/fonts/Outfit-Regular.ttf");
 const FONT_OUTFIT_BOLD: &[u8] =
     include_bytes!("../../lumify-desktop/assets/fonts/Outfit-SemiBold.ttf");
 const FONT_MPLUS: &[u8] =
     include_bytes!("../../lumify-desktop/assets/fonts/MPLUSRounded1c-Medium.ttf");
+const GOOGLE_MONO_PNG: &[u8] =
+    include_bytes!("../../lumify-desktop/assets/icons/google_mono.png");
+const DISCORD_MONO_PNG: &[u8] =
+    include_bytes!("../../lumify-desktop/assets/icons/discord_mono.png");
+
+pub fn load_brand_icon_textures(ctx: &egui::Context) -> (Option<TextureHandle>, Option<TextureHandle>) {
+    let decode = |bytes: &[u8], name: &str| -> Option<TextureHandle> {
+        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let ci = egui::ColorImage::from_rgba_unmultiplied(
+            [img.width() as usize, img.height() as usize],
+            img.as_raw(),
+        );
+        Some(ctx.load_texture(name, ci, egui::TextureOptions::LINEAR))
+    };
+    (
+        decode(GOOGLE_MONO_PNG, "brand_google_mono"),
+        decode(DISCORD_MONO_PNG, "brand_discord_mono"),
+    )
+}
+
+/// Spring-animated pill button with a monochrome brand icon (pure white in Dark mode, pure black in Light mode).
+pub fn liquid_brand_button(
+    ui: &mut Ui,
+    icon: Option<&TextureHandle>,
+    label: &str,
+    scheme: MaterialScheme,
+    is_dark: bool,
+    glass: f32,
+) -> Response {
+    let font = FontId::new(13.0, FontFamily::Name("Bold".into()));
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE);
+    let icon_sz = 16.0;
+    let gap = if icon.is_some() { 7.0 } else { 0.0 };
+    let pad = Vec2::new(14.0, 9.0);
+    let desired = Vec2::new(
+        pad.x * 2.0 + if icon.is_some() { icon_sz + gap } else { 0.0 } + galley.size().x,
+        (galley.size().y.max(icon_sz)) + pad.y * 2.0,
+    );
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let press_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("bp"), resp.is_pointer_button_down_on());
+    let scale = 1.0 - press_t * 0.055;
+    let draw_rect = Rect::from_center_size(rect.center(), rect.size() * scale);
+    let radius = (draw_rect.height() * 0.5) * (1.0 - press_t * 0.36);
+
+    let bg = with_alpha(
+        to_c32(scheme.surface_container_high),
+        (0.92 - glass * 0.28).clamp(0.45, 0.98),
+    );
+    let icon_tint = if is_dark {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(15, 15, 20)
+    };
+    let fg = to_c32(scheme.on_surface);
+    let rim = with_alpha(to_c32(scheme.outline_variant), 0.35 + glass * 0.45);
+
+    let p = ui.painter();
+    p.rect_filled(draw_rect, CornerRadius::same(radius as u8), bg);
+    p.rect_stroke(
+        draw_rect,
+        CornerRadius::same(radius as u8),
+        Stroke::new(1.0 + glass * 0.4, rim),
+        StrokeKind::Inside,
+    );
+
+    let mut text_left = draw_rect.left() + pad.x;
+    if let Some(tex) = icon {
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(draw_rect.left() + pad.x + icon_sz * 0.5, draw_rect.center().y),
+            Vec2::splat(icon_sz),
+        );
+        p.image(
+            tex.id(),
+            icon_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            icon_tint,
+        );
+        text_left += icon_sz + gap;
+    }
+    p.text(
+        Pos2::new(text_left, draw_rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        fg,
+    );
+    resp
+}
 
 pub fn to_c32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(
@@ -160,6 +254,98 @@ pub fn liquid_pill_button(
         FontId::new(13.0, FontFamily::Name("Bold".into())),
         fg,
     );
+    resp
+}
+
+/// Circular spring-animated vector icon button (exact Desktop Lumify look — zero emojis!).
+pub fn liquid_vec_button(
+    ui: &mut Ui,
+    icon: VecIcon,
+    diameter: f32,
+    icon_size: f32,
+    scheme: MaterialScheme,
+    primary: bool,
+    active: bool,
+    glass: f32,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    let press_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("vp"), resp.is_pointer_button_down_on());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("vh"), resp.hovered());
+    let scale = 1.0 - press_t * 0.08 + hover_t * 0.025;
+    let draw_rect = Rect::from_center_size(rect.center(), rect.size() * scale);
+    let rad = (draw_rect.width() * 0.5) * (1.0 - press_t * 0.34);
+
+    let bg = if primary {
+        to_c32(scheme.primary)
+    } else if active {
+        to_c32(scheme.primary_container)
+    } else {
+        with_alpha(
+            to_c32(scheme.surface_container_high),
+            (0.86 - glass * 0.28 + hover_t * 0.08).clamp(0.35, 0.96),
+        )
+    };
+    let fg = if primary {
+        to_c32(scheme.on_primary)
+    } else if active {
+        to_c32(scheme.primary)
+    } else {
+        to_c32(scheme.on_surface)
+    };
+
+    let p = ui.painter();
+    p.rect_filled(draw_rect, CornerRadius::same(rad as u8), bg);
+    p.rect_stroke(
+        draw_rect,
+        CornerRadius::same(rad as u8),
+        Stroke::new(
+            1.0 + glass * 0.35,
+            with_alpha(Color32::WHITE, if primary || active { 0.30 } else { 0.14 + glass * 0.2 }),
+        ),
+        StrokeKind::Inside,
+    );
+    draw_vec_icon(p, draw_rect.center(), icon_size, icon, fg);
+    resp
+}
+
+/// Ghost (borderless until hover/active) vector icon button for desktop-style toolbars & rails.
+pub fn ghost_vec_button(
+    ui: &mut Ui,
+    icon: VecIcon,
+    diameter: f32,
+    icon_size: f32,
+    scheme: MaterialScheme,
+    active: bool,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    let press_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("gp"), resp.is_pointer_button_down_on());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("gh"), resp.hovered());
+    let scale = 1.0 - press_t * 0.08 + hover_t * 0.03;
+    let draw_rect = Rect::from_center_size(rect.center(), rect.size() * scale);
+
+    let p = ui.painter();
+    if hover_t > 0.02 || active {
+        let a = if active { 0.22 } else { hover_t * 0.14 };
+        p.rect_filled(
+            draw_rect,
+            CornerRadius::same((draw_rect.width() * 0.5) as u8),
+            with_alpha(to_c32(scheme.primary), a),
+        );
+    }
+    let fg = if active {
+        to_c32(scheme.primary)
+    } else {
+        to_c32(scheme.on_surface_variant)
+    };
+    draw_vec_icon(p, draw_rect.center(), icon_size, icon, fg);
     resp
 }
 
@@ -335,7 +521,54 @@ pub fn draw_reactive_ambient_glow(
     }
 }
 
-/// Draws the album cover with a progressive **blurred lower edge** melting smoothly into `melt_bg`!
+/// Exact Desktop Fullscreen Lyrics split-stage backdrop: blurred album cover on the left half
+/// melting smoothly horizontally into the clean dark/light surface behind the lyrics on the right!
+pub fn draw_fullscreen_split_backdrop(
+    painter: &egui::Painter,
+    rect: Rect,
+    blurred_tex: Option<&TextureHandle>,
+    bg: Color32,
+    bass: f32,
+    strength: f32,
+) {
+    let Some(btex) = blurred_tex else {
+        return;
+    };
+    let s = strength.clamp(0.6, 2.4);
+    let bleed_frac = (0.50 + bass * s * 0.045).clamp(0.46, 0.62);
+    let bleed_w = rect.width() * bleed_frac;
+    let bleed_rect = Rect::from_min_size(rect.min, Vec2::new(bleed_w, rect.height()));
+    painter.image(
+        btex.id(),
+        bleed_rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        with_alpha(Color32::WHITE, 0.68),
+    );
+    // Horizontal progressive fade melting the blurred cover seamlessly into `bg`
+    let strips = 20;
+    let fade_start = rect.left() + bleed_w * 0.34;
+    let fade_w = (rect.left() + bleed_w - fade_start).max(1.0);
+    let step = fade_w / strips as f32;
+    for i in 0..strips {
+        let t = (i as f32 + 1.0) / strips as f32;
+        let smooth = t * t * (3.0 - 2.0 * t);
+        let x0 = fade_start + i as f32 * step;
+        let r = Rect::from_min_max(
+            Pos2::new(x0, rect.top()),
+            Pos2::new((x0 + step + 1.5).min(rect.right()), rect.bottom()),
+        );
+        painter.rect_filled(r, CornerRadius::ZERO, with_alpha(bg, smooth));
+    }
+    // Subtle top/bottom vignette polish for readable top controls
+    painter.rect_filled(
+        Rect::from_min_size(rect.min, Vec2::new(bleed_w, 58.0)),
+        CornerRadius::ZERO,
+        with_alpha(bg, 0.24),
+    );
+}
+
+/// Draws the album cover with true GPU-rounded corners and a progressive **blurred lower edge**
+/// melting smoothly into `melt_bg`!
 pub fn draw_melted_cover(
     ui: &mut Ui,
     rect: Rect,
@@ -345,15 +578,12 @@ pub fn draw_melted_cover(
     melt_bg: Color32,
     corner_radius: f32,
 ) {
-    let p = ui.painter();
     let cr = CornerRadius::same(corner_radius as u8);
     if let Some(tex) = cover_tex {
-        p.image(
-            tex.id(),
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        egui::Image::new(egui::load::SizedTexture::from_handle(tex))
+            .corner_radius(cr)
+            .paint_at(ui, rect);
+        let p = ui.painter();
         // Overlay progressively blended blurred cover strips along the lower 36% of the cover
         // followed by a smooth melt into the background surface!
         let strips = 14;
@@ -376,15 +606,26 @@ pub fn draw_melted_cover(
                     with_alpha(Color32::WHITE, (t * 1.15).clamp(0.0, 0.92)),
                 );
             }
-            p.rect_filled(r, CornerRadius::ZERO, with_alpha(melt_bg, t * t * 0.96));
+            let strip_cr = if i == strips - 1 {
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: corner_radius as u8,
+                    se: corner_radius as u8,
+                }
+            } else {
+                CornerRadius::ZERO
+            };
+            p.rect_filled(r, strip_cr, with_alpha(melt_bg, t * t * 0.96));
         }
         p.rect_stroke(
             rect,
             cr,
-            Stroke::new(1.2, with_alpha(Color32::WHITE, 0.18)),
+            Stroke::new(1.1, with_alpha(Color32::WHITE, 0.16)),
             StrokeKind::Inside,
         );
     } else {
+        let p = ui.painter();
         p.rect_filled(rect, cr, to_c32(scheme.primary_container));
         p.text(
             rect.center(),

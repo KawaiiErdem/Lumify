@@ -1,36 +1,53 @@
 //! Complete responsive pure-Rust UI for Lumify Android:
-//! - Phone Portrait (4 bottom tabs: Ana Sayfa, Kitaplık, Görünüm, Ayarlar + Spotify-style Mini Player)
-//! - Phone Now Playing (audio-reactive pulsing glow + blurred lower-edge cover + 1-2 line tappable lyrics)
-//! - Phone Fullscreen Lyrics (BOTH Portrait vertical layout AND Landscape PC-equivalent split-stage layout,
-//!   icon-only Translate & Font, short-label Efekt/Güç/Senkron, NO Cover Size on phone, blur-morph rotation veil!)
-//! - Tablet (min_dim >= 600dp): full desktop 3-column layout in BOTH portrait & landscape!
-//! - Shared Frosted Modals: Profile & Sync, Jam & Blend (`lumify://`), and 5-slide Lumify Wrapped!
+//! - TABLET (min_dim >= 600dp, both Portrait & Landscape): EXACT 1:1 Desktop Lumify 3-column layout
+//!   (72px Left Icon Rail with spinning L + sliding pill, Centered Search Top Bar, Full-Bleed
+//!   Blurred-Cover Right Lyrics Panel, 3-Zone Bottom Playback Dock, Square Home Cards, Icon-Strip
+//!   Library + Hero + Full-Width Albums Grid, Visual Style/Palette Swatch Studio, Live 5-Band EQ!).
+//! - PHONE (min_dim < 600dp): Portrait-locked 4-tab bottom nav + Spotify-style Mini-Player +
+//!   Now Playing (blurred lower-edge cover + reactive glow + 1-2 line tappable lyrics) +
+//!   Fullscreen Lyrics (Portrait vertical + PC-identical Landscape split-stage with blur rotation veil!).
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Pos2, Rect,
-    RichText, Sense, Stroke, Ui, Vec2,
+    RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
-use lumify_core::{EqPreset, PlaybackStatus, RepeatMode, ShuffleMode, Track, month_name};
+use lumify_core::{EqPreset, PlaybackStatus, RepeatMode, ShuffleMode, Track};
 use lumify_i18n::Language;
-use lumify_theme::{COLOR_PALETTES, ColorMode, ThemeStyle};
+use lumify_theme::{COLOR_PALETTES, ColorMode, Rgba, ThemeStyle};
 
+use crate::icons::{VecIcon, draw_vec_icon};
 use crate::state::{LibrarySection, LumifyMobileApp, MobileTab};
 use crate::theme_ui::{
-    draw_blur_morph_veil, draw_karaoke_lyrics_list, draw_melted_cover, draw_reactive_ambient_glow,
-    draw_sakura_petals, expanding_seek_slider, liquid_circle_button, liquid_pill_button, to_c32,
-    with_alpha,
+    draw_blur_morph_veil, draw_fullscreen_split_backdrop, draw_karaoke_lyrics_list,
+    draw_melted_cover, draw_reactive_ambient_glow, draw_sakura_petals, expanding_seek_slider,
+    ghost_vec_button, liquid_brand_button, liquid_circle_button, liquid_pill_button,
+    liquid_vec_button, to_c32, with_alpha,
 };
+
+fn tab_index(tab: MobileTab) -> usize {
+    match tab {
+        MobileTab::Home => 0,
+        MobileTab::Library => 1,
+        MobileTab::Appearance => 2,
+        MobileTab::Settings => 3,
+    }
+}
+
+fn hex_to_c32(hex: &str) -> Color32 {
+    let rgba = Rgba::from_hex(hex).unwrap_or(Rgba::new(0.95, 0.56, 0.72, 1.0));
+    to_c32(rgba)
+}
 
 pub fn render_app(app: &mut LumifyMobileApp, root_ui: &mut Ui) {
     let ctx = root_ui.ctx().clone();
     let screen = ctx.content_rect();
-    let is_tablet = screen.width().min(screen.height()) >= 600.0;
+    let is_tablet = screen.width().min(screen.height()) >= 520.0;
     let is_landscape = screen.width() > screen.height();
     let scheme = app.active_scheme;
     let glass = if app.theme_cfg.style == ThemeStyle::LiquidGlass {
         0.85
     } else {
-        0.2
+        0.22
     };
 
     if app.fullscreen_lyrics {
@@ -38,7 +55,7 @@ pub fn render_app(app: &mut LumifyMobileApp, root_ui: &mut Ui) {
     } else if !is_tablet && app.now_playing_open {
         render_phone_now_playing(app, root_ui, glass);
     } else if is_tablet {
-        render_tablet_shell(app, root_ui, glass);
+        render_tablet_desktop_clone(app, root_ui, glass);
     } else {
         render_phone_shell(app, root_ui, glass);
     }
@@ -58,8 +75,8 @@ pub fn render_app(app: &mut LumifyMobileApp, root_ui: &mut Ui) {
     if app.jam_modal_open {
         render_jam_blend_modal(app, &ctx, glass);
     }
-    if app.wrapped_modal_open {
-        render_wrapped_modal(app, &ctx, glass);
+    if app.lumiya_modal_open {
+        render_lumiya_modal(app, &ctx, glass);
     }
 
     let active_blur_tex = app
@@ -73,9 +90,669 @@ pub fn render_app(app: &mut LumifyMobileApp, root_ui: &mut Ui) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 1. PHONE SHELL (Portrait-Locked, 4 Bottom Tabs + Spotify-Style Mini-Player)
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// 1. TABLET SHELL — 1:1 DESKTOP LUMIFY CLONE (Both Portrait & Landscape!)
+// ===========================================================================
+
+fn render_tablet_desktop_clone(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: f32) {
+    let scheme = app.active_scheme;
+    let is_oled = app.theme_cfg.style == ThemeStyle::ExtraDark;
+    let bg = if is_oled {
+        Color32::BLACK
+    } else {
+        to_c32(scheme.background)
+    };
+    let card_bg = if is_oled {
+        Color32::from_rgb(10, 10, 12)
+    } else {
+        with_alpha(to_c32(scheme.surface_container_low), 0.92 - glass * 0.28)
+    };
+    let rim = with_alpha(Color32::WHITE, if glass > 0.5 { 0.22 } else { 0.09 });
+    let eff_ms = app.effective_lyric_ms();
+
+    // 1A. Top Bar (Exact Desktop Lumify: centered Home + Search Pill; right Jam & Blend, EQ, Lyrics, Profile)
+    egui::Panel::top("desktop_top_bar")
+        .exact_size(60.0)
+        .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
+        .show_separator_line(false)
+        .show(root_ui, |ui| {
+            let is_tr = app.is_tr();
+            let top_w = ui.available_width();
+            ui.horizontal(|ui| {
+                // Left spacer aligns with 72px rail on wide/landscape tablets
+                let left_sp = if top_w >= 860.0 { 74.0 } else { 8.0 };
+                ui.add_space(left_sp);
+
+                // Center: Home circle + wide rounded Search Pill
+                let center_w = (top_w - left_sp - 280.0).clamp(170.0, 460.0);
+                let pad_left = ((top_w - left_sp - 270.0 - center_w) * 0.5).max(0.0);
+                ui.add_space(pad_left);
+
+                if liquid_vec_button(
+                    ui,
+                    VecIcon::Home,
+                    38.0,
+                    18.0,
+                    scheme,
+                    false,
+                    app.active_tab == MobileTab::Home && app.search_query.is_empty(),
+                    glass,
+                )
+                .clicked()
+                {
+                    app.active_tab = MobileTab::Home;
+                    app.nav_pill_y.set_target(0.0);
+                    app.search_query.clear();
+                }
+                ui.add_space(6.0);
+
+                Frame::new()
+                    .fill(with_alpha(to_c32(scheme.surface_container_high), 0.90 - glass * 0.2))
+                    .corner_radius(CornerRadius::same(99))
+                    .stroke(Stroke::new(1.0, rim))
+                    .inner_margin(Margin::symmetric(14, 7))
+                    .show(ui, |ui| {
+                        ui.set_width((center_w - 50.0).max(160.0));
+                        ui.horizontal(|ui| {
+                            let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            draw_vec_icon(
+                                ui.painter(),
+                                ic_r.center(),
+                                15.0,
+                                VecIcon::Search,
+                                to_c32(scheme.on_surface_variant),
+                            );
+                            let hint = if is_tr {
+                                "Ne dinlemek istiyorsun?"
+                            } else {
+                                "What do you want to play?"
+                            };
+                            let clear_w = if app.search_query.is_empty() { 0.0 } else { 26.0 };
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut app.search_query)
+                                    .frame(Frame::NONE)
+                                    .hint_text(hint)
+                                    .desired_width((ui.available_width() - clear_w).max(80.0)),
+                            );
+                            if !app.search_query.is_empty()
+                                && ghost_vec_button(ui, VecIcon::Close, 22.0, 12.0, scheme, false)
+                                    .clicked()
+                            {
+                                app.search_query.clear();
+                                app.search_results.clear();
+                            }
+                            if resp.changed() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                                app.active_tab = MobileTab::Home;
+                                app.nav_pill_y.set_target(0.0);
+                                if app.search_query.trim().len() >= 2 {
+                                    app.trigger_search();
+                                }
+                            }
+                        });
+                    });
+
+                // Right Controls: Jam & Blend + EQ + Lyrics toggle + Circular Profile Avatar
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let av_char = app
+                        .settings
+                        .profile
+                        .display_name
+                        .chars()
+                        .next()
+                        .or_else(|| app.settings.profile.username.chars().next())
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "L".into());
+                    if liquid_circle_button(
+                        ui,
+                        &av_char,
+                        36.0,
+                        scheme,
+                        app.settings.profile.signed_in,
+                        app.profile_modal_open,
+                        glass,
+                    )
+                    .clicked()
+                    {
+                        app.profile_modal_open = true;
+                    }
+
+                    if liquid_vec_button(
+                        ui,
+                        VecIcon::Lyrics,
+                        36.0,
+                        17.0,
+                        scheme,
+                        false,
+                        app.lyrics_panel_open,
+                        glass,
+                    )
+                    .clicked()
+                    {
+                        app.lyrics_panel_open = !app.lyrics_panel_open;
+                    }
+
+                    if ghost_vec_button(
+                        ui,
+                        VecIcon::Equalizer,
+                        36.0,
+                        17.0,
+                        scheme,
+                        app.active_tab == MobileTab::Settings && app.settings_subtab == 0,
+                    )
+                    .clicked()
+                    {
+                        app.active_tab = MobileTab::Settings;
+                        app.settings_subtab = 0;
+                        app.nav_pill_y.set_target(3.0 * 54.0);
+                    }
+
+                    let jam_lbl = if let Some(j) = &app.active_jam {
+                        format!("● Jam · {}", j.participant_count)
+                    } else {
+                        "Jam & Blend".to_string()
+                    };
+                    if liquid_pill_button(
+                        ui,
+                        &jam_lbl,
+                        scheme,
+                        false,
+                        app.active_jam.is_some() || app.jam_modal_open,
+                        glass,
+                    )
+                    .clicked()
+                    {
+                        app.jam_modal_open = true;
+                    }
+                });
+            });
+        });
+
+    // 1B. Bottom 3-Zone Desktop Playback Bar (84px)
+    egui::Panel::bottom("desktop_bottom_dock")
+        .exact_size(86.0)
+        .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(12, 8)))
+        .show_separator_line(false)
+        .show(root_ui, |ui| {
+            Frame::new()
+                .fill(card_bg)
+                .corner_radius(CornerRadius::same(22))
+                .stroke(Stroke::new(1.0, rim))
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    let total_w = ui.available_width();
+                    let left_w = (total_w * 0.27).clamp(150.0, 290.0);
+                    let right_w = (total_w * 0.25).clamp(140.0, 260.0);
+                    let mid_w = (total_w - left_w - right_w - 24.0).max(200.0);
+
+                    ui.horizontal(|ui| {
+                        // Left Zone: Cover + Title + Artist + Vector Heart
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, 54.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                if let Some(tr) = app.current_track().cloned() {
+                                    let (cov_r, cov_resp) =
+                                        ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                                    draw_rounded_cover(
+                                        ui,
+                                        cov_r,
+                                        app.cover_textures.get(&tr.id),
+                                        scheme,
+                                        11.0,
+                                    );
+                                    if cov_resp.clicked() {
+                                        app.fullscreen_lyrics = true;
+                                        app.sheet_veil = 0.02;
+                                    }
+                                    ui.add_space(8.0);
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width((left_w - 102.0).max(60.0));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&tr.title)
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(to_c32(scheme.on_surface)),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&tr.artist)
+                                                    .size(11.5)
+                                                    .color(to_c32(scheme.on_surface_variant)),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                    let liked = app.liked_ids.contains(&tr.id);
+                                    if ghost_vec_button(ui, VecIcon::Heart(liked), 32.0, 16.0, scheme, liked)
+                                        .clicked()
+                                    {
+                                        app.toggle_like(&tr);
+                                    }
+                                } else {
+                                    ui.label(
+                                        RichText::new("Lumify")
+                                            .font(FontId::new(16.0, FontFamily::Name("Brand".into())))
+                                            .color(to_c32(scheme.on_surface_variant)),
+                                    );
+                                }
+                            },
+                        );
+
+                        ui.add_space(12.0);
+
+                        // Center Zone: 5 Vector Transport Controls + Expanding Seek Bar
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(mid_w, 56.0),
+                            Layout::top_down(Align::Center),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    let ctrl_w = 212.0;
+                                    ui.add_space(((mid_w - ctrl_w) * 0.5).max(0.0));
+                                    if ghost_vec_button(
+                                        ui,
+                                        VecIcon::Shuffle(app.shuffle_mode),
+                                        34.0,
+                                        16.0,
+                                        scheme,
+                                        app.shuffle_mode != ShuffleMode::Off,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.shuffle_mode = match app.shuffle_mode {
+                                            ShuffleMode::Off => ShuffleMode::Normal,
+                                            ShuffleMode::Normal => ShuffleMode::SmartAi,
+                                            ShuffleMode::SmartAi => ShuffleMode::Off,
+                                        };
+                                    }
+                                    if ghost_vec_button(ui, VecIcon::Prev, 36.0, 17.0, scheme, false)
+                                        .clicked()
+                                    {
+                                        app.prev_track();
+                                    }
+                                    let play_ic = if app.playback_status == PlaybackStatus::Playing {
+                                        VecIcon::Pause
+                                    } else {
+                                        VecIcon::Play
+                                    };
+                                    if liquid_vec_button(ui, play_ic, 42.0, 19.0, scheme, true, false, glass)
+                                        .clicked()
+                                    {
+                                        app.toggle_play_pause();
+                                    }
+                                    if ghost_vec_button(ui, VecIcon::Next, 36.0, 17.0, scheme, false)
+                                        .clicked()
+                                    {
+                                        app.next_track();
+                                    }
+                                    if ghost_vec_button(
+                                        ui,
+                                        VecIcon::Repeat(app.repeat_mode),
+                                        34.0,
+                                        16.0,
+                                        scheme,
+                                        app.repeat_mode != RepeatMode::Off,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.repeat_mode = match app.repeat_mode {
+                                            RepeatMode::Off => RepeatMode::All,
+                                            RepeatMode::All => RepeatMode::One,
+                                            RepeatMode::One => RepeatMode::Off,
+                                        };
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(fmt_ms(app.position_ms))
+                                            .size(10.5)
+                                            .color(to_c32(scheme.on_surface_variant)),
+                                    );
+                                    let ratio = if app.duration_ms > 0 {
+                                        (app.position_ms as f32 / app.duration_ms as f32).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let bar_w = (mid_w - 86.0).max(80.0);
+                                    let mut seek_req = None;
+                                    ui.allocate_ui(Vec2::new(bar_w, 16.0), |ui| {
+                                        seek_req = expanding_seek_slider(ui, ratio, scheme);
+                                    });
+                                    if let Some(nr) = seek_req {
+                                        app.seek_to_ratio(nr);
+                                    }
+                                    ui.label(
+                                        RichText::new(fmt_ms(app.duration_ms))
+                                            .size(10.5)
+                                            .color(to_c32(scheme.on_surface_variant)),
+                                    );
+                                });
+                            },
+                        );
+
+                        ui.add_space(12.0);
+
+                        // Right Zone: Fullscreen + Volume Icon + Volume Slider
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, 54.0),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                let vol_w = (right_w - 92.0).clamp(52.0, 110.0);
+                                let mut vol_req = None;
+                                ui.allocate_ui(Vec2::new(vol_w, 22.0), |ui| {
+                                    vol_req = expanding_seek_slider(ui, app.settings.volume, scheme);
+                                });
+                                if let Some(nv) = vol_req {
+                                    app.settings.volume = nv;
+                                    app.audio.set_volume(nv);
+                                }
+                                let muted = app.settings.volume <= 0.01;
+                                if ghost_vec_button(ui, VecIcon::Volume(muted), 34.0, 17.0, scheme, false)
+                                    .clicked()
+                                {
+                                    if muted {
+                                        app.settings.volume = app.pre_mute_volume.max(0.5);
+                                    } else {
+                                        app.pre_mute_volume = app.settings.volume;
+                                        app.settings.volume = 0.0;
+                                    }
+                                    app.audio.set_volume(app.settings.volume);
+                                }
+                                if ghost_vec_button(ui, VecIcon::Expand, 34.0, 16.0, scheme, false)
+                                    .clicked()
+                                {
+                                    app.fullscreen_lyrics = true;
+                                    app.sheet_veil = 0.02;
+                                }
+                            },
+                        );
+                    });
+                });
+        });
+
+    // 1C. Left 72px Icon-Only Nav Rail (Spinning L Easter Egg + Spring Sliding Active Pill!)
+    egui::Panel::left("desktop_nav_rail")
+        .exact_size(76.0)
+        .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(10, 4)))
+        .show_separator_line(false)
+        .show(root_ui, |ui| {
+            Frame::new()
+                .fill(card_bg)
+                .corner_radius(CornerRadius::same(22))
+                .stroke(Stroke::new(1.0, rim))
+                .inner_margin(Margin::symmetric(6, 12))
+                .show(ui, |ui| {
+                    ui.set_height(ui.available_height());
+                    ui.vertical_centered(|ui| {
+                        // Spinning L Brand Logo (5 taps -> Lumiya modal, identical to Desktop!)
+                        let (logo_r, logo_resp) =
+                            ui.allocate_exact_size(Vec2::splat(42.0), Sense::click());
+                        let p = ui.painter();
+                        p.circle_filled(logo_r.center(), 20.0, to_c32(scheme.primary_container));
+                        p.circle_stroke(
+                            logo_r.center(),
+                            20.0,
+                            Stroke::new(1.2, with_alpha(to_c32(scheme.primary), 0.55)),
+                        );
+                        // Visual orbit dot showing smooth spring rotation
+                        let ang = app.logo_angle.value;
+                        let orb = Pos2::new(
+                            logo_r.center().x + ang.cos() * 15.0,
+                            logo_r.center().y + ang.sin() * 15.0,
+                        );
+                        p.circle_filled(orb, 2.6, to_c32(scheme.primary));
+                        p.text(
+                            logo_r.center(),
+                            Align2::CENTER_CENTER,
+                            "L",
+                            FontId::new(20.0, FontFamily::Name("Brand".into())),
+                            to_c32(scheme.on_primary_container),
+                        );
+                        if logo_resp.clicked() {
+                            let next_a = app.logo_angle.target + std::f32::consts::TAU;
+                            app.logo_angle.set_target(next_a);
+                            app.logo_angle.impulse(8.0);
+                            app.logo_clicks = app.logo_clicks.saturating_add(1);
+                            if app.logo_clicks >= 5 {
+                                app.logo_clicks = 0;
+                                app.lumiya_modal_open = true;
+                            }
+                        }
+
+                        ui.add_space(18.0);
+
+                        // Sliding Active Pill + 4 Icon-Only Tabs (54px vertical pitch — exact Desktop spec!)
+                        let rail_top = ui.cursor().top();
+                        let pill_y = rail_top + app.nav_pill_y.value;
+                        let pill_rect = Rect::from_center_size(
+                            Pos2::new(ui.max_rect().center().x, pill_y + 23.0),
+                            Vec2::splat(44.0),
+                        );
+                        ui.painter().rect_filled(
+                            pill_rect,
+                            CornerRadius::same(15),
+                            to_c32(scheme.primary_container),
+                        );
+                        ui.painter().rect_stroke(
+                            pill_rect,
+                            CornerRadius::same(15),
+                            Stroke::new(1.1, with_alpha(to_c32(scheme.primary), 0.45)),
+                            StrokeKind::Inside,
+                        );
+
+                        for (idx, (tab, ic)) in [
+                            (MobileTab::Home, VecIcon::Home),
+                            (MobileTab::Library, VecIcon::Library),
+                            (MobileTab::Appearance, VecIcon::Appearance),
+                            (MobileTab::Settings, VecIcon::Settings),
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            let sel = app.active_tab == *tab;
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(44.0, 46.0), Sense::click());
+                            let fg = if sel {
+                                to_c32(scheme.on_primary_container)
+                            } else {
+                                to_c32(scheme.on_surface_variant)
+                            };
+                            draw_vec_icon(ui.painter(), r.center(), 20.0, *ic, fg);
+                            if resp.clicked() {
+                                app.active_tab = *tab;
+                                app.nav_pill_y.set_target(idx as f32 * 54.0);
+                            }
+                            ui.add_space(8.0);
+                        }
+
+                        // Exact Desktop Bottom Rail Quick Shortcuts (+ Library & Liked Heart)
+                        let rem_h = (ui.available_height() - 94.0).max(12.0);
+                        ui.add_space(rem_h);
+                        if ghost_vec_button(ui, VecIcon::Plus, 40.0, 18.0, scheme, false).clicked() {
+                            app.active_tab = MobileTab::Library;
+                            app.library_section = LibrarySection::Playlists;
+                            app.selected_playlist_id = None;
+                            app.nav_pill_y.set_target(54.0);
+                        }
+                        ui.add_space(6.0);
+                        let liked_active = app.active_tab == MobileTab::Library
+                            && app.library_section == LibrarySection::Liked;
+                        if ghost_vec_button(
+                            ui,
+                            VecIcon::Heart(!app.liked_ids.is_empty()),
+                            40.0,
+                            18.0,
+                            scheme,
+                            liked_active,
+                        )
+                        .clicked()
+                        {
+                            app.active_tab = MobileTab::Library;
+                            app.library_section = LibrarySection::Liked;
+                            app.selected_playlist_id = None;
+                            app.nav_pill_y.set_target(54.0);
+                        }
+                    });
+                });
+        });
+
+    // 1D. Right Panel (318px on wide tablets, scales gracefully on Portrait tablets — Full-Bleed Blurred Cover + Karaoke!)
+    if app.lyrics_panel_open {
+        let screen_w = root_ui.ctx().content_rect().width();
+        let right_panel_w = if screen_w >= 920.0 {
+            318.0
+        } else if screen_w >= 720.0 {
+            262.0
+        } else {
+            224.0
+        };
+        egui::Panel::right("desktop_right_panel")
+            .exact_size(right_panel_w)
+            .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(10, 4)))
+            .show_separator_line(false)
+            .show(root_ui, |ui| {
+                Frame::new()
+                    .fill(card_bg)
+                    .corner_radius(CornerRadius::same(22))
+                    .stroke(Stroke::new(1.0, rim))
+                    .inner_margin(Margin::ZERO)
+                    .show(ui, |ui| {
+                        ui.set_height(ui.available_height());
+                        if let Some(tr) = app.current_track().cloned() {
+                            // Full-bleed cover spanning the ENTIRE top of the right panel, melting smoothly down!
+                            let cov_w = ui.available_width();
+                            let cov_h = (cov_w * 0.82).clamp(170.0, 250.0);
+                            let (cov_r, cov_resp) =
+                                ui.allocate_exact_size(Vec2::new(cov_w, cov_h), Sense::click());
+                            draw_melted_cover(
+                                ui,
+                                cov_r,
+                                app.cover_textures.get(&tr.id),
+                                app.blur_textures.get(&tr.id),
+                                scheme,
+                                card_bg,
+                                20.0,
+                            );
+                            if cov_resp.clicked() {
+                                app.fullscreen_lyrics = true;
+                                app.sheet_veil = 0.02;
+                            }
+
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(14, 6))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_max_width((cov_w - 110.0).max(100.0));
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&tr.title)
+                                                        .size(16.0)
+                                                        .strong()
+                                                        .color(to_c32(scheme.on_surface)),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&tr.artist)
+                                                        .size(12.5)
+                                                        .color(to_c32(scheme.on_surface_variant)),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ghost_vec_button(
+                                                ui,
+                                                VecIcon::Expand,
+                                                32.0,
+                                                16.0,
+                                                scheme,
+                                                false,
+                                            )
+                                            .clicked()
+                                            {
+                                                app.fullscreen_lyrics = true;
+                                                app.sheet_veil = 0.02;
+                                            }
+                                            let liked = app.liked_ids.contains(&tr.id);
+                                            if ghost_vec_button(
+                                                ui,
+                                                VecIcon::Heart(liked),
+                                                32.0,
+                                                16.0,
+                                                scheme,
+                                                liked,
+                                            )
+                                            .clicked()
+                                            {
+                                                app.toggle_like(&tr);
+                                            }
+                                        });
+                                    });
+
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(app.l("Şarkı Sözleri", "Lyrics"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(to_c32(scheme.primary)),
+                                    );
+                                    ui.add_space(4.0);
+
+                                    if let Some(ms) = draw_karaoke_lyrics_list(
+                                        ui,
+                                        &app.lyrics,
+                                        &app.translated_lyrics,
+                                        app.settings.lyrics_translate_enabled,
+                                        app.active_lyric_idx,
+                                        eff_ms,
+                                        scheme,
+                                        false,
+                                        16.5,
+                                    ) && app.duration_ms > 0
+                                    {
+                                        app.seek_to_ratio(ms as f32 / app.duration_ms as f32);
+                                    }
+                                });
+                        } else {
+                            ui.centered_and_justified(|ui| {
+                                ui.label(
+                                    RichText::new(app.l(
+                                        "Bir şarkı aç — kapak & senkron sözler burada parlayacak.",
+                                        "Play a song — cover & synced lyrics appear here.",
+                                    ))
+                                    .size(13.0)
+                                    .color(to_c32(scheme.on_surface_variant)),
+                                );
+                            });
+                        }
+                    });
+            });
+    }
+
+    // 1E. Center Stage Card (Exact Desktop Frosted Rounded Stage!)
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(4, 4)))
+        .show(root_ui, |ui| {
+            Frame::new()
+                .fill(card_bg)
+                .corner_radius(CornerRadius::same(22))
+                .stroke(Stroke::new(1.0, rim))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_height(ui.available_height());
+                    render_shared_center_content(app, ui, glass, true);
+                });
+        });
+}
+
+// ===========================================================================
+// 2. PHONE SHELL (Portrait-Locked, 4 Bottom Tabs + Spotify-Style Mini-Player)
+// ===========================================================================
 
 fn render_phone_shell(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: f32) {
     let scheme = app.active_scheme;
@@ -101,45 +778,47 @@ fn render_phone_shell(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: f32) {
                 Frame::new()
                     .fill(dock_bg)
                     .corner_radius(CornerRadius::same(18))
-                    .stroke(Stroke::new(1.0, with_alpha(Color32::WHITE, 0.14 + glass * 0.2)))
+                    .stroke(Stroke::new(
+                        1.0,
+                        with_alpha(Color32::WHITE, 0.14 + glass * 0.2),
+                    ))
                     .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         let resp = ui.horizontal(|ui| {
-                            // Cover thumb
                             let (cov_rect, cov_resp) =
                                 ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
-                            if let Some(tex) = app.cover_textures.get(&cur.id) {
-                                ui.painter().image(
-                                    tex.id(),
-                                    cov_rect,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                            } else {
-                                ui.painter().rect_filled(
-                                    cov_rect,
-                                    CornerRadius::same(10),
-                                    to_c32(scheme.primary_container),
-                                );
-                            }
+                            draw_rounded_cover(
+                                ui,
+                                cov_rect,
+                                app.cover_textures.get(&cur.id),
+                                scheme,
+                                10.0,
+                            );
                             if cov_resp.clicked() {
                                 app.now_playing_open = true;
                                 app.sheet_veil = 0.02;
                             }
 
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                             let info_resp = ui
                                 .vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(&cur.title)
-                                            .size(13.5)
-                                            .strong()
-                                            .color(to_c32(scheme.on_surface)),
+                                    ui.set_max_width((ui.available_width() - 96.0).max(90.0));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&cur.title)
+                                                .size(13.5)
+                                                .strong()
+                                                .color(to_c32(scheme.on_surface)),
+                                        )
+                                        .truncate(),
                                     );
-                                    ui.label(
-                                        RichText::new(&cur.artist)
-                                            .size(11.5)
-                                            .color(to_c32(scheme.on_surface_variant)),
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&cur.artist)
+                                                .size(11.5)
+                                                .color(to_c32(scheme.on_surface_variant)),
+                                        )
+                                        .truncate(),
                                     );
                                 })
                                 .response
@@ -150,24 +829,23 @@ fn render_phone_shell(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: f32) {
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if liquid_circle_button(ui, "⏭", 36.0, scheme, false, false, glass)
+                                if ghost_vec_button(ui, VecIcon::Next, 34.0, 17.0, scheme, false)
                                     .clicked()
                                 {
                                     app.next_track();
                                 }
-                                let sym = if app.playback_status == PlaybackStatus::Playing {
-                                    "⏸"
+                                let ic = if app.playback_status == PlaybackStatus::Playing {
+                                    VecIcon::Pause
                                 } else {
-                                    "▶"
+                                    VecIcon::Play
                                 };
-                                if liquid_circle_button(ui, sym, 38.0, scheme, true, false, glass)
+                                if liquid_vec_button(ui, ic, 38.0, 17.0, scheme, true, false, glass)
                                     .clicked()
                                 {
                                     app.toggle_play_pause();
                                 }
                             });
                         });
-                        // Thin hairline progress bar at bottom of mini-player
                         let bar_rect = Rect::from_min_size(
                             Pos2::new(resp.response.rect.left(), resp.response.rect.bottom() + 4.0),
                             Vec2::new(resp.response.rect.width(), 2.5),
@@ -189,19 +867,42 @@ fn render_phone_shell(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: f32) {
                 ui.add_space(6.0);
             }
 
-            // 4 Bottom Navigation Tabs
+            // 4 Bottom Navigation Tabs with crisp vector icons!
             let tabs = [
-                (MobileTab::Home, app.l("Ana Sayfa", "Home")),
-                (MobileTab::Library, app.l("Kitaplık", "Library")),
-                (MobileTab::Appearance, app.l("Görünüm", "Style")),
-                (MobileTab::Settings, app.l("Ayarlar", "Settings")),
+                (MobileTab::Home, VecIcon::Home, app.l("Ana Sayfa", "Home")),
+                (MobileTab::Library, VecIcon::Library, app.l("Kitaplık", "Library")),
+                (MobileTab::Appearance, VecIcon::Appearance, app.l("Görünüm", "Style")),
+                (MobileTab::Settings, VecIcon::Settings, app.l("Ayarlar", "Settings")),
             ];
             ui.columns(4, |cols| {
-                for (i, (tab, label)) in tabs.iter().enumerate() {
+                for (i, (tab, ic, label)) in tabs.iter().enumerate() {
                     cols[i].vertical_centered(|ui| {
                         let sel = app.active_tab == *tab;
-                        if liquid_pill_button(ui, label, scheme, false, sel, glass).clicked() {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(68.0, 44.0), Sense::click());
+                        let p = ui.painter();
+                        if sel {
+                            let pill = Rect::from_center_size(
+                                Pos2::new(r.center().x, r.top() + 14.0),
+                                Vec2::new(50.0, 26.0),
+                            );
+                            p.rect_filled(pill, CornerRadius::same(13), to_c32(scheme.primary_container));
+                        }
+                        let col = if sel {
+                            to_c32(scheme.primary)
+                        } else {
+                            to_c32(scheme.on_surface_variant)
+                        };
+                        draw_vec_icon(p, Pos2::new(r.center().x, r.top() + 14.0), 18.0, *ic, col);
+                        p.text(
+                            Pos2::new(r.center().x, r.bottom() - 6.0),
+                            Align2::CENTER_CENTER,
+                            *label,
+                            FontId::new(10.5, FontFamily::Name("Bold".into())),
+                            col,
+                        );
+                        if resp.clicked() {
                             app.active_tab = *tab;
+                            app.nav_pill_y.set_target(tab_index(*tab) as f32 * 54.0);
                         }
                     });
                 }
@@ -258,23 +959,17 @@ fn render_phone_shell(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: f32) {
                     {
                         app.jam_modal_open = true;
                     }
-                    if app.wrapped_stats.is_november_unlocked
-                        && liquid_pill_button(ui, "✦ Wrapped", scheme, true, false, glass).clicked()
-                    {
-                        app.refresh_wrapped();
-                        app.wrapped_modal_open = true;
-                    }
                 });
             });
             ui.add_space(8.0);
 
-            render_active_tab_content(app, ui, glass);
+            render_shared_center_content(app, ui, glass, false);
         });
 }
 
-// ---------------------------------------------------------------------------
-// 2. PHONE NOW PLAYING SHEET (Blurred Lower-Edge Cover + Glow + 1–2 Line Lyrics)
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// 3. PHONE NOW PLAYING (Blurred Lower-Edge Cover + Glow + Tappable Lyrics!)
+// ===========================================================================
 
 fn render_phone_now_playing(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: f32) {
     let scheme = app.active_scheme;
@@ -304,14 +999,15 @@ fn render_phone_now_playing(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: 
                 u32::from(app.settings.fullscreen_visualizer_mode),
             );
 
-            // Top bar: Collapse + Track Context + Jam
             ui.horizontal(|ui| {
-                if liquid_pill_button(ui, "⌄", scheme, false, false, glass).clicked() {
+                if liquid_vec_button(ui, VecIcon::ChevronDown, 38.0, 18.0, scheme, false, false, glass)
+                    .clicked()
+                {
                     app.now_playing_open = false;
                     app.sheet_veil = 0.02;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if liquid_pill_button(ui, "Jam", scheme, false, app.active_jam.is_some(), glass)
+                    if liquid_pill_button(ui, "Jam & Blend", scheme, false, app.active_jam.is_some(), glass)
                         .clicked()
                     {
                         app.jam_modal_open = true;
@@ -325,58 +1021,56 @@ fn render_phone_now_playing(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: 
             ui.vertical_centered(|ui| {
                 let (cov_rect, _) =
                     ui.allocate_exact_size(Vec2::splat(cover_side), Sense::hover());
-                let cov_tex = app.cover_textures.get(&track.id);
-                let blur_tex = app.blur_textures.get(&track.id);
-                draw_melted_cover(ui, cov_rect, cov_tex, blur_tex, scheme, bg, 26.0);
+                draw_melted_cover(
+                    ui,
+                    cov_rect,
+                    app.cover_textures.get(&track.id),
+                    app.blur_textures.get(&track.id),
+                    scheme,
+                    bg,
+                    26.0,
+                );
             });
-
             ui.add_space(10.0);
 
-            // Title + Artist + Like heart
+            // Title + Artist + Vector Heart
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(&track.title)
-                            .font(FontId::new(20.0, FontFamily::Name("Bold".into())))
-                            .color(to_c32(scheme.on_surface)),
+                    ui.set_max_width((ui.available_width() - 56.0).max(120.0));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&track.title)
+                                .font(FontId::new(20.0, FontFamily::Name("Bold".into())))
+                                .color(to_c32(scheme.on_surface)),
+                        )
+                        .truncate(),
                     );
-                    ui.label(
-                        RichText::new(&track.artist)
-                            .size(14.0)
-                            .color(to_c32(scheme.on_surface_variant)),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&track.artist)
+                                .size(14.0)
+                                .color(to_c32(scheme.on_surface_variant)),
+                        )
+                        .truncate(),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let liked = app.liked_ids.contains(&track.id);
-                    if liquid_circle_button(
-                        ui,
-                        if liked { "♥" } else { "♡" },
-                        40.0,
-                        scheme,
-                        false,
-                        liked,
-                        glass,
-                    )
-                    .clicked()
+                    if liquid_vec_button(ui, VecIcon::Heart(liked), 40.0, 19.0, scheme, false, liked, glass)
+                        .clicked()
                     {
                         app.toggle_like(&track);
                     }
                 });
             });
-
             ui.add_space(10.0);
 
-            // Compact 1–2 line synced lyrics card directly below the cover (TAPPABLE + Fullscreen Expand Icon!)
+            // Compact 1–2 line synced lyrics card directly below cover (TAPPABLE + Vector Expand icon!)
             let cur_line = app
                 .active_lyric_idx
                 .and_then(|i| app.lyrics.get(i))
                 .map(|l| l.text.as_str())
-                .unwrap_or_else(|| {
-                    app.lyrics
-                        .first()
-                        .map(|l| l.text.as_str())
-                        .unwrap_or("● ● ●")
-                });
+                .unwrap_or_else(|| app.lyrics.first().map(|l| l.text.as_str()).unwrap_or("● ● ●"));
             let next_line = app
                 .active_lyric_idx
                 .and_then(|i| app.lyrics.get(i + 1))
@@ -392,6 +1086,7 @@ fn render_phone_now_playing(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: 
                     ui.horizontal(|ui| {
                         let tap_resp = ui
                             .vertical(|ui| {
+                                ui.set_max_width((ui.available_width() - 48.0).max(120.0));
                                 ui.label(
                                     RichText::new(cur_line)
                                         .size(14.5)
@@ -413,7 +1108,7 @@ fn render_phone_now_playing(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: 
                             app.sheet_veil = 0.02;
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if liquid_circle_button(ui, "⛶", 36.0, scheme, false, false, glass)
+                            if liquid_vec_button(ui, VecIcon::Expand, 36.0, 17.0, scheme, false, false, glass)
                                 .clicked()
                             {
                                 app.fullscreen_lyrics = true;
@@ -426,7 +1121,6 @@ fn render_phone_now_playing(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: 
                 app.fullscreen_lyrics = true;
                 app.sheet_veil = 0.02;
             }
-
             ui.add_space(12.0);
 
             // Expanding Seek Slider + Timestamps
@@ -452,22 +1146,17 @@ fn render_phone_now_playing(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: 
                     );
                 });
             });
-
             ui.add_space(10.0);
 
-            // Full Spring-Animated Playback Controls (Shuffle/AI Mix, Prev, Play/Pause, Next, Repeat)
+            // Full Spring-Animated Vector Transport Controls (Shuffle/AI Mix, Prev, Play/Pause, Next, Repeat)
             ui.horizontal(|ui| {
                 let avail = ui.available_width();
                 ui.add_space(((avail - 280.0) * 0.5).max(0.0));
-                let shuf_sym = match app.shuffle_mode {
-                    ShuffleMode::Off => "🔀",
-                    ShuffleMode::Normal => "🔀",
-                    ShuffleMode::SmartAi => "✦",
-                };
-                if liquid_circle_button(
+                if liquid_vec_button(
                     ui,
-                    shuf_sym,
+                    VecIcon::Shuffle(app.shuffle_mode),
                     44.0,
+                    19.0,
                     scheme,
                     false,
                     app.shuffle_mode != ShuffleMode::Off,
@@ -482,32 +1171,32 @@ fn render_phone_now_playing(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: 
                     };
                 }
                 ui.add_space(8.0);
-                if liquid_circle_button(ui, "⏮", 48.0, scheme, false, false, glass).clicked() {
+                if liquid_vec_button(ui, VecIcon::Prev, 48.0, 21.0, scheme, false, false, glass)
+                    .clicked()
+                {
                     app.prev_track();
                 }
                 ui.add_space(10.0);
-                let play_sym = if app.playback_status == PlaybackStatus::Playing {
-                    "⏸"
+                let play_ic = if app.playback_status == PlaybackStatus::Playing {
+                    VecIcon::Pause
                 } else {
-                    "▶"
+                    VecIcon::Play
                 };
-                if liquid_circle_button(ui, play_sym, 62.0, scheme, true, false, glass).clicked() {
+                if liquid_vec_button(ui, play_ic, 62.0, 26.0, scheme, true, false, glass).clicked() {
                     app.toggle_play_pause();
                 }
                 ui.add_space(10.0);
-                if liquid_circle_button(ui, "⏭", 48.0, scheme, false, false, glass).clicked() {
+                if liquid_vec_button(ui, VecIcon::Next, 48.0, 21.0, scheme, false, false, glass)
+                    .clicked()
+                {
                     app.next_track();
                 }
                 ui.add_space(8.0);
-                let rep_sym = match app.repeat_mode {
-                    RepeatMode::Off => "🔁",
-                    RepeatMode::All => "🔁",
-                    RepeatMode::One => "🔂",
-                };
-                if liquid_circle_button(
+                if liquid_vec_button(
                     ui,
-                    rep_sym,
+                    VecIcon::Repeat(app.repeat_mode),
                     44.0,
+                    19.0,
                     scheme,
                     false,
                     app.repeat_mode != RepeatMode::Off,
@@ -525,9 +1214,9 @@ fn render_phone_now_playing(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: 
         });
 }
 
-// ---------------------------------------------------------------------------
-// 3. FULLSCREEN LYRICS (Mobile Portrait + PC-Equivalent Landscape Split-Stage!)
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// 4. FULLSCREEN LYRICS (Portrait Mobile + PC-Identical Landscape Split-Stage!)
+// ===========================================================================
 
 fn render_fullscreen_lyrics(
     app: &mut LumifyMobileApp,
@@ -549,6 +1238,17 @@ fn render_fullscreen_lyrics(
         .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 10)))
         .show(root_ui, |ui| {
             let full = ui.max_rect();
+            if is_landscape || is_tablet {
+                let btex = track.as_ref().and_then(|t| app.blur_textures.get(&t.id));
+                draw_fullscreen_split_backdrop(
+                    ui.painter(),
+                    full,
+                    btex,
+                    bg,
+                    app.bass_spring.value,
+                    app.settings.fullscreen_effect_strength,
+                );
+            }
             draw_reactive_ambient_glow(
                 ui.painter(),
                 full,
@@ -561,18 +1261,15 @@ fn render_fullscreen_lyrics(
                 u32::from(app.settings.fullscreen_visualizer_mode),
             );
 
-            // Top Controls Bar:
-            // On Phones: Translate & Font (Aa) are ICON-ONLY, remaining controls use short labels,
-            // and Cover Size is omitted cleanly as specified!
+            // Top Bar: Tablet uses Desktop full pills ("Efekt: ...", "Güç: ...", "Çevir"); Phone uses compact icons!
             ui.horizontal(|ui| {
-                if liquid_pill_button(ui, app.l("← Geri", "← Back"), scheme, false, false, glass)
+                if liquid_vec_button(ui, VecIcon::Back, 36.0, 17.0, scheme, false, false, glass)
                     .clicked()
                 {
                     app.fullscreen_lyrics = false;
                     app.sheet_veil = 0.02;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Font size toggle (ICON-ONLY `Aa`)
                     if liquid_pill_button(ui, "Aa", scheme, false, false, glass).clicked() {
                         app.fs_font_size = if app.fs_font_size >= 27.0 {
                             20.0
@@ -580,17 +1277,30 @@ fn render_fullscreen_lyrics(
                             app.fs_font_size + 3.5
                         };
                     }
-                    // Translate toggle (ICON-ONLY `文`)
-                    if liquid_pill_button(
-                        ui,
-                        "文",
-                        scheme,
-                        false,
-                        app.settings.lyrics_translate_enabled,
-                        glass,
-                    )
-                    .clicked()
-                    {
+                    let translate_clicked = if is_tablet {
+                        liquid_pill_button(
+                            ui,
+                            app.l("Çevir", "Translate"),
+                            scheme,
+                            false,
+                            app.settings.lyrics_translate_enabled,
+                            glass,
+                        )
+                        .clicked()
+                    } else {
+                        liquid_vec_button(
+                            ui,
+                            VecIcon::Translate,
+                            36.0,
+                            17.0,
+                            scheme,
+                            false,
+                            app.settings.lyrics_translate_enabled,
+                            glass,
+                        )
+                        .clicked()
+                    };
+                    if translate_clicked {
                         app.settings.lyrics_translate_enabled = !app.settings.lyrics_translate_enabled;
                         app.persist_all();
                         if app.settings.lyrics_translate_enabled && !app.lyrics.is_empty() {
@@ -605,7 +1315,6 @@ fn render_fullscreen_lyrics(
                             });
                         }
                     }
-                    // Short-label Sync button
                     if liquid_pill_button(
                         ui,
                         app.l("Senkron", "Sync"),
@@ -618,9 +1327,8 @@ fn render_fullscreen_lyrics(
                     {
                         app.fs_sync_open = !app.fs_sync_open;
                     }
-                    // Short-label Strength button
                     let guc_lbl = format!(
-                        "{} {:.1}x",
+                        "{}: {:.1}x",
                         app.l("Güç", "Str"),
                         app.settings.fullscreen_effect_strength
                     );
@@ -633,14 +1341,18 @@ fn render_fullscreen_lyrics(
                             };
                         app.persist_all();
                     }
-                    // Short-label Effect button
-                    let ef_name = match app.settings.fullscreen_visualizer_mode % 4 {
-                        0 => app.l("Aurora", "Aurora"),
+                    let ef_short = match app.settings.fullscreen_visualizer_mode % 4 {
+                        0 => app.l("Aurora Dalga", "Aurora Wave"),
                         1 => app.l("Spektrum", "Spectrum"),
                         2 => app.l("Halka", "Halo"),
                         _ => app.l("Sakin", "Calm"),
                     };
-                    if liquid_pill_button(ui, ef_name, scheme, false, false, glass).clicked() {
+                    let ef_lbl = if is_tablet {
+                        format!("{}: {ef_short}", app.l("Efekt", "Effect"))
+                    } else {
+                        ef_short.to_string()
+                    };
+                    if liquid_pill_button(ui, &ef_lbl, scheme, false, false, glass).clicked() {
                         app.settings.fullscreen_visualizer_mode =
                             (app.settings.fullscreen_visualizer_mode + 1) % 4;
                         app.persist_all();
@@ -648,7 +1360,6 @@ fn render_fullscreen_lyrics(
                 });
             });
 
-            // Pinned Fine Sync Bar directly below the fixed top bar (never scrolls away!)
             if app.fs_sync_open
                 && let Some(ref tr) = track
             {
@@ -674,7 +1385,11 @@ fn render_fullscreen_lyrics(
                         };
                         if liquid_pill_button(ui, &lbl, scheme, false, delta == 0, glass).clicked()
                         {
-                            let next_v = if delta == 0 { 0 } else { (cur_off + delta).clamp(-8000, 8000) };
+                            let next_v = if delta == 0 {
+                                0
+                            } else {
+                                (cur_off + delta).clamp(-8000, 8000)
+                            };
                             app.settings
                                 .lyrics_track_offsets_ms
                                 .insert(tr.id.clone(), next_v);
@@ -687,33 +1402,30 @@ fn render_fullscreen_lyrics(
             ui.add_space(8.0);
 
             if is_landscape || is_tablet {
-                // LANDSCAPE (Identical PC Split-Stage: Left Blurred Cover + Controls, Right Karaoke Lyrics!)
                 let mut seek_req = None;
                 ui.columns(2, |cols| {
-                    // Left Stage
                     cols[0].vertical_centered(|ui| {
                         ui.add_space(16.0);
-                        let cov_sz = (ui.available_height() * 0.48).clamp(150.0, 290.0);
-                        let (cov_rect, _) = ui.allocate_exact_size(Vec2::splat(cov_sz), Sense::hover());
+                        let cov_sz = (ui.available_height() * 0.48).clamp(150.0, 300.0);
+                        let (cov_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(cov_sz), Sense::hover());
                         if let Some(ref tr) = track {
-                            draw_melted_cover(
+                            draw_rounded_cover(
                                 ui,
                                 cov_rect,
                                 app.cover_textures.get(&tr.id),
-                                app.blur_textures.get(&tr.id),
                                 scheme,
-                                bg,
-                                22.0,
+                                24.0,
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(12.0);
                             ui.label(
                                 RichText::new(&tr.title)
-                                    .font(FontId::new(18.0, FontFamily::Name("Bold".into())))
+                                    .font(FontId::new(19.0, FontFamily::Name("Bold".into())))
                                     .color(to_c32(scheme.on_surface)),
                             );
                             ui.label(
                                 RichText::new(&tr.artist)
-                                    .size(13.0)
+                                    .size(13.5)
                                     .color(to_c32(scheme.on_surface_variant)),
                             );
                         }
@@ -723,31 +1435,50 @@ fn render_fullscreen_lyrics(
                         } else {
                             0.0
                         };
-                        if let Some(nr) = expanding_seek_slider(ui, ratio, scheme) {
+                        let seek_w = (cov_sz * 1.12).clamp(180.0, 340.0);
+                        let mut fs_seek_req = None;
+                        ui.horizontal(|ui| {
+                            let pad = ((ui.available_width() - seek_w - 76.0) * 0.5).max(0.0);
+                            ui.add_space(pad);
+                            ui.label(
+                                RichText::new(fmt_ms(app.position_ms))
+                                    .size(11.0)
+                                    .color(to_c32(scheme.on_surface_variant)),
+                            );
+                            ui.allocate_ui(Vec2::new(seek_w, 22.0), |ui| {
+                                fs_seek_req = expanding_seek_slider(ui, ratio, scheme);
+                            });
+                            ui.label(
+                                RichText::new(fmt_ms(app.duration_ms))
+                                    .size(11.0)
+                                    .color(to_c32(scheme.on_surface_variant)),
+                            );
+                        });
+                        if let Some(nr) = fs_seek_req {
                             app.seek_to_ratio(nr);
                         }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             let w = ui.available_width();
                             ui.add_space(((w - 164.0) * 0.5).max(0.0));
-                            if liquid_circle_button(ui, "⏮", 44.0, scheme, false, false, glass)
+                            if liquid_vec_button(ui, VecIcon::Prev, 44.0, 19.0, scheme, false, false, glass)
                                 .clicked()
                             {
                                 app.prev_track();
                             }
                             ui.add_space(8.0);
-                            let sym = if app.playback_status == PlaybackStatus::Playing {
-                                "⏸"
+                            let ic = if app.playback_status == PlaybackStatus::Playing {
+                                VecIcon::Pause
                             } else {
-                                "▶"
+                                VecIcon::Play
                             };
-                            if liquid_circle_button(ui, sym, 54.0, scheme, true, false, glass)
+                            if liquid_vec_button(ui, ic, 54.0, 23.0, scheme, true, false, glass)
                                 .clicked()
                             {
                                 app.toggle_play_pause();
                             }
                             ui.add_space(8.0);
-                            if liquid_circle_button(ui, "⏭", 44.0, scheme, false, false, glass)
+                            if liquid_vec_button(ui, VecIcon::Next, 44.0, 19.0, scheme, false, false, glass)
                                 .clicked()
                             {
                                 app.next_track();
@@ -755,7 +1486,6 @@ fn render_fullscreen_lyrics(
                         });
                     });
 
-                    // Right Stage: Smooth Karaoke Lyrics
                     seek_req = draw_karaoke_lyrics_list(
                         &mut cols[1],
                         &app.lyrics,
@@ -774,8 +1504,6 @@ fn render_fullscreen_lyrics(
                     app.seek_to_ratio(ms as f32 / app.duration_ms as f32);
                 }
             } else {
-                // PHONE PORTRAIT FULLSCREEN LYRICS:
-                // Compact blurred cover header -> Full-height centered Karaoke Lyrics -> Floating Controls!
                 if let Some(ref tr) = track {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
@@ -806,7 +1534,6 @@ fn render_fullscreen_lyrics(
                 }
                 ui.add_space(6.0);
 
-                // Reserve bottom 96px for compact floating playback controls
                 let lyr_h = (ui.available_height() - 96.0).max(160.0);
                 let mut seek_req = None;
                 ui.allocate_ui(Vec2::new(ui.available_width(), lyr_h), |ui| {
@@ -828,7 +1555,6 @@ fn render_fullscreen_lyrics(
                     app.seek_to_ratio(ms as f32 / app.duration_ms as f32);
                 }
 
-                // Compact floating controls at bottom
                 let ratio = if app.duration_ms > 0 {
                     (app.position_ms as f32 / app.duration_ms as f32).clamp(0.0, 1.0)
                 } else {
@@ -840,20 +1566,24 @@ fn render_fullscreen_lyrics(
                 ui.horizontal(|ui| {
                     let w = ui.available_width();
                     ui.add_space(((w - 170.0) * 0.5).max(0.0));
-                    if liquid_circle_button(ui, "⏮", 44.0, scheme, false, false, glass).clicked() {
+                    if liquid_vec_button(ui, VecIcon::Prev, 44.0, 19.0, scheme, false, false, glass)
+                        .clicked()
+                    {
                         app.prev_track();
                     }
                     ui.add_space(10.0);
-                    let sym = if app.playback_status == PlaybackStatus::Playing {
-                        "⏸"
+                    let ic = if app.playback_status == PlaybackStatus::Playing {
+                        VecIcon::Pause
                     } else {
-                        "▶"
+                        VecIcon::Play
                     };
-                    if liquid_circle_button(ui, sym, 54.0, scheme, true, false, glass).clicked() {
+                    if liquid_vec_button(ui, ic, 54.0, 23.0, scheme, true, false, glass).clicked() {
                         app.toggle_play_pause();
                     }
                     ui.add_space(10.0);
-                    if liquid_circle_button(ui, "⏭", 44.0, scheme, false, false, glass).clicked() {
+                    if liquid_vec_button(ui, VecIcon::Next, 44.0, 19.0, scheme, false, false, glass)
+                        .clicked()
+                    {
                         app.next_track();
                     }
                 });
@@ -861,323 +1591,231 @@ fn render_fullscreen_lyrics(
         });
 }
 
-// ---------------------------------------------------------------------------
-// 4. TABLET 3-COLUMN DESKTOP-EQUIVALENT SHELL (Both Portrait & Landscape!)
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// 5. SHARED DESKTOP-QUALITY CENTER STAGE (Home Grid, Library Strip, Studio, EQ)
+// ===========================================================================
 
-fn render_tablet_shell(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: f32) {
-    let scheme = app.active_scheme;
-    let bg = if app.theme_cfg.style == ThemeStyle::ExtraDark {
-        Color32::BLACK
-    } else {
-        to_c32(scheme.background)
-    };
-    let eff_ms = app.effective_lyric_ms();
-
-    // Left Navigation Rail
-    egui::Panel::left("tablet_rail")
-        .exact_size(108.0)
-        .frame(
-            Frame::new()
-                .fill(to_c32(scheme.surface_container_low))
-                .inner_margin(Margin::symmetric(10, 14)),
-        )
-        .show(root_ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new("Lumify")
-                        .font(FontId::new(20.0, FontFamily::Name("Brand".into())))
-                        .color(to_c32(scheme.primary)),
-                );
-                ui.add_space(18.0);
-                for (tab, label) in [
-                    (MobileTab::Home, app.l("Ana Sayfa", "Home")),
-                    (MobileTab::Library, app.l("Kitaplık", "Library")),
-                    (MobileTab::Appearance, app.l("Görünüm", "Style")),
-                    (MobileTab::Settings, app.l("Ayarlar", "Settings")),
-                ] {
-                    if liquid_pill_button(ui, label, scheme, false, app.active_tab == tab, glass)
-                        .clicked()
-                    {
-                        app.active_tab = tab;
-                    }
-                    ui.add_space(8.0);
-                }
-            });
-        });
-
-    // Right Synced Lyrics & Now Playing Panel (Desktop equivalent!)
-    egui::Panel::right("tablet_lyrics")
-        .default_size(300.0)
-        .frame(
-            Frame::new()
-                .fill(to_c32(scheme.surface_container_low))
-                .inner_margin(Margin::symmetric(12, 12)),
-        )
-        .show(root_ui, |ui| {
-            if let Some(tr) = app.current_track().cloned() {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(app.l("Şarkı Sözleri", "Lyrics"))
-                            .size(14.0)
-                            .strong()
-                            .color(to_c32(scheme.primary)),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if liquid_pill_button(ui, "⛶", scheme, false, false, glass).clicked() {
-                            app.fullscreen_lyrics = true;
-                            app.sheet_veil = 0.02;
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), Sense::hover());
-                draw_melted_cover(
-                    ui,
-                    r,
-                    app.cover_textures.get(&tr.id),
-                    app.blur_textures.get(&tr.id),
-                    scheme,
-                    to_c32(scheme.surface_container_low),
-                    18.0,
-                );
-                ui.add_space(6.0);
-                ui.label(RichText::new(&tr.title).size(15.0).strong());
-                ui.label(
-                    RichText::new(&tr.artist)
-                        .size(12.5)
-                        .color(to_c32(scheme.on_surface_variant)),
-                );
-                ui.add_space(8.0);
-                if let Some(ms) = draw_karaoke_lyrics_list(
-                    ui,
-                    &app.lyrics,
-                    &app.translated_lyrics,
-                    app.settings.lyrics_translate_enabled,
-                    app.active_lyric_idx,
-                    eff_ms,
-                    scheme,
-                    false,
-                    16.5,
-                ) && app.duration_ms > 0
-                {
-                    app.seek_to_ratio(ms as f32 / app.duration_ms as f32);
-                }
-            }
-        });
-
-    // Bottom Playback Dock
-    egui::Panel::bottom("tablet_dock")
-        .frame(
-            Frame::new()
-                .fill(to_c32(scheme.surface_container))
-                .inner_margin(Margin::symmetric(16, 10)),
-        )
-        .show(root_ui, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(tr) = app.current_track().cloned() {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&tr.title).size(13.5).strong());
-                        ui.label(
-                            RichText::new(&tr.artist)
-                                .size(11.5)
-                                .color(to_c32(scheme.on_surface_variant)),
-                        );
-                    });
-                }
-                ui.add_space(16.0);
-                if liquid_circle_button(ui, "⏮", 36.0, scheme, false, false, glass).clicked() {
-                    app.prev_track();
-                }
-                let sym = if app.playback_status == PlaybackStatus::Playing {
-                    "⏸"
-                } else {
-                    "▶"
-                };
-                if liquid_circle_button(ui, sym, 42.0, scheme, true, false, glass).clicked() {
-                    app.toggle_play_pause();
-                }
-                if liquid_circle_button(ui, "⏭", 36.0, scheme, false, false, glass).clicked() {
-                    app.next_track();
-                }
-                ui.add_space(12.0);
-                let ratio = if app.duration_ms > 0 {
-                    (app.position_ms as f32 / app.duration_ms as f32).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                if let Some(nr) = expanding_seek_slider(ui, ratio, scheme) {
-                    app.seek_to_ratio(nr);
-                }
-            });
-        });
-
-    // Center Stage
-    egui::CentralPanel::default()
-        .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(18, 12)))
-        .show(root_ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let av = app
-                        .settings
-                        .profile
-                        .display_name
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_else(|| "L".into());
-                    if liquid_circle_button(
-                        ui,
-                        &av,
-                        36.0,
-                        scheme,
-                        app.settings.profile.signed_in,
-                        app.profile_modal_open,
-                        glass,
-                    )
-                    .clicked()
-                    {
-                        app.profile_modal_open = true;
-                    }
-                    if liquid_pill_button(ui, "Jam & Blend", scheme, false, app.active_jam.is_some(), glass)
-                        .clicked()
-                    {
-                        app.jam_modal_open = true;
-                    }
-                    if liquid_pill_button(ui, "✦ Wrapped", scheme, app.wrapped_stats.is_november_unlocked, false, glass)
-                        .clicked()
-                    {
-                        app.refresh_wrapped();
-                        app.wrapped_modal_open = true;
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            render_active_tab_content(app, ui, glass);
-        });
-}
-
-// ---------------------------------------------------------------------------
-// 5. SHARED 4-TAB CONTENT (Home, Library, Appearance 4 Sub-Tabs, Settings 5 Sub-Tabs)
-// ---------------------------------------------------------------------------
-
-fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32) {
+fn render_shared_center_content(
+    app: &mut LumifyMobileApp,
+    ui: &mut Ui,
+    glass: f32,
+    is_tablet: bool,
+) {
     let scheme = app.active_scheme;
     let is_tr = app.is_tr();
+
     match app.active_tab {
         MobileTab::Home => {
-            // Top Search Bar right on Home (NO Discover tab!)
-            ui.horizontal(|ui| {
-                let hint = if is_tr {
-                    "Şarkı, sanatçı veya albüm ara..."
-                } else {
-                    "Search songs, artists, albums..."
-                };
-                let te = egui::TextEdit::singleline(&mut app.search_query)
-                    .hint_text(hint)
-                    .desired_width((ui.available_width() - 86.0).max(120.0));
-                let r = ui.add(te);
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    app.trigger_search();
-                }
-                if liquid_pill_button(ui, app.l("Ara", "Go"), scheme, true, false, glass).clicked()
-                {
-                    app.trigger_search();
-                }
-            });
-            ui.add_space(10.0);
-
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let list = if !app.search_query.trim().is_empty() && !app.search_results.is_empty()
-                {
-                    ui.label(
-                        RichText::new(app.l("Arama Sonuçları", "Search Results"))
-                            .size(16.0)
-                            .strong(),
-                    );
-                    app.search_results.clone()
-                } else {
-                    ui.label(
-                        RichText::new(app.l("Senin İçin Önerilenler", "Recommended For You"))
-                            .size(17.0)
-                            .strong(),
-                    );
-                    if app.recommended.is_empty() {
-                        app.tracks.clone()
+            // On Phone, show the Search Bar right at the top of Home (Tablet already has it in Desktop Top Bar!)
+            if !is_tablet {
+                ui.horizontal(|ui| {
+                    let hint = if is_tr {
+                        "Şarkı, sanatçı veya albüm ara..."
                     } else {
-                        app.recommended.clone()
+                        "Search songs, artists, albums..."
+                    };
+                    let te = egui::TextEdit::singleline(&mut app.search_query)
+                        .hint_text(hint)
+                        .desired_width((ui.available_width() - 68.0).max(120.0));
+                    let r = ui.add(te);
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        app.trigger_search();
                     }
-                };
-                ui.add_space(6.0);
-                render_track_list(app, ui, &list, glass);
-            });
-        }
-        MobileTab::Library => {
-            ui.horizontal_wrapped(|ui| {
-                for (sec, lbl) in [
-                    (LibrarySection::Playlists, app.l("Çalma Listeleri", "Playlists")),
-                    (LibrarySection::Liked, app.l("Beğenilenler", "Liked")),
-                    (LibrarySection::Downloads, app.l("İndirilenler", "Downloads")),
-                    (LibrarySection::Albums, app.l("Albümler", "Albums")),
-                ] {
-                    if liquid_pill_button(ui, lbl, scheme, false, app.library_section == sec, glass)
+                    if liquid_vec_button(ui, VecIcon::Search, 36.0, 16.0, scheme, true, false, glass)
                         .clicked()
                     {
-                        app.library_section = sec;
-                        app.selected_playlist_id = None;
+                        app.trigger_search();
                     }
+                });
+                ui.add_space(10.0);
+            }
+
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if !app.search_query.trim().is_empty() && !app.search_results.is_empty() {
+                    ui.label(
+                        RichText::new(if is_tr { "Arama Sonuçları" } else { "Search Results" })
+                            .size(18.0)
+                            .strong(),
+                    );
+                    ui.add_space(8.0);
+                    let res = app.search_results.clone();
+                    render_track_rows(app, ui, &res, glass);
+                    return;
                 }
-            });
-            ui.add_space(10.0);
-            egui::ScrollArea::vertical().show(ui, |ui| match app.library_section {
-                LibrarySection::Playlists => {
-                    if let Some(pid) = app.selected_playlist_id.clone() {
-                        if liquid_pill_button(ui, app.l("← Listeler", "← Playlists"), scheme, false, false, glass)
-                            .clicked()
-                        {
-                            app.selected_playlist_id = None;
-                        }
-                        if let Some(pl) = app.playlists.iter().find(|p| p.id == pid).cloned() {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(&pl.name).size(18.0).strong());
-                            let trs: Vec<Track> = pl
-                                .track_ids
-                                .iter()
-                                .filter_map(|id| app.tracks.iter().find(|t| &t.id == id).cloned())
-                                .collect();
-                            render_track_list(app, ui, &trs, glass);
-                        }
-                    } else {
-                        let pls = app.playlists.clone();
-                        for pl in pls {
+
+                // Quick-Access 2-Column Spotify/Desktop Grid (Liked, Downloads, Top Playlists)
+                let mut quick_items: Vec<(String, Color32, VecIcon, Option<String>)> = vec![
+                    (
+                        if is_tr { "Beğenilen Şarkılar" } else { "Liked Songs" }.into(),
+                        Color32::from_rgb(196, 62, 118),
+                        VecIcon::Heart(true),
+                        Some("__liked__".into()),
+                    ),
+                    (
+                        if is_tr { "İndirilenler" } else { "Downloads" }.into(),
+                        Color32::from_rgb(38, 138, 128),
+                        VecIcon::Download,
+                        Some("__dl__".into()),
+                    ),
+                ];
+                for pl in app.playlists.iter().take(4) {
+                    quick_items.push((
+                        pl.name.clone(),
+                        to_c32(scheme.primary_container),
+                        VecIcon::Library,
+                        Some(pl.id.clone()),
+                    ));
+                }
+
+                let cols_quick = if is_tablet { 3 } else { 2 };
+                for chunk in quick_items.chunks(cols_quick) {
+                    ui.columns(cols_quick, |cols| {
+                        for (i, (title, badge_col, ic, target)) in chunk.iter().enumerate() {
                             let r = Frame::new()
-                                .fill(to_c32(scheme.surface_container))
-                                .corner_radius(CornerRadius::same(16))
-                                .inner_margin(Margin::same(12))
-                                .show(ui, |ui| {
+                                .fill(with_alpha(to_c32(scheme.surface_container_high), 0.88 - glass * 0.15))
+                                .corner_radius(CornerRadius::same(14))
+                                .inner_margin(Margin::same(6))
+                                .show(&mut cols[i], |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(RichText::new(&pl.name).size(15.0).strong());
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{} {} · {}",
-                                                    pl.track_ids.len(),
-                                                    app.l("parça", "tracks"),
-                                                    pl.description
-                                                ))
-                                                .size(12.0)
-                                                .color(to_c32(scheme.on_surface_variant)),
-                                            );
-                                        });
+                                        let (br, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
+                                        ui.painter().rect_filled(br, CornerRadius::same(10), *badge_col);
+                                        draw_vec_icon(ui.painter(), br.center(), 19.0, *ic, Color32::WHITE);
+                                        ui.add_space(6.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(title)
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(to_c32(scheme.on_surface)),
+                                            )
+                                            .truncate(),
+                                        );
                                     });
                                 })
                                 .response
                                 .interact(Sense::click());
-                            if r.clicked() {
-                                app.selected_playlist_id = Some(pl.id);
+                            if r.clicked()
+                                && let Some(t) = target
+                            {
+                                app.active_tab = MobileTab::Library;
+                                app.nav_pill_y.set_target(54.0);
+                                match t.as_str() {
+                                    "__liked__" => app.library_section = LibrarySection::Liked,
+                                    "__dl__" => app.library_section = LibrarySection::Downloads,
+                                    pid => {
+                                        app.library_section = LibrarySection::Playlists;
+                                        app.selected_playlist_id = Some(pid.to_string());
+                                    }
+                                }
                             }
-                            ui.add_space(6.0);
                         }
+                    });
+                    ui.add_space(6.0);
+                }
+
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Senin İçin Önerilenler"
+                    } else {
+                        "Recommended For You"
+                    })
+                    .size(19.0)
+                    .strong(),
+                );
+                ui.add_space(8.0);
+
+                // Desktop-Identical Square Album Cover Cards Grid!
+                let list = if app.recommended.is_empty() {
+                    app.tracks.clone()
+                } else {
+                    app.recommended.clone()
+                };
+                render_square_track_grid(app, ui, &list, glass, is_tablet);
+            });
+        }
+
+        MobileTab::Library => {
+            // Exact Desktop Top Icon-Only Rounded Square Strip (NO text clutter under tiles!)
+            ui.horizontal(|ui| {
+                let tiles: [(LibrarySection, VecIcon, Color32); 4] = [
+                    (LibrarySection::Playlists, VecIcon::Library, to_c32(scheme.primary_container)),
+                    (LibrarySection::Liked, VecIcon::Heart(true), Color32::from_rgb(196, 62, 118)),
+                    (LibrarySection::Downloads, VecIcon::Download, Color32::from_rgb(38, 138, 128)),
+                    (LibrarySection::Albums, VecIcon::Album, Color32::from_rgb(102, 74, 186)),
+                ];
+                for (sec, ic, col) in tiles {
+                    let sel = app.library_section == sec && app.selected_playlist_id.is_none();
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                    ui.painter().rect_filled(r, CornerRadius::same(14), col);
+                    if sel {
+                        ui.painter().rect_stroke(
+                            r,
+                            CornerRadius::same(14),
+                            Stroke::new(2.2, to_c32(scheme.primary)),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    draw_vec_icon(ui.painter(), r.center(), 21.0, ic, Color32::WHITE);
+                    if resp.clicked() {
+                        app.library_section = sec;
+                        app.selected_playlist_id = None;
+                    }
+                    ui.add_space(6.0);
+                }
+
+                // Custom & Blend playlist square tiles right beside them!
+                let pls = app.playlists.clone();
+                for pl in pls.iter().take(6) {
+                    let sel = app.selected_playlist_id.as_deref() == Some(pl.id.as_str());
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                    let first_tex = pl
+                        .track_ids
+                        .first()
+                        .and_then(|tid| app.cover_textures.get(tid));
+                    draw_rounded_cover(ui, r, first_tex, scheme, 14.0);
+                    if sel {
+                        ui.painter().rect_stroke(
+                            r,
+                            CornerRadius::same(14),
+                            Stroke::new(2.2, to_c32(scheme.primary)),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    if resp.clicked() {
+                        app.library_section = LibrarySection::Playlists;
+                        app.selected_playlist_id = Some(pl.id.clone());
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+            ui.add_space(12.0);
+
+            egui::ScrollArea::vertical().show(ui, |ui| match app.library_section {
+                LibrarySection::Playlists => {
+                    if let Some(pid) = app.selected_playlist_id.clone()
+                        && let Some(pl) = app.playlists.iter().find(|p| p.id == pid).cloned()
+                    {
+                        let trs: Vec<Track> = pl
+                            .track_ids
+                            .iter()
+                            .filter_map(|id| app.tracks.iter().find(|t| &t.id == id).cloned())
+                            .collect();
+                        render_playlist_hero(app, ui, &pl.name, &pl.description, &trs, glass);
+                        ui.add_space(10.0);
+                        render_track_rows(app, ui, &trs, glass);
+                    } else {
+                        let trs = app.tracks.clone();
+                        render_playlist_hero(
+                            app,
+                            ui,
+                            if is_tr { "Tüm Kitaplık" } else { "All Library" },
+                            &format!("{} {}", trs.len(), if is_tr { "parça" } else { "tracks" }),
+                            &trs,
+                            glass,
+                        );
+                        ui.add_space(10.0);
+                        render_track_rows(app, ui, &trs, glass);
                     }
                 }
                 LibrarySection::Liked => {
@@ -1186,7 +1824,16 @@ fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32)
                         .iter()
                         .filter_map(|id| app.tracks.iter().find(|t| &t.id == id).cloned())
                         .collect();
-                    render_track_list(app, ui, &trs, glass);
+                    render_playlist_hero(
+                        app,
+                        ui,
+                        if is_tr { "Beğenilen Şarkılar" } else { "Liked Songs" },
+                        &format!("{} {}", trs.len(), if is_tr { "beğenilen parça" } else { "liked tracks" }),
+                        &trs,
+                        glass,
+                    );
+                    ui.add_space(10.0);
+                    render_track_rows(app, ui, &trs, glass);
                 }
                 LibrarySection::Downloads => {
                     let trs: Vec<Track> = app
@@ -1195,41 +1842,89 @@ fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32)
                         .filter(|t| t.is_downloaded)
                         .cloned()
                         .collect();
-                    render_track_list(app, ui, &trs, glass);
+                    render_playlist_hero(
+                        app,
+                        ui,
+                        if is_tr { "İndirilenler" } else { "Downloads" },
+                        &format!("{} {}", trs.len(), if is_tr { "çevrimdışı parça" } else { "offline tracks" }),
+                        &trs,
+                        glass,
+                    );
+                    ui.add_space(10.0);
+                    render_track_rows(app, ui, &trs, glass);
                 }
                 LibrarySection::Albums => {
-                    let mut albums: Vec<(String, String)> = Vec::new();
+                    ui.label(
+                        RichText::new(if is_tr { "Albümler" } else { "Albums" })
+                            .size(19.0)
+                            .strong(),
+                    );
+                    ui.add_space(8.0);
+                    // Full-Width Responsive Multi-Column Albums Grid (identical to Desktop v1.3.0!)
+                    let mut albums: Vec<(String, String, String)> = Vec::new();
                     for t in &app.tracks {
-                        if !t.album.is_empty() && !albums.iter().any(|(a, _)| a == &t.album) {
-                            albums.push((t.album.clone(), t.artist.clone()));
+                        if !t.album.is_empty() && !albums.iter().any(|(a, _, _)| a == &t.album) {
+                            albums.push((t.album.clone(), t.artist.clone(), t.id.clone()));
                         }
                     }
-                    for (alb, art) in albums {
-                        Frame::new()
-                            .fill(to_c32(scheme.surface_container))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(&alb).size(14.5).strong());
-                                ui.label(
-                                    RichText::new(&art)
-                                        .size(12.0)
-                                        .color(to_c32(scheme.on_surface_variant)),
-                                );
-                            });
-                        ui.add_space(6.0);
+                    let cols = ((ui.available_width() / 168.0).floor() as usize).clamp(2, 6);
+                    for chunk in albums.chunks(cols) {
+                        ui.columns(cols, |c| {
+                            for (i, (alb, art, rep_id)) in chunk.iter().enumerate() {
+                                let card_resp = Frame::new()
+                                    .fill(with_alpha(to_c32(scheme.surface_container_high), 0.84 - glass * 0.16))
+                                    .corner_radius(CornerRadius::same(16))
+                                    .inner_margin(Margin::same(10))
+                                    .show(&mut c[i], |ui| {
+                                        let side = ui.available_width().clamp(90.0, 175.0);
+                                        let (r, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+                                        draw_rounded_cover(
+                                            ui,
+                                            r,
+                                            app.cover_textures.get(rep_id),
+                                            scheme,
+                                            12.0,
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.add(egui::Label::new(RichText::new(alb).size(13.0).strong()).truncate());
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(art)
+                                                    .size(11.5)
+                                                    .color(to_c32(scheme.on_surface_variant)),
+                                            )
+                                            .truncate(),
+                                        );
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if card_resp.clicked()
+                                    && let Some(first) = app.tracks.iter().find(|t| &t.album == alb).cloned()
+                                {
+                                    let q: Vec<Track> = app
+                                        .tracks
+                                        .iter()
+                                        .filter(|t| &t.album == alb)
+                                        .cloned()
+                                        .collect();
+                                    app.play_track(first, Some(q));
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
                     }
                 }
             });
         }
+
         MobileTab::Appearance => {
-            // Exact same 4 Appearance sub-tabs as Desktop!
+            // Exact 4 Appearance Sub-Tabs as Desktop!
             ui.horizontal_wrapped(|ui| {
                 for (idx, lbl) in [
-                    (0, app.l("Stil & Yüzey", "Style")),
-                    (1, app.l("Renkler (20+Özel)", "Colors (20+)")),
-                    (2, app.l("Arka Plan & Blur", "Blur & Glow")),
-                    (3, app.l("Yazı Tipi", "Fonts")),
+                    (0, if is_tr { "Stil & Yüzey" } else { "Style & Surface" }),
+                    (1, if is_tr { "Renkler (20 + Özel)" } else { "Colors (20 + Custom)" }),
+                    (2, if is_tr { "Arka Plan & Hareketli Blur" } else { "Background & Blur" }),
+                    (3, if is_tr { "Yazı Tipi" } else { "Fonts" }),
                 ] {
                     if liquid_pill_button(ui, lbl, scheme, false, app.appearance_subtab == idx, glass)
                         .clicked()
@@ -1238,44 +1933,76 @@ fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32)
                     }
                 }
             });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             egui::ScrollArea::vertical().show(ui, |ui| match app.appearance_subtab {
                 0 => {
-                    ui.horizontal_wrapped(|ui| {
-                        for st in [
-                            ThemeStyle::Material3,
-                            ThemeStyle::LiquidGlass,
-                            ThemeStyle::ExtraDark,
-                            ThemeStyle::SakuraBlossom,
-                            ThemeStyle::MangaPaper,
-                        ] {
-                            let lbl = match st {
-                                ThemeStyle::Material3 => "Material",
-                                ThemeStyle::LiquidGlass => "Liquid Glass",
-                                ThemeStyle::ExtraDark => "Extra Dark (OLED)",
-                                ThemeStyle::SakuraBlossom => "Sakura",
-                                ThemeStyle::MangaPaper => "Manga",
-                                ThemeStyle::Frosted => "Frosted",
-                                ThemeStyle::Velvet => "Velvet",
-                                ThemeStyle::Custom => "Custom",
-                            };
-                            if liquid_pill_button(ui, lbl, scheme, false, app.theme_cfg.style == st, glass)
-                                .clicked()
-                            {
-                                app.theme_cfg.style = st;
-                                app.target_scheme = app.theme_cfg.scheme();
-                                app.persist_all();
+                    // Visual Theme Preview Cards (Material, Liquid Glass, Extra Dark OLED, Sakura, Manga)
+                    let styles = [
+                        (ThemeStyle::Material3, "Material 3", "Sıcak tonlar & pürüzsüz derinlik", Color32::from_rgb(42, 34, 40)),
+                        (ThemeStyle::LiquidGlass, "Liquid Glass", "Optik cam yansıması & kristal kenarlar", Color32::from_rgb(38, 44, 58)),
+                        (ThemeStyle::ExtraDark, "Extra Dark (OLED)", "Saf #000000 OLED siyah yüzeyler", Color32::BLACK),
+                        (ThemeStyle::SakuraBlossom, "Sakura", "Dökülen sakura yaprakları & yumuşak pembe", Color32::from_rgb(56, 30, 44)),
+                        (ThemeStyle::MangaPaper, "Manga", "Kağıt dokusu & yüksek kontrast çizgiler", Color32::from_rgb(236, 232, 224)),
+                    ];
+                    let cols = if is_tablet { 3 } else { 2 };
+                    for chunk in styles.chunks(cols) {
+                        ui.columns(cols, |c| {
+                            for (i, (st, name, desc, preview_bg)) in chunk.iter().enumerate() {
+                                let sel = app.theme_cfg.style == *st;
+                                let r = Frame::new()
+                                    .fill(to_c32(scheme.surface_container_high))
+                                    .corner_radius(CornerRadius::same(18))
+                                    .stroke(Stroke::new(
+                                        if sel { 2.0 } else { 1.0 },
+                                        if sel { to_c32(scheme.primary) } else { with_alpha(Color32::WHITE, 0.12) },
+                                    ))
+                                    .inner_margin(Margin::same(12))
+                                    .show(&mut c[i], |ui| {
+                                        let (pr, _) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), 44.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(pr, CornerRadius::same(10), *preview_bg);
+                                        ui.painter().circle_filled(
+                                            Pos2::new(pr.left() + 18.0, pr.center().y),
+                                            8.0,
+                                            to_c32(scheme.primary),
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.label(RichText::new(*name).size(14.0).strong());
+                                        ui.label(
+                                            RichText::new(*desc)
+                                                .size(11.0)
+                                                .color(to_c32(scheme.on_surface_variant)),
+                                        );
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if r.clicked() {
+                                    app.theme_cfg.style = *st;
+                                    app.target_scheme = app.theme_cfg.scheme();
+                                    app.persist_all();
+                                }
                             }
-                        }
-                    });
-                    ui.add_space(8.0);
+                        });
+                        ui.add_space(8.0);
+                    }
+
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         for (m, lbl) in [
-                            (ColorMode::Dark, app.l("Koyu Mod", "Dark")),
-                            (ColorMode::Light, app.l("Açık Mod", "Light")),
+                            (ColorMode::Dark, if is_tr { "Koyu Mod" } else { "Dark Mode" }),
+                            (ColorMode::Light, if is_tr { "Açık Mod" } else { "Light Mode" }),
                         ] {
-                            if liquid_pill_button(ui, lbl, scheme, false, app.theme_cfg.color_mode == m, glass)
-                                .clicked()
+                            if liquid_pill_button(
+                                ui,
+                                lbl,
+                                scheme,
+                                false,
+                                app.theme_cfg.color_mode == m,
+                                glass,
+                            )
+                            .clicked()
                             {
                                 app.theme_cfg.color_mode = m;
                                 app.target_scheme = app.theme_cfg.scheme();
@@ -1286,51 +2013,68 @@ fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32)
                 }
                 1 => {
                     ui.label(
-                        RichText::new(app.l(
-                            "Lumi'nin ana rengi Sakura — istediğin paleti seç:",
-                            "Lumi's signature color is Sakura — pick any palette:",
-                        ))
+                        RichText::new(if is_tr {
+                            "Lumi'nin ana rengi Sakura — 20 hazır renk paletinden istediğini seç:"
+                        } else {
+                            "Lumi's signature color is Sakura — choose from 20 curated palettes:"
+                        })
                         .size(12.5)
                         .color(to_c32(scheme.on_surface_variant)),
                     );
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for (idx, pal) in COLOR_PALETTES.iter().enumerate() {
-                            let sel = app.theme_cfg.palette_index == idx;
-                            if liquid_pill_button(ui, pal.name, scheme, false, sel, glass).clicked()
-                            {
-                                app.theme_cfg.palette_index = idx;
-                                app.target_scheme = app.theme_cfg.scheme();
-                                app.persist_all();
+                    ui.add_space(8.0);
+                    // 20 Visual Swatch Cards with live primary/secondary/tertiary color dots!
+                    let cols = if is_tablet { 4 } else { 2 };
+                    for chunk in COLOR_PALETTES.chunks(cols) {
+                        ui.columns(cols, |c| {
+                            for (i, pal) in chunk.iter().enumerate() {
+                                let idx = COLOR_PALETTES
+                                    .iter()
+                                    .position(|p| p.id == pal.id)
+                                    .unwrap_or(0);
+                                let sel = app.theme_cfg.palette_index == idx;
+                                let r = Frame::new()
+                                    .fill(to_c32(scheme.surface_container_high))
+                                    .corner_radius(CornerRadius::same(14))
+                                    .stroke(Stroke::new(
+                                        if sel { 2.0 } else { 1.0 },
+                                        if sel { to_c32(scheme.primary) } else { with_alpha(Color32::WHITE, 0.1) },
+                                    ))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(&mut c[i], |ui| {
+                                        ui.horizontal(|ui| {
+                                            let (sr, _) = ui.allocate_exact_size(Vec2::new(40.0, 18.0), Sense::hover());
+                                            let p = ui.painter();
+                                            p.circle_filled(Pos2::new(sr.left() + 8.0, sr.center().y), 7.0, hex_to_c32(pal.primary_hex));
+                                            p.circle_filled(Pos2::new(sr.left() + 20.0, sr.center().y), 6.0, hex_to_c32(pal.secondary_hex));
+                                            p.circle_filled(Pos2::new(sr.left() + 31.0, sr.center().y), 5.0, hex_to_c32(pal.tertiary_hex));
+                                            ui.add(egui::Label::new(RichText::new(pal.name).size(12.5).strong()).truncate());
+                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if r.clicked() {
+                                    app.theme_cfg.palette_index = idx;
+                                    app.target_scheme = app.theme_cfg.scheme();
+                                    app.persist_all();
+                                }
                             }
-                        }
-                    });
+                        });
+                        ui.add_space(6.0);
+                    }
                 }
                 2 => {
                     ui.add(
                         egui::Slider::new(&mut app.theme_cfg.blur_intensity, 0.0..=1.0).text(
-                            if is_tr {
-                                "Blur Yoğunluğu"
-                            } else {
-                                "Blur Intensity"
-                            },
+                            if is_tr { "Blur Yoğunluğu" } else { "Blur Intensity" },
                         ),
                     );
                     ui.add(
                         egui::Slider::new(&mut app.settings.fullscreen_effect_strength, 0.6..=2.6)
-                            .text(if is_tr {
-                                "Efekt Gücü"
-                            } else {
-                                "Effect Strength"
-                            }),
+                            .text(if is_tr { "Efekt Gücü" } else { "Effect Strength" }),
                     );
                     ui.checkbox(
                         &mut app.theme_cfg.sakura_petals,
-                        if is_tr {
-                            "Sakura Yaprakları"
-                        } else {
-                            "Sakura Petals"
-                        },
+                        if is_tr { "Sakura Yaprakları" } else { "Sakura Petals" },
                     );
                 }
                 _ => {
@@ -1344,15 +2088,16 @@ fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32)
                 }
             });
         }
+
         MobileTab::Settings => {
-            // Exact same Settings sub-tabs as PC (NO AI Smart Mix in Settings — stays on Shuffle button!)
+            // Exact 5 Settings Sub-Tabs (NO AI Smart Mix in Settings!)
             ui.horizontal_wrapped(|ui| {
                 for (idx, lbl) in [
-                    (0, app.l("Ekolayzır", "Equalizer")),
-                    (1, app.l("Platformlar", "Platforms")),
-                    (2, app.l("Sözler", "Lyrics")),
-                    (3, app.l("Performans", "Performance")),
-                    (4, app.l("Dil & Diğer", "Language")),
+                    (0, if is_tr { "Ekolayzır" } else { "Equalizer" }),
+                    (1, if is_tr { "Platformlar" } else { "Platforms" }),
+                    (2, if is_tr { "Sözler" } else { "Lyrics" }),
+                    (3, if is_tr { "Performans" } else { "Performance" }),
+                    (4, if is_tr { "Dil & Diğer" } else { "Language" }),
                 ] {
                     if liquid_pill_button(ui, lbl, scheme, false, app.settings_subtab == idx, glass)
                         .clicked()
@@ -1361,9 +2106,45 @@ fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32)
                     }
                 }
             });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             egui::ScrollArea::vertical().show(ui, |ui| match app.settings_subtab {
                 0 => {
+                    // Live 5-Band Studio Mastering EQ Visualizer Bars (identical to Desktop v1.3.0!)
+                    Frame::new()
+                        .fill(to_c32(scheme.surface_container_high))
+                        .corner_radius(CornerRadius::same(18))
+                        .inner_margin(Margin::same(14))
+                        .show(ui, |ui| {
+                            let labels = ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"];
+                            ui.columns(5, |cols| {
+                                for i in 0..5 {
+                                    cols[i].vertical_centered(|ui| {
+                                        let db = app.settings.eq.bands_db[i];
+                                        let norm = ((db + 12.0) / 24.0).clamp(0.06, 1.0);
+                                        let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 74.0), Sense::hover());
+                                        ui.painter().rect_filled(
+                                            r,
+                                            CornerRadius::same(8),
+                                            with_alpha(to_c32(scheme.on_surface), 0.12),
+                                        );
+                                        let h = r.height() * norm;
+                                        let fill_r = Rect::from_min_max(
+                                            Pos2::new(r.left(), r.bottom() - h),
+                                            r.max,
+                                        );
+                                        ui.painter().rect_filled(fill_r, CornerRadius::same(8), to_c32(scheme.primary));
+                                        ui.label(RichText::new(format!("{db:+.1}")).size(10.5).strong());
+                                        ui.label(
+                                            RichText::new(labels[i])
+                                                .size(10.0)
+                                                .color(to_c32(scheme.on_surface_variant)),
+                                        );
+                                    });
+                                }
+                            });
+                        });
+                    ui.add_space(10.0);
+
                     ui.horizontal_wrapped(|ui| {
                         for preset in EqPreset::ALL {
                             if liquid_pill_button(
@@ -1380,6 +2161,13 @@ fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32)
                                 app.audio.set_eq(app.settings.eq.clone());
                                 app.persist_all();
                             }
+                        }
+                        if liquid_pill_button(ui, if is_tr { "Sıfırla" } else { "Reset" }, scheme, false, false, glass)
+                            .clicked()
+                        {
+                            app.settings.eq.apply_preset(EqPreset::Flat);
+                            app.audio.set_eq(app.settings.eq.clone());
+                            app.persist_all();
                         }
                     });
                     ui.add_space(8.0);
@@ -1399,42 +2187,42 @@ fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32)
                     }
                 }
                 1 => {
-                    for plat in [
-                        "YouTube Music (Aktif · Saf Rust)",
-                        "SoundCloud (Aktif)",
-                        "Deezer (Aktif)",
-                        "Apple Music (Aktif)",
-                        "Spotify (Aktarım & Senkron)",
+                    for (name, desc) in [
+                        ("YouTube Music", "Aktif · Saf Rust Innertube yüksek kaliteli ses akışı"),
+                        ("SoundCloud", "Aktif · Bağımsız sanatçılar & remixler"),
+                        ("Deezer", "Aktif · Katalog & yüksek çözünürlüklü albüm kapakları"),
+                        ("Apple Music", "Aktif · iTunes albüm & parça arama kataloğu"),
+                        ("Spotify", "Aktarım & PC ↔ Android bulut senkronizasyonu"),
                     ] {
-                        ui.label(RichText::new(format!("● {plat}")).size(13.5));
-                        ui.add_space(4.0);
+                        Frame::new()
+                            .fill(to_c32(scheme.surface_container_high))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::symmetric(14, 10))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(name).size(14.0).strong().color(to_c32(scheme.primary)));
+                                ui.label(RichText::new(desc).size(12.0).color(to_c32(scheme.on_surface_variant)));
+                            });
+                        ui.add_space(6.0);
                     }
                 }
                 2 => {
                     ui.checkbox(
                         &mut app.settings.lyrics_translate_enabled,
-                        if is_tr {
-                            "Şarkı Sözlerini Çevir"
-                        } else {
-                            "Translate Lyrics"
-                        },
+                        if is_tr { "Şarkı Sözlerini Çevir" } else { "Translate Lyrics" },
                     );
                     ui.add(
                         egui::Slider::new(&mut app.settings.lyrics_offset_ms, -3000..=3000).text(
-                            if is_tr {
-                                "Genel Senkron (ms)"
-                            } else {
-                                "Global Sync (ms)"
-                            },
+                            if is_tr { "Genel Senkron (ms)" } else { "Global Sync (ms)" },
                         ),
                     );
                 }
                 3 => {
                     ui.label(
-                        RichText::new(app.l(
-                            "Saf Rust motoru · Android OpenGL ES + AAudio/Oboe",
-                            "Pure Rust engine · Android OpenGL ES + AAudio/Oboe",
-                        ))
+                        RichText::new(if is_tr {
+                            "Saf Rust motoru · Android OpenGL ES + AAudio/Oboe · 8.7 MB APK"
+                        } else {
+                            "Pure Rust engine · Android OpenGL ES + AAudio/Oboe · 8.7 MB APK"
+                        })
                         .size(13.0),
                     );
                 }
@@ -1463,7 +2251,135 @@ fn render_active_tab_content(app: &mut LumifyMobileApp, ui: &mut Ui, glass: f32)
     }
 }
 
-fn render_track_list(app: &mut LumifyMobileApp, ui: &mut Ui, list: &[Track], glass: f32) {
+fn draw_rounded_cover(
+    ui: &Ui,
+    rect: Rect,
+    tex: Option<&egui::TextureHandle>,
+    scheme: lumify_theme::MaterialScheme,
+    radius: f32,
+) {
+    let cr = CornerRadius::same(radius as u8);
+    if let Some(t) = tex {
+        egui::Image::new(egui::load::SizedTexture::from_handle(t))
+            .corner_radius(cr)
+            .paint_at(ui, rect);
+        ui.painter().rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, with_alpha(Color32::WHITE, 0.14)),
+            StrokeKind::Inside,
+        );
+    } else {
+        let painter = ui.painter();
+        painter.rect_filled(rect, cr, to_c32(scheme.primary_container));
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "L",
+            FontId::new(rect.height() * 0.42, FontFamily::Name("Brand".into())),
+            to_c32(scheme.on_primary_container),
+        );
+    }
+}
+
+fn render_square_track_grid(
+    app: &mut LumifyMobileApp,
+    ui: &mut Ui,
+    list: &[Track],
+    glass: f32,
+    is_tablet: bool,
+) {
+    let scheme = app.active_scheme;
+    let cols = if is_tablet {
+        ((ui.available_width() / 168.0).floor() as usize).clamp(3, 5)
+    } else {
+        2
+    };
+    for chunk in list.chunks(cols) {
+        ui.columns(cols, |c| {
+            for (i, tr) in chunk.iter().enumerate() {
+                let playing = app.current_track().is_some_and(|x| x.id == tr.id);
+                let resp = Frame::new()
+                    .fill(if playing {
+                        to_c32(scheme.primary_container)
+                    } else {
+                        with_alpha(to_c32(scheme.surface_container_high), 0.86 - glass * 0.16)
+                    })
+                    .corner_radius(CornerRadius::same(18))
+                    .inner_margin(Margin::same(10))
+                    .show(&mut c[i], |ui| {
+                        let side = ui.available_width().clamp(96.0, 180.0);
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+                        draw_rounded_cover(ui, r, app.cover_textures.get(&tr.id), scheme, 12.0);
+                        ui.add_space(7.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&tr.title)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(to_c32(scheme.on_surface)),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&tr.artist)
+                                    .size(11.5)
+                                    .color(to_c32(scheme.on_surface_variant)),
+                            )
+                            .truncate(),
+                        );
+                    })
+                    .response
+                    .interact(Sense::click());
+                if resp.clicked() {
+                    app.play_track(tr.clone(), Some(list.to_vec()));
+                }
+            }
+        });
+        ui.add_space(8.0);
+    }
+}
+
+fn render_playlist_hero(
+    app: &mut LumifyMobileApp,
+    ui: &mut Ui,
+    title: &str,
+    subtitle: &str,
+    tracks: &[Track],
+    glass: f32,
+) {
+    let scheme = app.active_scheme;
+    Frame::new()
+        .fill(with_alpha(to_c32(scheme.surface_container_high), 0.88 - glass * 0.15))
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let first_tex = tracks.first().and_then(|t| app.cover_textures.get(&t.id));
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
+                draw_rounded_cover(ui, r, first_tex, scheme, 16.0);
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(title).size(20.0).strong());
+                    ui.label(
+                        RichText::new(subtitle)
+                            .size(12.5)
+                            .color(to_c32(scheme.on_surface_variant)),
+                    );
+                    ui.add_space(6.0);
+                    if !tracks.is_empty()
+                        && liquid_vec_button(ui, VecIcon::Play, 40.0, 18.0, scheme, true, false, glass)
+                            .clicked()
+                    {
+                        app.play_track(tracks[0].clone(), Some(tracks.to_vec()));
+                    }
+                });
+            });
+        });
+}
+
+fn render_track_rows(app: &mut LumifyMobileApp, ui: &mut Ui, list: &[Track], glass: f32) {
     let scheme = app.active_scheme;
     for tr in list {
         let is_playing = app.current_track().is_some_and(|c| c.id == tr.id);
@@ -1474,36 +2390,43 @@ fn render_track_list(app: &mut LumifyMobileApp, ui: &mut Ui, list: &[Track], gla
         };
         let resp = Frame::new()
             .fill(row_bg)
-            .corner_radius(CornerRadius::same(16))
-            .inner_margin(Margin::symmetric(10, 8))
+            .corner_radius(CornerRadius::same(15))
+            .inner_margin(Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let (cov_r, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
-                    if let Some(tex) = app.cover_textures.get(&tr.id) {
-                        ui.painter().image(
-                            tex.id(),
-                            cov_r,
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    } else {
-                        ui.painter().rect_filled(
-                            cov_r,
-                            CornerRadius::same(10),
-                            to_c32(scheme.surface_container_highest),
-                        );
-                    }
+                    let (cov_r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                    draw_rounded_cover(ui, cov_r, app.cover_textures.get(&tr.id), scheme, 10.0);
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(&tr.title)
-                                .size(14.0)
-                                .strong()
-                                .color(to_c32(scheme.on_surface)),
+                        ui.set_max_width((ui.available_width() - 90.0).max(90.0));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&tr.title)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(to_c32(scheme.on_surface)),
+                            )
+                            .truncate(),
                         );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&tr.artist)
+                                    .size(11.5)
+                                    .color(to_c32(scheme.on_surface_variant)),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let liked = app.liked_ids.contains(&tr.id);
+                        if ghost_vec_button(ui, VecIcon::Heart(liked), 30.0, 15.0, scheme, liked)
+                            .clicked()
+                        {
+                            app.toggle_like(tr);
+                        }
                         ui.label(
-                            RichText::new(&tr.artist)
-                                .size(12.0)
+                            RichText::new(fmt_ms(tr.duration_ms))
+                                .size(11.0)
                                 .color(to_c32(scheme.on_surface_variant)),
                         );
                     });
@@ -1514,13 +2437,13 @@ fn render_track_list(app: &mut LumifyMobileApp, ui: &mut Ui, list: &[Track], gla
         if resp.clicked() {
             app.play_track(tr.clone(), Some(list.to_vec()));
         }
-        ui.add_space(6.0);
+        ui.add_space(5.0);
     }
 }
 
-// ---------------------------------------------------------------------------
-// 6. MODALS: Profile & Sync, Jam & Blend (`lumify://`), and Lumify Wrapped!
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// 6. MODALS: Clean Profile (Monochrome Google/Discord), Jam & Blend, Lumiya
+// ===========================================================================
 
 fn render_profile_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f32) {
     let scheme = app.active_scheme;
@@ -1529,7 +2452,7 @@ fn render_profile_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.set_min_width(300.0);
+            ui.set_min_width(310.0);
             ui.label(app.l("Görünen İsim", "Display Name"));
             ui.text_edit_singleline(&mut app.profile_display_input);
             ui.label(app.l("Kullanıcı Adı (@handle)", "Username (@handle)"));
@@ -1543,51 +2466,53 @@ fn render_profile_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f
                     app.save_profile();
                 }
                 if app.settings.profile.signed_in {
-                    if liquid_pill_button(ui, app.l("Şimdi Eşitle", "Sync Now"), scheme, false, false, glass)
-                        .clicked()
+                    if liquid_pill_button(
+                        ui,
+                        app.l("Şimdi Eşitle", "Sync Now"),
+                        scheme,
+                        false,
+                        false,
+                        glass,
+                    )
+                    .clicked()
                     {
                         app.trigger_cloud_sync();
                     }
-                    if liquid_pill_button(ui, app.l("Çıkış Yap", "Sign Out"), scheme, false, false, glass)
-                        .clicked()
+                    if liquid_pill_button(
+                        ui,
+                        app.l("Çıkış Yap", "Sign Out"),
+                        scheme,
+                        false,
+                        false,
+                        glass,
+                    )
+                    .clicked()
                     {
                         app.sign_out();
                     }
                 } else {
-                    if liquid_pill_button(ui, "Google", scheme, false, false, glass).clicked() {
+                    let is_dark = app.theme_cfg.color_mode == ColorMode::Dark
+                        || app.theme_cfg.style == ThemeStyle::ExtraDark;
+                    let g_tex = app.google_icon_tex.clone();
+                    let d_tex = app.discord_icon_tex.clone();
+                    if liquid_brand_button(ui, g_tex.as_ref(), "Google", scheme, is_dark, glass)
+                        .clicked()
+                    {
                         app.start_mobile_oauth("google");
                     }
-                    if liquid_pill_button(ui, "Discord", scheme, false, false, glass).clicked() {
+                    if liquid_brand_button(ui, d_tex.as_ref(), "Discord", scheme, is_dark, glass)
+                        .clicked()
+                    {
                         app.start_mobile_oauth("discord");
                     }
                 }
             });
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if liquid_pill_button(
-                    ui,
-                    &format!(
-                        "✦ Wrapped {} ({} dk)",
-                        app.wrapped_stats.year,
-                        app.wrapped_stats.total_minutes()
-                    ),
-                    scheme,
-                    false,
-                    false,
-                    glass,
-                )
+            if liquid_pill_button(ui, app.l("Kapat", "Close"), scheme, false, false, glass)
                 .clicked()
-                {
-                    app.refresh_wrapped();
-                    app.profile_modal_open = false;
-                    app.wrapped_modal_open = true;
-                }
-                if liquid_pill_button(ui, app.l("Kapat", "Close"), scheme, false, false, glass)
-                    .clicked()
-                {
-                    app.profile_modal_open = false;
-                }
-            });
+            {
+                app.profile_modal_open = false;
+            }
             if let Some(msg) = &app.profile_status {
                 ui.add_space(6.0);
                 ui.label(RichText::new(msg).size(12.0).color(to_c32(scheme.primary)));
@@ -1622,8 +2547,15 @@ fn render_jam_blend_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass:
                     let link = jam.share_link();
                     ui.label(RichText::new(&link).strong().color(to_c32(scheme.primary)));
                     ui.horizontal(|ui| {
-                        if liquid_pill_button(ui, app.l("Linki Kopyala", "Copy Link"), scheme, true, false, glass)
-                            .clicked()
+                        if liquid_pill_button(
+                            ui,
+                            app.l("Linki Kopyala", "Copy Link"),
+                            scheme,
+                            true,
+                            false,
+                            glass,
+                        )
+                        .clicked()
                         {
                             ctx.copy_text(link);
                         }
@@ -1634,29 +2566,57 @@ fn render_jam_blend_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass:
                         }
                     });
                 } else {
-                    if liquid_pill_button(ui, app.l("Jam Başlat", "Start Jam"), scheme, true, false, glass)
-                        .clicked()
+                    if liquid_pill_button(
+                        ui,
+                        app.l("Jam Başlat", "Start Jam"),
+                        scheme,
+                        true,
+                        false,
+                        glass,
+                    )
+                    .clicked()
                     {
                         app.start_jam();
                     }
                     ui.add_space(6.0);
                     ui.text_edit_singleline(&mut app.jam_input);
-                    if liquid_pill_button(ui, app.l("Jam'e Katıl", "Join Jam"), scheme, false, false, glass)
-                        .clicked()
+                    if liquid_pill_button(
+                        ui,
+                        app.l("Jam'e Katıl", "Join Jam"),
+                        scheme,
+                        false,
+                        false,
+                        glass,
+                    )
+                    .clicked()
                     {
                         app.join_jam();
                     }
                 }
             } else {
-                if liquid_pill_button(ui, app.l("Blend Linki Oluştur", "Create Blend"), scheme, true, false, glass)
-                    .clicked()
+                if liquid_pill_button(
+                    ui,
+                    app.l("Blend Linki Oluştur", "Create Blend"),
+                    scheme,
+                    true,
+                    false,
+                    glass,
+                )
+                .clicked()
                 {
                     app.create_blend();
                 }
                 ui.add_space(6.0);
                 ui.text_edit_singleline(&mut app.blend_input);
-                if liquid_pill_button(ui, app.l("Blend'e Katıl", "Join Blend"), scheme, false, false, glass)
-                    .clicked()
+                if liquid_pill_button(
+                    ui,
+                    app.l("Blend'e Katıl", "Join Blend"),
+                    scheme,
+                    false,
+                    false,
+                    glass,
+                )
+                .clicked()
                 {
                     app.join_blend();
                 }
@@ -1683,73 +2643,30 @@ fn render_jam_blend_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass:
         });
 }
 
-fn render_wrapped_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f32) {
+fn render_lumiya_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f32) {
     let scheme = app.active_scheme;
-    let is_tr = app.is_tr();
-    let stats = app.wrapped_stats.clone();
-    egui::Window::new(format!("✦ Lumify Wrapped {}", stats.year))
+    egui::Window::new("Lumiya")
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.set_min_width(310.0);
-            match app.wrapped_slide {
-                0 => {
-                    ui.label(
-                        RichText::new(format!("{} dk", stats.total_minutes()))
-                            .font(FontId::new(36.0, FontFamily::Name("Brand".into())))
-                            .color(to_c32(scheme.primary)),
-                    );
-                    ui.label(format!(
-                        "{}: {}",
-                        app.l("Zirve Ay (Ocak–Kasım)", "Peak Month (Jan–Nov)"),
-                        month_name(stats.peak_month, is_tr)
-                    ));
-                }
-                1 => {
-                    ui.label(RichText::new(app.l("En Çok Dinlediğin Sanatçılar", "Top Artists")).strong());
-                    for (i, a) in stats.top_artists.iter().take(5).enumerate() {
-                        ui.label(format!("#{} {} ({} dk)", i + 1, a.artist, (a.total_ms / 60_000).max(1)));
-                    }
-                }
-                2 => {
-                    ui.label(RichText::new(app.l("En Çok Dinlenen Parçalar", "Top Tracks")).strong());
-                    for (i, t) in stats.top_tracks.iter().take(5).enumerate() {
-                        ui.label(format!("#{} {} — {}", i + 1, t.title, t.artist));
-                    }
-                }
-                3 => {
-                    ui.label(RichText::new(app.l("Dinlediğin Diller", "Languages")).strong());
-                    for l in stats.languages.iter().take(5) {
-                        let lbl = if is_tr { &l.label_tr } else { &l.label_en };
-                        ui.label(format!("{lbl}: %{:.0}", l.percent));
-                    }
-                }
-                _ => {
-                    ui.label(
-                        RichText::new(if is_tr { &stats.persona_tr } else { &stats.persona_en })
-                            .font(FontId::new(22.0, FontFamily::Name("Brand".into())))
-                            .color(to_c32(scheme.primary)),
-                    );
-                    ui.label(if is_tr {
-                        &stats.persona_desc_tr
-                    } else {
-                        &stats.persona_desc_en
-                    });
-                }
-            }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if liquid_pill_button(ui, "←", scheme, false, false, glass).clicked() {
-                    app.wrapped_slide = app.wrapped_slide.saturating_sub(1);
-                }
-                if liquid_pill_button(ui, "→", scheme, true, false, glass).clicked() {
-                    app.wrapped_slide = (app.wrapped_slide + 1).min(4);
-                }
-                if liquid_pill_button(ui, app.l("Kapat", "Close"), scheme, false, false, glass)
+            ui.set_min_width(280.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("Lumiya")
+                        .font(FontId::new(30.0, FontFamily::Name("Brand".into())))
+                        .color(to_c32(scheme.primary)),
+                );
+                ui.label(
+                    RichText::new("by Lumi Studio · v1.4.0 (Android Pure Rust)")
+                        .size(12.0)
+                        .color(to_c32(scheme.on_surface_variant)),
+                );
+                ui.add_space(10.0);
+                if liquid_pill_button(ui, app.l("Kapat", "Close"), scheme, true, false, glass)
                     .clicked()
                 {
-                    app.wrapped_modal_open = false;
+                    app.lumiya_modal_open = false;
                 }
             });
         });

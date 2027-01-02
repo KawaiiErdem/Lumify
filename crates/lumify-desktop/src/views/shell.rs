@@ -15,10 +15,10 @@ use crate::style::{
 use crate::views::home::{view_discover, view_home, view_library};
 use crate::views::studio::{view_appearance, view_settings};
 use crate::widgets::{
-    ButtonVariant, IconKind, blurred_lyric_scaled, expanding_slider, icon_canvas,
-    karaoke_lyric_line, liquid_play_button, manga_paper_overlay, motion_button,
-    sakura_petals_overlay, scroll_edge_fade, sliding_nav_pill, smooth_lyrics_viewport,
-    smooth_vertical_scroll, spinning_logo, transform_box,
+    ButtonVariant, IconKind, blurred_lyric_scaled, discord_brand_icon, expanding_slider,
+    google_brand_icon, icon_canvas, karaoke_lyric_line, liquid_play_button, manga_paper_overlay,
+    motion_button, sakura_petals_overlay, scroll_edge_fade, sliding_nav_pill,
+    smooth_lyrics_viewport, smooth_vertical_scroll, spinning_logo, transform_box,
 };
 
 /// Smooth 3-dot wave indicator (used both while lyrics are loading AND during instrumental intros).
@@ -161,10 +161,6 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
 
     if app.jam_modal_open || app.springs.jam_modal_fade.value > 0.02 {
         layers.push(view_jam_blend_modal(app));
-    }
-
-    if app.wrapped_modal_open || app.springs.wrapped_modal_fade.value > 0.02 {
-        layers.push(view_wrapped_modal(app));
     }
 
     if app.playlist_picker_track.is_some() {
@@ -476,41 +472,22 @@ fn view_top_bar(app: &LumifyApp) -> Element<'_, Message> {
     .intensity(cfg.animation_intensity)
     .on_press(Message::OpenJamBlendModal(0));
 
-    let mut top_row = row![
+    row![
         Space::new().width(Length::Fixed(72.0)),
         Space::new().width(Fill),
         home_btn,
         search_bar,
         Space::new().width(Fill),
         jam_btn,
+        mini_btn,
+        eq_btn,
+        lyrics_toggle,
+        profile_btn,
     ]
     .spacing(8)
     .align_y(Alignment::Center)
-    .width(Fill);
-
-    if app.wrapped_stats.is_november_unlocked {
-        top_row = top_row.push(
-            motion_button(
-                text(format!("✦ Wrapped {}", app.wrapped_stats.year))
-                    .size(12)
-                    .font(resolve_font_semibold(&cfg.font)),
-                scheme,
-                g,
-            )
-            .variant(ButtonVariant::Primary)
-            .padding([7, 13])
-            .radius(999.0)
-            .intensity(cfg.animation_intensity)
-            .on_press(Message::OpenWrappedModal),
-        );
-    }
-
-    top_row
-        .push(mini_btn)
-        .push(eq_btn)
-        .push(lyrics_toggle)
-        .push(profile_btn)
-        .into()
+    .width(Fill)
+    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -2258,14 +2235,14 @@ fn current_version_notes(is_tr: bool) -> &'static str {
         "### v1.4.0 Yenilikler\n\
          - Lumify Android APK (Saf Rust — Telefon + Tablet): 4 sekmeli alt bar, Mini Oynatıcı, alt kenarı blurlu kapak & nabızlı ışık, dikey + yatay Tam Ekran Şarkı Sözü\n\
          - Canlı Jam & Blend + tıklanabilir lumify://jam/... ve lumify://blend/... derin bağlantıları (Linux, Windows & Android)\n\
-         - Lumify Wrapped (Ocak–Kasım): Dinleme süreleri, en çok dinlenen sanatçı/şarkılar ve otomatik dil algılama — Kasım'da sürpriz hikaye sunumu!\n\
-         - Canlı Google & Discord Girişi (OAuth PKCE), 2 MB bulut avatar ve PC ↔ Android akıllı birleştirme senkronizasyonu"
+         - Arka planda sessiz Ocak–Kasım dinleme verisi toplama (Kasım'da büyük sürpriz için hazır!)\n\
+         - Canlı Google & Discord Girişi (OAuth PKCE, temaya uyumlu monokrom ikonlar), 2 MB bulut avatar ve PC ↔ Android akıllı birleştirme senkronizasyonu"
     } else {
         "### v1.4.0 Highlights\n\
          - Lumify Android APK (100% Pure Rust — Phone & Tablet): 4-tab bottom nav, Mini-Player dock, blurred lower-edge cover + reactive glow, portrait & landscape Fullscreen Lyrics\n\
          - Live Jam & Blend with clickable lumify://jam/... & lumify://blend/... deep links across Linux, Windows, and Android\n\
-         - Lumify Wrapped (Jan–Nov): Collects minutes, top artists/tracks, and detected languages across PC & Android for the November reveal\n\
-         - Live Google & Discord OAuth PKCE, 2 MB cloud avatars, and non-destructive PC ↔ Android smart-merge sync"
+         - Silent Jan–Nov listening telemetry collection ready for our big November surprise\n\
+         - Live Google & Discord OAuth PKCE (theme-adaptive monochrome logos), 2 MB cloud avatars, and non-destructive PC ↔ Android smart-merge sync"
     }
 }
 
@@ -2831,6 +2808,7 @@ pub fn view_profile_modal(app: &LumifyApp) -> Element<'_, Message> {
     let cfg = &app.theme_cfg;
     let g = effective_glass(app);
     let fade = app.springs.profile_modal_fade.value.clamp(0.0, 1.0);
+    let is_dark_theme = cfg.color_mode == ColorMode::Dark || cfg.style == ThemeStyle::ExtraDark;
     let font = resolve_font(&cfg.font);
     let font_bold = resolve_font_semibold(&cfg.font);
 
@@ -3003,13 +2981,18 @@ pub fn view_profile_modal(app: &LumifyApp) -> Element<'_, Message> {
             } else {
                 row![
                     motion_button(
-                        text(if app.supabase_auth_busy {
-                            app.l("Bekleniyor...", "Waiting...")
-                        } else {
-                            app.l("Google ile Giriş", "Sign in with Google")
-                        })
-                        .size(12)
-                        .font(font_bold),
+                        row![
+                            google_brand_icon(14.0, is_dark_theme),
+                            text(if app.supabase_auth_busy {
+                                app.l("Bekleniyor...", "Waiting...")
+                            } else {
+                                app.l("Google ile Giriş", "Sign in with Google")
+                            })
+                            .size(12)
+                            .font(font_bold),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
                         scheme,
                         g,
                     )
@@ -3018,13 +3001,18 @@ pub fn view_profile_modal(app: &LumifyApp) -> Element<'_, Message> {
                     .radius(999.0)
                     .on_press(Message::SignInSupabase("google".into())),
                     motion_button(
-                        text(if app.supabase_auth_busy {
-                            "..."
-                        } else {
-                            app.l("Discord", "Discord")
-                        })
-                        .size(12)
-                        .font(font_bold),
+                        row![
+                            discord_brand_icon(15.0, is_dark_theme),
+                            text(if app.supabase_auth_busy {
+                                "..."
+                            } else {
+                                app.l("Discord", "Discord")
+                            })
+                            .size(12)
+                            .font(font_bold),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
                         scheme,
                         g,
                     )
@@ -3074,45 +3062,6 @@ pub fn view_profile_modal(app: &LumifyApp) -> Element<'_, Message> {
                 .color(to_iced(scheme.primary)),
         );
     }
-
-    let wrapped_teaser = if app.wrapped_stats.is_november_unlocked {
-        format!(
-            "✦ Lumify Wrapped {} Hazır — Aç!",
-            app.wrapped_stats.year
-        )
-    } else {
-        format!(
-            "✦ Wrapped {} · {} dk toplandı (Kasım sürprizi — Önizle)",
-            app.wrapped_stats.year,
-            app.wrapped_stats.total_minutes()
-        )
-    };
-    content = content.push(
-        row![
-            motion_button(
-                text(wrapped_teaser).size(11).font(font_bold),
-                scheme,
-                g,
-            )
-            .variant(ButtonVariant::Surface { selected: false })
-            .padding([7, 13])
-            .radius(999.0)
-            .on_press(Message::OpenWrappedModal),
-            motion_button(
-                text(app.l("Jam & Blend", "Jam & Blend"))
-                    .size(11)
-                    .font(font_bold),
-                scheme,
-                g,
-            )
-            .variant(ButtonVariant::Surface { selected: false })
-            .padding([7, 13])
-            .radius(999.0)
-            .on_press(Message::OpenJamBlendModal(0)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    );
 
     let card = container(content)
         .padding([24, 28])
@@ -3568,6 +3517,7 @@ pub fn view_jam_blend_modal(app: &LumifyApp) -> Element<'_, Message> {
 // Frosted GPU-Blurred Yearly Lumify Wrapped Story Modal (Jan–Nov -> Nov Surprise)
 // ---------------------------------------------------------------------------
 
+#[allow(dead_code)]
 pub fn view_wrapped_modal(app: &LumifyApp) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;

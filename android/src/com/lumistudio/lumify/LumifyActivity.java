@@ -23,6 +23,12 @@ public class LumifyActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        int swDp = getResources().getConfiguration().smallestScreenWidthDp;
+        setRequestedOrientation(
+                swDp >= 520
+                        ? ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                        : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        );
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setupMediaSession();
         dispatchIntent(getIntent());

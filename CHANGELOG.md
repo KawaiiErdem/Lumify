@@ -4,17 +4,14 @@
 ### Lumify Android (100% Pure Rust — Phone & Tablet APK)
 - **Phone Portrait Experience**: 4-tab bottom navigation (`Ana Sayfa` with top search bar & direct recommendations, `Kitaplık`, `Görünüm`, `Ayarlar`), Spotify-style compact bottom Mini-Player dock, GPU blur-morph transitions, and **Now Playing** screen with audio-reactive pulsing glow, progressive blurred lower-edge album cover, and tappable 1–2 line synced lyrics with expand icon.
 - **Phone Fullscreen Lyrics (Portrait & Landscape)**: Portrait-locked across the app except Fullscreen Lyrics, which smoothly unlocks landscape rotation with a frosted blur-morph rotation veil, PC-equivalent split-stage landscape layout (icon-only Translate & Font `Aa`, short-label Effect/Strength/Sync, no Cover Size clutter on phones), and custom vertical portrait layout.
-- **Tablet Responsive Layout**: Full 3-column desktop-equivalent workspace in both portrait and landscape orientations.
+- **Tablet 1:1 Desktop Layout**: Exact 1:1 desktop Lumify workspace on Android tablets in both portrait and landscape orientations (72px spinning `L` icon rail with spring-sliding active pill, centered search bar, full-bleed blurred-cover right karaoke lyrics panel, 3-zone playback dock, square cover grids, visual palette studio, and 5-band live EQ).
+- **Theme-Adaptive Monochrome OAuth Icons**: Crisp monochrome Google and Discord logos (white in Dark theme, black in Light theme) across Desktop and Android sign-in buttons, plus a streamlined Profile & Sync modal.
 - **Pure-Rust Android Audio Engine**: Direct Innertube/Deezer pure-Rust stream resolver (`rodio` + Android AAudio/Oboe, zero `yt-dlp` binary required) plus native Android `MediaSession` lock-screen & Bluetooth controls and `lumify://auth/callback` Google/Discord OAuth PKCE.
 
 ### Live Jam & Blend with Clickable `lumify://` Deep Links
 - **One-Click `lumify://` Links (Linux, Windows & Android)**: Share `lumify://jam/<CODE>` or `lumify://blend/<CODE>` links anywhere — clicking opens Lumify (or forwards seamlessly to an already-running desktop/mobile instance) and joins immediately!
 - **Live Jam (Listen Together)**: Host creates an invite-code-gated live room (`FORCE RLS` + zero-enumeration `SECURITY DEFINER` RPCs) pushing track, play/pause, and timestamp sync in real time.
 - **Lumify Blend (Shared Taste Playlist)**: Combines two friends' listening history and likes, computes a real `%` Taste Match score, and saves an interleaved `"Blend: Host × Guest"` playlist straight into Library.
-
-### Yearly Lumify Wrapped Telemetry (Jan–Nov → November Surprise!)
-- **Silent Jan–Nov Listening Collector**: Records real playback durations (`>= 10s`), monthly minutes (`Jan–Nov`), top artists, top tracks, peak listening hours, and pure-Rust multi-script language detection (`Turkish, English, Japanese, Korean, Russian, Spanish, French, German, Arabic, Chinese, Instrumental`).
-- **Cross-Device Synced Stats & 5-Slide Story Deck**: PC and Android monthly rollups combine automatically in cloud sync, unlocking the festive 5-slide **Lumify Wrapped** surprise every November (with live preview inside Profile anytime).
 
 ## v1.3.1
 ### Live Lumify Account, OAuth PKCE & Cross-Device Cloud Sync

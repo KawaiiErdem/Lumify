@@ -193,7 +193,7 @@ jobs:
           print(f"- **Windows Installer (Recommended):** `Lumify-Setup-{tag}.exe` — Start Menu & Desktop shortcut, embedded icon, clean uninstaller, no admin required.")
           print("- **Windows Zip:** `lumify-windows-x86_64.zip` — contains `Lumify.exe`, `LumifySetup.exe`, and `data/`.")
           print("- **Linux (`x86_64`):** `lumify-linux-x86_64.tar.gz` — contains `lumify`, `install.sh`, `uninstall.sh`, and `data/`.")
-          print(f"- **Android (`arm64-v8a` Phone & Tablet):** `Lumify-Android-{tag}.apk` — 100% pure Rust, Google/Discord sync, Jam & Blend (`lumify://`), and Wrapped.")
+          print(f"- **Android (`arm64-v8a` Phone & Tablet):** `Lumify-Android-{tag}.apk` — 100% pure Rust, 1:1 Desktop layout on Tablet + Phone UI, Google/Discord sync, and Jam & Blend (`lumify://`).")
           PY
 
       - name: Publish GitHub Release

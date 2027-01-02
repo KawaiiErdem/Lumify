@@ -9,5 +9,5 @@ pub use effects::{
     smooth_lyrics_viewport, smooth_vertical_scroll, spinning_logo, transform_box, waterfall_item,
 };
 pub use expanding_slider::expanding_slider;
-pub use icons::{IconKind, icon_canvas};
+pub use icons::{IconKind, discord_brand_icon, google_brand_icon, icon_canvas};
 pub use motion_button::{ButtonVariant, motion_button};

@@ -1,7 +1,11 @@
 use iced::widget::canvas::{self, Canvas, Geometry, LineCap, LineJoin, Path, Program, Stroke};
+use iced::widget::svg;
 use iced::{Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
 use lumify_core::{RepeatMode, ShuffleMode};
 use lumify_theme::Rgba;
+
+const GOOGLE_MONO_SVG: &[u8] = include_bytes!("../../assets/icons/google_mono.svg");
+const DISCORD_MONO_SVG: &[u8] = include_bytes!("../../assets/icons/discord_mono.svg");
 
 use crate::style::to_iced;
 
@@ -520,5 +524,33 @@ pub fn icon_canvas<'a, Message: 'a>(
     Canvas::new(VectorIcon { kind, color })
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
+        .into()
+}
+
+fn brand_mono_color(is_dark: bool) -> iced::Color {
+    if is_dark {
+        iced::Color::WHITE
+    } else {
+        iced::Color::from_rgb(0.06, 0.06, 0.08)
+    }
+}
+
+/// Crisp monochrome Google `G` logo: pure white in Dark theme, pure black in Light theme.
+pub fn google_brand_icon<'a, Message: 'a>(size: f32, is_dark: bool) -> Element<'a, Message> {
+    let col = brand_mono_color(is_dark);
+    svg(svg::Handle::from_memory(GOOGLE_MONO_SVG))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_, _| svg::Style { color: Some(col) })
+        .into()
+}
+
+/// Crisp monochrome Discord logo: pure white in Dark theme, pure black in Light theme.
+pub fn discord_brand_icon<'a, Message: 'a>(size: f32, is_dark: bool) -> Element<'a, Message> {
+    let col = brand_mono_color(is_dark);
+    svg(svg::Handle::from_memory(DISCORD_MONO_SVG))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_, _| svg::Style { color: Some(col) })
         .into()
 }
