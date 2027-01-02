@@ -18,15 +18,15 @@ use lumify_core::{
 use lumify_i18n::Language;
 use lumify_lyrics::{active_line_at, fetch_lyrics_smart, translate_lyrics};
 use lumify_providers::{
-    BlendSession, CloudSyncPayload, JamSession, SupabaseAuthResult, SyncedTrackMeta,
-    build_recommendation_queries, complete_mobile_pkce_oauth, create_blend_session,
-    create_jam_session, delete_jam_session, effective_supabase_config, ensure_fresh_session,
-    fetch_and_cache_cover, join_blend_session, join_jam_session, merge_sync_payload,
-    poll_jam_session, pull_cloud_sync_state, push_cloud_sync_state,
+    BlendSession, CloudSyncPayload, DISCOVER_CATEGORIES, JamSession, SupabaseAuthResult,
+    SyncedTrackMeta, build_recommendation_queries, complete_mobile_pkce_oauth,
+    create_blend_session, create_jam_session, delete_jam_session, effective_supabase_config,
+    ensure_fresh_session, fetch_and_cache_cover, join_blend_session, join_jam_session,
+    merge_sync_payload, poll_jam_session, pull_cloud_sync_state, push_cloud_sync_state,
     resolve_and_cache_audio_pure_rust, search_online, sign_out_supabase, start_mobile_pkce_oauth,
     update_jam_state, upsert_cloud_profile, validate_username,
 };
-use lumify_theme::{MaterialScheme, Spring, SpringConfig, ThemeConfig};
+use lumify_theme::{MaterialScheme, Spring, SpringConfig, ThemeConfig, ThemeStyle};
 
 use crate::bridge::{
     MediaCommand, app_data_dir, apply_orientation_lock, drain_deeplinks, drain_media_commands,
@@ -36,9 +36,22 @@ use crate::bridge::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MobileTab {
     Home,
+    Discover,
     Library,
     Appearance,
     Settings,
+}
+
+impl MobileTab {
+    pub fn desktop_rail_index(self) -> usize {
+        match self {
+            MobileTab::Home => 0,
+            MobileTab::Discover => 1,
+            MobileTab::Library => 2,
+            MobileTab::Appearance => 3,
+            MobileTab::Settings => 4,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +64,7 @@ pub enum LibrarySection {
 
 pub enum AsyncEvent {
     RecommendationsLoaded(Vec<Track>),
+    DiscoverLoaded(Vec<Track>),
     SearchResults(Vec<Track>),
     AudioReady {
         seq: u64,
@@ -95,6 +109,8 @@ pub struct LumifyMobileApp {
     pub language: Language,
 
     pub active_tab: MobileTab,
+    pub prev_tab: Option<MobileTab>,
+    pub tab_transition: f32,
     pub library_section: LibrarySection,
     pub selected_playlist_id: Option<String>,
     pub appearance_subtab: usize, // 0: Stil, 1: Renkler, 2: Blur, 3: Yazı Tipi
@@ -104,7 +120,15 @@ pub struct LumifyMobileApp {
     pub logo_angle: Spring,
     pub nav_pill_y: Spring,
     pub lumiya_modal_open: bool,
+    pub create_pl_open: bool,
+    pub create_pl_input: String,
     pub pre_mute_volume: f32,
+    pub profile_fade: Spring,
+    pub jam_fade: Spring,
+    pub lumiya_fade: Spring,
+    pub create_pl_fade: Spring,
+    pub last_visual_style: ThemeStyle,
+    pub visuals_initialized: bool,
 
     // Fullscreen & Now Playing transitions + Orientation blur veil
     pub now_playing_open: bool,
@@ -146,6 +170,8 @@ pub struct LumifyMobileApp {
     pub searching: bool,
     pub search_results: Vec<Track>,
     pub recommended: Vec<Track>,
+    pub discover_category_idx: usize,
+    pub discover_tracks: Vec<Track>,
     pub tracks: Vec<Track>,
     pub liked_ids: Vec<String>,
     pub playlists: Vec<Playlist>,
@@ -251,6 +277,18 @@ impl LumifyMobileApp {
             }
         });
 
+        let tx_disc = tx.clone();
+        if let Some(first_cat) = DISCOVER_CATEGORIES.first() {
+            let cat_q = first_cat.query.to_string();
+            let cat_prov = first_cat.provider;
+            rt.spawn(async move {
+                if let Ok(found) = search_online(cat_prov, &cat_q, 12).await {
+                    let _ = tx_disc.send(AsyncEvent::DiscoverLoaded(found));
+                }
+            });
+        }
+
+        let initial_style = theme_cfg.style;
         let mut app = Self {
             rt,
             tx,
@@ -264,6 +302,8 @@ impl LumifyMobileApp {
             target_scheme: scheme,
             language,
             active_tab: MobileTab::Home,
+            prev_tab: None,
+            tab_transition: 1.0,
             library_section: LibrarySection::Playlists,
             selected_playlist_id: None,
             appearance_subtab: 0,
@@ -273,7 +313,15 @@ impl LumifyMobileApp {
             logo_angle: Spring::new(0.0, SpringConfig::FLUID),
             nav_pill_y: Spring::new(0.0, SpringConfig::BOUNCY),
             lumiya_modal_open: false,
+            create_pl_open: false,
+            create_pl_input: String::new(),
             pre_mute_volume: 0.85,
+            profile_fade: Spring::new(0.0, SpringConfig::SNAPPY),
+            jam_fade: Spring::new(0.0, SpringConfig::SNAPPY),
+            lumiya_fade: Spring::new(0.0, SpringConfig::SNAPPY),
+            create_pl_fade: Spring::new(0.0, SpringConfig::SNAPPY),
+            last_visual_style: initial_style,
+            visuals_initialized: false,
             now_playing_open: false,
             fullscreen_lyrics: false,
             fs_sync_open: false,
@@ -305,6 +353,8 @@ impl LumifyMobileApp {
             searching: false,
             search_results: Vec::new(),
             recommended: Vec::new(),
+            discover_category_idx: 0,
+            discover_tracks: Vec::new(),
             tracks,
             liked_ids,
             playlists,
@@ -351,6 +401,137 @@ impl LumifyMobileApp {
 
     pub fn l<'a>(&self, tr: &'a str, en: &'a str) -> &'a str {
         if self.is_tr() { tr } else { en }
+    }
+
+    /// Switches active tab with Desktop's exact Waterfall ("Şelale") cascade & spring pill glide!
+    pub fn select_tab(&mut self, next: MobileTab) {
+        if self.active_tab != next {
+            self.prev_tab = Some(self.active_tab);
+            self.active_tab = next;
+            self.tab_transition = 0.0;
+        }
+        self.nav_pill_y
+            .set_target(next.desktop_rail_index() as f32 * 54.0);
+    }
+
+    /// Exact Desktop Waterfall ("Şelale") per-row motion `(offset_x, opacity)`:
+    /// Outgoing phase (< 0.38) cascades right (+115px) & fades out;
+    /// Incoming phase (>= 0.38) glides in from left (-90px -> 0) & fades in!
+    pub fn waterfall_motion(&self, row_idx: usize) -> (f32, f32) {
+        if !self.theme_cfg.waterfall_transitions || self.prev_tab.is_none() {
+            return (0.0, 1.0);
+        }
+        let clamped_idx = row_idx.min(14) as f32;
+        let t = self.tab_transition;
+        if t < 0.38 {
+            let delay = clamped_idx * 0.013;
+            let local = ((t - delay) / 0.22).clamp(0.0, 1.0);
+            let ease = local * local * (3.0 - 2.0 * local);
+            (ease * 115.0, (1.0 - ease).clamp(0.0, 1.0))
+        } else {
+            let delay = clamped_idx * 0.017;
+            let local = (((t - 0.38) - delay) / 0.34).clamp(0.0, 1.0);
+            let inv = 1.0 - local;
+            let ease = inv * inv * inv;
+            (-ease * 90.0, local.sqrt().clamp(0.0, 1.0))
+        }
+    }
+
+    pub fn display_tab(&self) -> MobileTab {
+        if let Some(prev) = self.prev_tab
+            && self.theme_cfg.waterfall_transitions
+            && self.tab_transition < 0.38
+        {
+            prev
+        } else {
+            self.active_tab
+        }
+    }
+
+    pub fn refresh_recommendations(&mut self) {
+        let top_artists = self
+            .store
+            .as_ref()
+            .and_then(|s| s.top_artists(4).ok())
+            .unwrap_or_default();
+        let rec_q = build_recommendation_queries(&top_artists, None)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "indie chill synthwave official audio".to_string());
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            if let Ok(found) = search_online(ProviderKind::YouTubeMusic, &rec_q, 14).await {
+                let _ = tx.send(AsyncEvent::RecommendationsLoaded(found));
+            }
+        });
+    }
+
+    pub fn load_discover_category(&mut self, idx: usize) {
+        self.discover_category_idx = idx;
+        if let Some(cat) = DISCOVER_CATEGORIES.get(idx) {
+            self.searching = true;
+            let q = cat.query.to_string();
+            let prov = cat.provider;
+            let tx = self.tx.clone();
+            self.rt.spawn(async move {
+                if let Ok(found) = search_online(prov, &q, 14).await {
+                    let _ = tx.send(AsyncEvent::DiscoverLoaded(found));
+                }
+            });
+        }
+    }
+
+    pub fn create_playlist(&mut self) {
+        let name = self.create_pl_input.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let pl = Playlist {
+            id: format!("pl_{now}"),
+            name,
+            description: String::new(),
+            track_ids: Vec::new(),
+            cover_path: None,
+        };
+        if let Some(st) = self.store.as_mut() {
+            let _ = st.upsert_playlist(&pl);
+        }
+        self.playlists.insert(0, pl.clone());
+        self.selected_playlist_id = Some(pl.id);
+        self.library_section = LibrarySection::Playlists;
+        self.create_pl_input.clear();
+        self.create_pl_open = false;
+        if self.settings.profile.signed_in {
+            self.push_cloud_sync();
+        }
+    }
+
+    /// True whenever any animation, spring, waterfall transition, modal fade, or audio is active
+    /// so Android locks to smooth 60-120 FPS (NEVER 4 FPS stutter!).
+    pub fn needs_continuous_repaint(&self) -> bool {
+        let color_delta = (self.active_scheme.primary.r - self.target_scheme.primary.r).abs()
+            + (self.active_scheme.background.r - self.target_scheme.background.r).abs()
+            + (self.active_scheme.surface_container.b - self.target_scheme.surface_container.b).abs();
+        self.playback_status == PlaybackStatus::Playing
+            || self.playback_status == PlaybackStatus::Buffering
+            || self.prev_tab.is_some()
+            || self.tab_transition < 0.999
+            || !self.nav_pill_y.is_settled()
+            || !self.logo_angle.is_settled()
+            || !self.profile_fade.is_settled()
+            || !self.jam_fade.is_settled()
+            || !self.lumiya_fade.is_settled()
+            || !self.create_pl_fade.is_settled()
+            || !self.bass_spring.is_settled()
+            || color_delta > 0.004
+            || self.rotation_veil > 0.0
+            || self.sheet_veil > 0.0
+            || self.theme_cfg.sakura_petals
+            || self.theme_cfg.style == ThemeStyle::SakuraBlossom
     }
 
     pub fn current_track(&self) -> Option<&Track> {
@@ -581,15 +762,28 @@ impl LumifyMobileApp {
             effective_supabase_config(&self.settings.supabase_url, &self.settings.supabase_anon_key);
         match start_mobile_pkce_oauth(&sb_url, provider) {
             Ok((url, verifier)) => {
+                // Persist PKCE verifier to SQLite so OAuth survives even if Android reclaims RAM while browser is open!
+                if let Some(st) = &self.store {
+                    let _ = st.save_kv("pending_oauth_pkce", &format!("{provider}|{verifier}"));
+                }
                 self.pending_oauth_verifier = Some((provider.to_string(), verifier));
-                self.profile_status = Some(
-                    self.l(
-                        "Tarayıcıda giriş açıldı — onay sonrası Lumify'a dönecek.",
-                        "Sign-in opened in browser — returning to Lumify after confirmation.",
-                    )
-                    .to_string(),
-                );
-                open_external_url(&url);
+                if open_external_url(&url) {
+                    self.profile_status = Some(
+                        self.l(
+                            "Tarayıcıda giriş açıldı — onay sonrası Lumify'a otomatik dönecek.",
+                            "Sign-in opened in browser — returning to Lumify automatically.",
+                        )
+                        .to_string(),
+                    );
+                } else {
+                    self.profile_status = Some(
+                        self.l(
+                            "Tarayıcı açılamadı! Lütfen varsayılan bir tarayıcı (Chrome vb.) yüklü olduğundan emin ol.",
+                            "Could not open browser! Please verify a default browser (e.g. Chrome) is installed.",
+                        )
+                        .to_string(),
+                    );
+                }
             }
             Err(e) => {
                 self.profile_status = Some(format!("{e}"));
@@ -678,7 +872,24 @@ impl LumifyMobileApp {
     pub fn handle_deeplink(&mut self, raw: String) {
         match parse_lumify_link(&raw) {
             Some(LumifyDeepLink::AuthCallback(cb_url)) => {
-                if let Some((provider, verifier)) = self.pending_oauth_verifier.take() {
+                let pending = self.pending_oauth_verifier.take().or_else(|| {
+                    self.store
+                        .as_ref()
+                        .and_then(|st| st.load_kv("pending_oauth_pkce").ok().flatten())
+                        .and_then(|raw| {
+                            let (p, v) = raw.split_once('|')?;
+                            Some((p.to_string(), v.to_string()))
+                        })
+                });
+                if let Some((provider, verifier)) = pending {
+                    if let Some(st) = &self.store {
+                        let _ = st.save_kv("pending_oauth_pkce", "");
+                    }
+                    self.profile_modal_open = true;
+                    self.profile_status = Some(
+                        self.l("Oturum doğrulanıyor...", "Verifying sign-in...")
+                            .to_string(),
+                    );
                     let (sb_url, sb_key) = effective_supabase_config(
                         &self.settings.supabase_url,
                         &self.settings.supabase_anon_key,
@@ -1004,12 +1215,36 @@ impl LumifyMobileApp {
     }
 
     /// Per-frame update: drains async events, Android deep links, MediaSession commands,
-    /// steps springs, audio telemetry, and live Jam sync.
-    pub fn tick(&mut self, ctx: &egui::Context, screen_size: egui::Vec2) {
+    /// steps springs, Waterfall tab cascade, modal fades, audio telemetry, and live Jam sync.
+    /// Returns `true` when egui global visuals need updating.
+    pub fn tick(&mut self, ctx: &egui::Context, screen_size: egui::Vec2) -> bool {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.05);
         self.last_frame = now;
         self.time_secs += dt;
+
+        // Waterfall ("Şelale") tab transition progress (identical speed curve to Desktop!)
+        if self.prev_tab.is_some() {
+            let speed = self.theme_cfg.animation_intensity.clamp(0.4, 2.0);
+            self.tab_transition = (self.tab_transition + dt * 1.48 * speed).min(1.0);
+            if self.tab_transition >= 1.0 {
+                self.prev_tab = None;
+            }
+        }
+
+        // Smooth modal fade springs (exact Desktop feel!)
+        self.profile_fade
+            .set_target(if self.profile_modal_open { 1.0 } else { 0.0 });
+        self.jam_fade
+            .set_target(if self.jam_modal_open { 1.0 } else { 0.0 });
+        self.lumiya_fade
+            .set_target(if self.lumiya_modal_open { 1.0 } else { 0.0 });
+        self.create_pl_fade
+            .set_target(if self.create_pl_open { 1.0 } else { 0.0 });
+        self.profile_fade.step(dt, self.theme_cfg.animation_intensity);
+        self.jam_fade.step(dt, self.theme_cfg.animation_intensity);
+        self.lumiya_fade.step(dt, self.theme_cfg.animation_intensity);
+        self.create_pl_fade.step(dt, self.theme_cfg.animation_intensity);
 
         // Smooth Portrait <-> Landscape blur-morph veil & dynamic orientation lock
         let is_tablet = screen_size.x.min(screen_size.y) >= 520.0;
@@ -1039,8 +1274,22 @@ impl LumifyMobileApp {
             apply_orientation_lock(is_tablet, self.fullscreen_lyrics);
         }
 
-        // Smooth color interpolation
-        self.active_scheme = self.active_scheme.lerp(self.target_scheme, (dt * 8.0).clamp(0.0, 1.0));
+        // Smooth color interpolation (only rebuild egui visuals when color/style actually changed!)
+        let color_delta = (self.active_scheme.primary.r - self.target_scheme.primary.r).abs()
+            + (self.active_scheme.background.r - self.target_scheme.background.r).abs()
+            + (self.active_scheme.surface_container.b - self.target_scheme.surface_container.b).abs();
+        let visuals_changed = !self.visuals_initialized
+            || self.last_visual_style != self.theme_cfg.style
+            || color_delta > 0.002;
+        if color_delta > 0.001 {
+            self.active_scheme = self
+                .active_scheme
+                .lerp(self.target_scheme, (dt * 9.0).clamp(0.0, 1.0));
+        } else {
+            self.active_scheme = self.target_scheme;
+        }
+        self.visuals_initialized = true;
+        self.last_visual_style = self.theme_cfg.style;
 
         // Drain Android deep links & lock-screen MediaSession commands
         for link in drain_deeplinks() {
@@ -1141,10 +1390,17 @@ impl LumifyMobileApp {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 AsyncEvent::RecommendationsLoaded(list) => {
-                    for t in list.iter().take(8) {
+                    for t in list.iter().take(12) {
                         self.ensure_cover_loaded(t);
                     }
                     self.recommended = list;
+                }
+                AsyncEvent::DiscoverLoaded(list) => {
+                    self.searching = false;
+                    for t in list.iter().take(12) {
+                        self.ensure_cover_loaded(t);
+                    }
+                    self.discover_tracks = list;
                 }
                 AsyncEvent::SearchResults(list) => {
                     self.searching = false;
@@ -1346,6 +1602,7 @@ impl LumifyMobileApp {
                 }
             }
         }
+        visuals_changed
     }
 
     fn sync_from_jam(&mut self, s: &JamSession) {

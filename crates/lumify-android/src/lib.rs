@@ -15,19 +15,17 @@ impl eframe::App for LumifyMobileApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let screen = ctx.content_rect().size();
-        self.tick(&ctx, screen);
-        apply_egui_theme(&ctx, self.active_scheme, self.theme_cfg.style);
+        let visuals_changed = self.tick(&ctx, screen);
+        if visuals_changed {
+            apply_egui_theme(&ctx, self.active_scheme, self.theme_cfg.style);
+        }
         views::render_app(self, ui);
 
-        // Keep smooth 60 FPS animations while playing or transitioning
-        if self.playback_status == lumify_core::PlaybackStatus::Playing
-            || self.rotation_veil > 0.0
-            || self.sheet_veil > 0.0
-            || self.theme_cfg.sakura_petals
-        {
+        // Full 60-120 FPS whenever ANY spring, waterfall transition, modal fade, veil, or track is animating!
+        if self.needs_continuous_repaint() {
             ctx.request_repaint();
         } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
     }
 }
@@ -41,6 +39,7 @@ pub fn android_main(app: android_activity::AndroidApp) {
             .with_tag("Lumify"),
     );
 
+    bridge::set_android_activity(app.vm_as_ptr(), app.activity_as_ptr());
     if let Some(dir) = app.internal_data_path() {
         bridge::set_android_data_dir(dir);
     }

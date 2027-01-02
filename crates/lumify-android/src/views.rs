@@ -13,6 +13,7 @@ use egui::{
 };
 use lumify_core::{EqPreset, PlaybackStatus, RepeatMode, ShuffleMode, Track};
 use lumify_i18n::Language;
+use lumify_providers::DISCOVER_CATEGORIES;
 use lumify_theme::{COLOR_PALETTES, ColorMode, Rgba, ThemeStyle};
 
 use crate::icons::{VecIcon, draw_vec_icon};
@@ -20,18 +21,9 @@ use crate::state::{LibrarySection, LumifyMobileApp, MobileTab};
 use crate::theme_ui::{
     draw_blur_morph_veil, draw_fullscreen_split_backdrop, draw_karaoke_lyrics_list,
     draw_melted_cover, draw_reactive_ambient_glow, draw_sakura_petals, expanding_seek_slider,
-    ghost_vec_button, liquid_brand_button, liquid_circle_button, liquid_pill_button,
-    liquid_vec_button, to_c32, with_alpha,
+    frosted_modal_shell, ghost_vec_button, liquid_brand_button, liquid_circle_button,
+    liquid_pill_button, liquid_vec_button, styled_text_input, to_c32, waterfall_row, with_alpha,
 };
-
-fn tab_index(tab: MobileTab) -> usize {
-    match tab {
-        MobileTab::Home => 0,
-        MobileTab::Library => 1,
-        MobileTab::Appearance => 2,
-        MobileTab::Settings => 3,
-    }
-}
 
 fn hex_to_c32(hex: &str) -> Color32 {
     let rgba = Rgba::from_hex(hex).unwrap_or(Rgba::new(0.95, 0.56, 0.72, 1.0));
@@ -69,14 +61,17 @@ pub fn render_app(app: &mut LumifyMobileApp, root_ui: &mut Ui) {
         draw_sakura_petals(&fg, screen, app.time_secs, scheme.primary);
     }
 
-    if app.profile_modal_open {
+    if app.profile_modal_open || app.profile_fade.value > 0.02 {
         render_profile_modal(app, &ctx, glass);
     }
-    if app.jam_modal_open {
+    if app.jam_modal_open || app.jam_fade.value > 0.02 {
         render_jam_blend_modal(app, &ctx, glass);
     }
-    if app.lumiya_modal_open {
+    if app.lumiya_modal_open || app.lumiya_fade.value > 0.02 {
         render_lumiya_modal(app, &ctx, glass);
+    }
+    if app.create_pl_open || app.create_pl_fade.value > 0.02 {
+        render_create_playlist_modal(app, &ctx, glass);
     }
 
     let active_blur_tex = app
@@ -140,8 +135,7 @@ fn render_tablet_desktop_clone(app: &mut LumifyMobileApp, root_ui: &mut Ui, glas
                 )
                 .clicked()
                 {
-                    app.active_tab = MobileTab::Home;
-                    app.nav_pill_y.set_target(0.0);
+                    app.select_tab(MobileTab::Home);
                     app.search_query.clear();
                 }
                 ui.add_space(6.0);
@@ -150,7 +144,7 @@ fn render_tablet_desktop_clone(app: &mut LumifyMobileApp, root_ui: &mut Ui, glas
                     .fill(with_alpha(to_c32(scheme.surface_container_high), 0.90 - glass * 0.2))
                     .corner_radius(CornerRadius::same(99))
                     .stroke(Stroke::new(1.0, rim))
-                    .inner_margin(Margin::symmetric(14, 7))
+                    .inner_margin(Margin::symmetric(14, 6))
                     .show(ui, |ui| {
                         ui.set_width((center_w - 50.0).max(160.0));
                         ui.horizontal(|ui| {
@@ -163,16 +157,16 @@ fn render_tablet_desktop_clone(app: &mut LumifyMobileApp, root_ui: &mut Ui, glas
                                 to_c32(scheme.on_surface_variant),
                             );
                             let hint = if is_tr {
-                                "Ne dinlemek istiyorsun?"
+                                "Şarkı veya albüm ara (YouTube Music)"
                             } else {
-                                "What do you want to play?"
+                                "Search songs or albums (YouTube Music)"
                             };
-                            let clear_w = if app.search_query.is_empty() { 0.0 } else { 26.0 };
+                            let right_icons_w = if app.search_query.is_empty() { 32.0 } else { 58.0 };
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut app.search_query)
                                     .frame(Frame::NONE)
                                     .hint_text(hint)
-                                    .desired_width((ui.available_width() - clear_w).max(80.0)),
+                                    .desired_width((ui.available_width() - right_icons_w).max(80.0)),
                             );
                             if !app.search_query.is_empty()
                                 && ghost_vec_button(ui, VecIcon::Close, 22.0, 12.0, scheme, false)
@@ -181,9 +175,20 @@ fn render_tablet_desktop_clone(app: &mut LumifyMobileApp, root_ui: &mut Ui, glas
                                 app.search_query.clear();
                                 app.search_results.clear();
                             }
+                            if ghost_vec_button(
+                                ui,
+                                VecIcon::Discover,
+                                26.0,
+                                16.0,
+                                scheme,
+                                app.active_tab == MobileTab::Discover,
+                            )
+                            .clicked()
+                            {
+                                app.select_tab(MobileTab::Discover);
+                            }
                             if resp.changed() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                                app.active_tab = MobileTab::Home;
-                                app.nav_pill_y.set_target(0.0);
+                                app.select_tab(MobileTab::Home);
                                 if app.search_query.trim().len() >= 2 {
                                     app.trigger_search();
                                 }
@@ -241,9 +246,8 @@ fn render_tablet_desktop_clone(app: &mut LumifyMobileApp, root_ui: &mut Ui, glas
                     )
                     .clicked()
                     {
-                        app.active_tab = MobileTab::Settings;
                         app.settings_subtab = 0;
-                        app.nav_pill_y.set_target(3.0 * 54.0);
+                        app.select_tab(MobileTab::Settings);
                     }
 
                     let jam_lbl = if let Some(j) = &app.active_jam {
@@ -524,7 +528,7 @@ fn render_tablet_desktop_clone(app: &mut LumifyMobileApp, root_ui: &mut Ui, glas
 
                         ui.add_space(18.0);
 
-                        // Sliding Active Pill + 4 Icon-Only Tabs (54px vertical pitch — exact Desktop spec!)
+                        // Sliding Active Pill + ALL 5 Exact Desktop Nav Icons (54px vertical pitch!)
                         let rail_top = ui.cursor().top();
                         let pill_y = rail_top + app.nav_pill_y.value;
                         let pill_rect = Rect::from_center_size(
@@ -543,38 +547,34 @@ fn render_tablet_desktop_clone(app: &mut LumifyMobileApp, root_ui: &mut Ui, glas
                             StrokeKind::Inside,
                         );
 
-                        for (idx, (tab, ic)) in [
+                        for (tab, ic) in [
                             (MobileTab::Home, VecIcon::Home),
+                            (MobileTab::Discover, VecIcon::Discover),
                             (MobileTab::Library, VecIcon::Library),
                             (MobileTab::Appearance, VecIcon::Appearance),
                             (MobileTab::Settings, VecIcon::Settings),
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            let sel = app.active_tab == *tab;
+                        ] {
+                            let sel = app.active_tab == tab;
                             let (r, resp) = ui.allocate_exact_size(Vec2::new(44.0, 46.0), Sense::click());
                             let fg = if sel {
-                                to_c32(scheme.on_primary_container)
+                                to_c32(scheme.primary)
                             } else {
                                 to_c32(scheme.on_surface_variant)
                             };
-                            draw_vec_icon(ui.painter(), r.center(), 20.0, *ic, fg);
+                            draw_vec_icon(ui.painter(), r.center(), 20.0, ic, fg);
                             if resp.clicked() {
-                                app.active_tab = *tab;
-                                app.nav_pill_y.set_target(idx as f32 * 54.0);
+                                app.select_tab(tab);
                             }
                             ui.add_space(8.0);
                         }
 
-                        // Exact Desktop Bottom Rail Quick Shortcuts (+ Library & Liked Heart)
+                        // Exact Desktop Bottom Rail Quick Shortcuts (+ Create/Library & Liked Heart)
                         let rem_h = (ui.available_height() - 94.0).max(12.0);
                         ui.add_space(rem_h);
                         if ghost_vec_button(ui, VecIcon::Plus, 40.0, 18.0, scheme, false).clicked() {
-                            app.active_tab = MobileTab::Library;
                             app.library_section = LibrarySection::Playlists;
                             app.selected_playlist_id = None;
-                            app.nav_pill_y.set_target(54.0);
+                            app.select_tab(MobileTab::Library);
                         }
                         ui.add_space(6.0);
                         let liked_active = app.active_tab == MobileTab::Library
@@ -589,10 +589,9 @@ fn render_tablet_desktop_clone(app: &mut LumifyMobileApp, root_ui: &mut Ui, glas
                         )
                         .clicked()
                         {
-                            app.active_tab = MobileTab::Library;
                             app.library_section = LibrarySection::Liked;
                             app.selected_playlist_id = None;
-                            app.nav_pill_y.set_target(54.0);
+                            app.select_tab(MobileTab::Library);
                         }
                     });
                 });
@@ -901,8 +900,7 @@ fn render_phone_shell(app: &mut LumifyMobileApp, root_ui: &mut Ui, glass: f32) {
                             col,
                         );
                         if resp.clicked() {
-                            app.active_tab = *tab;
-                            app.nav_pill_y.set_target(tab_index(*tab) as f32 * 54.0);
+                            app.select_tab(*tab);
                         }
                     });
                 }
@@ -1603,8 +1601,17 @@ fn render_shared_center_content(
 ) {
     let scheme = app.active_scheme;
     let is_tr = app.is_tr();
+    let stage_clip = ui.clip_rect().intersect(ui.max_rect());
+    let veil_bg = if app.theme_cfg.style == ThemeStyle::ExtraDark {
+        Color32::from_rgb(10, 10, 12)
+    } else if is_tablet {
+        to_c32(scheme.surface_container_low)
+    } else {
+        to_c32(scheme.background)
+    };
+    let shown_tab = app.display_tab();
 
-    match app.active_tab {
+    match shown_tab {
         MobileTab::Home => {
             // On Phone, show the Search Bar right at the top of Home (Tablet already has it in Desktop Top Bar!)
             if !is_tablet {
@@ -1614,10 +1621,8 @@ fn render_shared_center_content(
                     } else {
                         "Search songs, artists, albums..."
                     };
-                    let te = egui::TextEdit::singleline(&mut app.search_query)
-                        .hint_text(hint)
-                        .desired_width((ui.available_width() - 68.0).max(120.0));
-                    let r = ui.add(te);
+                    let w = (ui.available_width() - 48.0).max(120.0);
+                    let r = styled_text_input(ui, &mut app.search_query, hint, scheme, glass, w);
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         app.trigger_search();
                     }
@@ -1631,266 +1636,261 @@ fn render_shared_center_content(
             }
 
             egui::ScrollArea::vertical().show(ui, |ui| {
+                let clip = stage_clip.intersect(ui.clip_rect());
                 if !app.search_query.trim().is_empty() && !app.search_results.is_empty() {
-                    ui.label(
-                        RichText::new(if is_tr { "Arama Sonuçları" } else { "Search Results" })
-                            .size(18.0)
-                            .strong(),
-                    );
+                    waterfall_row(ui, app.waterfall_motion(0), veil_bg, clip, |ui| {
+                        ui.label(
+                            RichText::new(if is_tr { "Arama Sonuçları" } else { "Search Results" })
+                                .size(20.0)
+                                .strong(),
+                        );
+                    });
                     ui.add_space(8.0);
                     let res = app.search_results.clone();
-                    render_track_rows(app, ui, &res, glass);
+                    render_track_rows_waterfall(app, ui, &res, glass, 1, veil_bg, clip);
                     return;
                 }
 
-                // Quick-Access 2-Column Spotify/Desktop Grid (Liked, Downloads, Top Playlists)
-                let mut quick_items: Vec<(String, Color32, VecIcon, Option<String>)> = vec![
-                    (
-                        if is_tr { "Beğenilen Şarkılar" } else { "Liked Songs" }.into(),
-                        Color32::from_rgb(196, 62, 118),
-                        VecIcon::Heart(true),
-                        Some("__liked__".into()),
-                    ),
-                    (
-                        if is_tr { "İndirilenler" } else { "Downloads" }.into(),
-                        Color32::from_rgb(38, 138, 128),
-                        VecIcon::Download,
-                        Some("__dl__".into()),
-                    ),
-                ];
-                for pl in app.playlists.iter().take(4) {
-                    quick_items.push((
-                        pl.name.clone(),
-                        to_c32(scheme.primary_container),
-                        VecIcon::Library,
-                        Some(pl.id.clone()),
-                    ));
+                // EXACT 1:1 Desktop Home Feed (`view_home`): starts straight with
+                // "SON DİNLEMELERİNE GÖRE / Bugün senin için önerilenler" + Horizontal Album Shelf!
+                let mut wf_idx = 0usize;
+                waterfall_row(ui, app.waterfall_motion(wf_idx), veil_bg, clip, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(if is_tr {
+                                    "SON DİNLEMELERİNE GÖRE"
+                                } else {
+                                    "BASED ON YOUR LISTENING"
+                                })
+                                .size(10.5)
+                                .strong()
+                                .color(to_c32(scheme.on_surface_variant)),
+                            );
+                            ui.label(
+                                RichText::new(if is_tr {
+                                    "Bugün senin için önerilenler"
+                                } else {
+                                    "Made for you today"
+                                })
+                                .size(21.0)
+                                .strong()
+                                .color(to_c32(scheme.on_surface)),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if liquid_pill_button(
+                                ui,
+                                if is_tr { "Yenile" } else { "Refresh" },
+                                scheme,
+                                false,
+                                false,
+                                glass,
+                            )
+                            .clicked()
+                            {
+                                app.refresh_recommendations();
+                            }
+                        });
+                    });
+                });
+                wf_idx += 1;
+                ui.add_space(10.0);
+
+                let rec_list = if app.recommended.is_empty() {
+                    app.tracks.clone()
+                } else {
+                    app.recommended.clone()
+                };
+                waterfall_row(ui, app.waterfall_motion(wf_idx), veil_bg, clip, |ui| {
+                    if rec_list.is_empty() {
+                        ui.label(
+                            RichText::new(if is_tr {
+                                "Senin için müzikler hazırlanıyor..."
+                            } else {
+                                "Preparing picks for you..."
+                            })
+                            .size(13.0)
+                            .color(to_c32(scheme.on_surface_variant)),
+                        );
+                    } else {
+                        render_horizontal_album_shelf(app, ui, &rec_list, glass, "home_rec_shelf");
+                    }
+                });
+                wf_idx += 1;
+                ui.add_space(18.0);
+
+                // Section 2: "Beğenebileceğin yeni keşifler" horizontal shelf (exact Desktop Home!)
+                if !app.discover_tracks.is_empty() {
+                    let disc_list = app.discover_tracks.clone();
+                    waterfall_row(ui, app.waterfall_motion(wf_idx), veil_bg, clip, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(if is_tr {
+                                    "Beğenebileceğin yeni keşifler"
+                                } else {
+                                    "Fresh discoveries for you"
+                                })
+                                .size(20.0)
+                                .strong()
+                                .color(to_c32(scheme.on_surface)),
+                            );
+                            if is_tablet {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if liquid_pill_button(
+                                        ui,
+                                        if is_tr { "Tümünü Gör" } else { "See All" },
+                                        scheme,
+                                        false,
+                                        false,
+                                        glass,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.select_tab(MobileTab::Discover);
+                                    }
+                                });
+                            }
+                        });
+                    });
+                    wf_idx += 1;
+                    ui.add_space(10.0);
+
+                    waterfall_row(ui, app.waterfall_motion(wf_idx), veil_bg, clip, |ui| {
+                        render_horizontal_album_shelf(app, ui, &disc_list, glass, "home_disc_shelf");
+                    });
+                    wf_idx += 1;
+                    ui.add_space(18.0);
                 }
 
-                let cols_quick = if is_tablet { 3 } else { 2 };
-                for chunk in quick_items.chunks(cols_quick) {
-                    ui.columns(cols_quick, |cols| {
-                        for (i, (title, badge_col, ic, target)) in chunk.iter().enumerate() {
-                            let r = Frame::new()
-                                .fill(with_alpha(to_c32(scheme.surface_container_high), 0.88 - glass * 0.15))
-                                .corner_radius(CornerRadius::same(14))
-                                .inner_margin(Margin::same(6))
-                                .show(&mut cols[i], |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (br, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
-                                        ui.painter().rect_filled(br, CornerRadius::same(10), *badge_col);
-                                        draw_vec_icon(ui.painter(), br.center(), 19.0, *ic, Color32::WHITE);
-                                        ui.add_space(6.0);
+                // Section 3: "Hızlı Çalma Sırası" — EVERY row cascades individually in the Waterfall!
+                let quick_tracks: Vec<Track> = if !app.tracks.is_empty() {
+                    app.tracks.iter().take(20).cloned().collect()
+                } else {
+                    rec_list.iter().take(12).cloned().collect()
+                };
+                waterfall_row(ui, app.waterfall_motion(wf_idx), veil_bg, clip, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(if is_tr {
+                                "Hızlı Çalma Sırası"
+                            } else {
+                                "Quick Pick Queue"
+                            })
+                            .size(18.0)
+                            .strong()
+                            .color(to_c32(scheme.on_surface)),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    quick_tracks.len(),
+                                    if is_tr { "parça" } else { "tracks" }
+                                ))
+                                .size(12.0)
+                                .color(to_c32(scheme.on_surface_variant)),
+                            );
+                        });
+                    });
+                });
+                wf_idx += 1;
+                ui.add_space(8.0);
+
+                render_track_rows_waterfall(app, ui, &quick_tracks, glass, wf_idx, veil_bg, clip);
+            });
+        }
+
+        MobileTab::Discover => {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let clip = stage_clip.intersect(ui.clip_rect());
+                waterfall_row(ui, app.waterfall_motion(0), veil_bg, clip, |ui| {
+                    ui.label(
+                        RichText::new(if is_tr { "Keşfet" } else { "Discover" })
+                            .size(26.0)
+                            .strong()
+                            .color(to_c32(scheme.on_surface)),
+                    );
+                    ui.label(
+                        RichText::new(if is_tr {
+                            "YouTube Music üzerinden ruh haline göre yeni resmi şarkılar keşfet."
+                        } else {
+                            "Discover official songs by mood powered by YouTube Music."
+                        })
+                        .size(13.0)
+                        .color(to_c32(scheme.on_surface_variant)),
+                    );
+                });
+                ui.add_space(12.0);
+
+                // Horizontal scrollable category pills (exact Desktop Discover!)
+                waterfall_row(ui, app.waterfall_motion(1), veil_bg, clip, |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("discover_pills_h")
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (i, cat) in DISCOVER_CATEGORIES.iter().enumerate() {
+                                    let sel = app.discover_category_idx == i;
+                                    if liquid_pill_button(ui, cat.label, scheme, false, sel, glass)
+                                        .clicked()
+                                    {
+                                        app.load_discover_category(i);
+                                    }
+                                }
+                            });
+                        });
+                });
+                ui.add_space(12.0);
+
+                // Responsive Genre Browse Cards Grid (exact Desktop Discover!)
+                waterfall_row(ui, app.waterfall_motion(2), veil_bg, clip, |ui| {
+                    let g_cols = if ui.available_width() >= 680.0 { 5 } else { 2 };
+                    for chunk in DISCOVER_CATEGORIES.chunks(g_cols) {
+                        ui.columns(g_cols, |cols| {
+                            for (ci, cat) in chunk.iter().enumerate() {
+                                let idx = DISCOVER_CATEGORIES
+                                    .iter()
+                                    .position(|c| c.id == cat.id)
+                                    .unwrap_or(0);
+                                let sel = app.discover_category_idx == idx;
+                                let acc = hex_to_c32(cat.accent_hex);
+                                let r = Frame::new()
+                                    .fill(if sel {
+                                        to_c32(scheme.primary_container)
+                                    } else {
+                                        with_alpha(
+                                            to_c32(scheme.surface_container_high),
+                                            0.88 - glass * 0.16,
+                                        )
+                                    })
+                                    .corner_radius(CornerRadius::same(14))
+                                    .stroke(Stroke::new(
+                                        if sel { 1.6 } else { 1.0 },
+                                        if sel {
+                                            to_c32(scheme.primary)
+                                        } else {
+                                            with_alpha(Color32::WHITE, 0.10)
+                                        },
+                                    ))
+                                    .inner_margin(Margin::same(11))
+                                    .show(&mut cols[ci], |ui| {
+                                        let (bar_r, _) =
+                                            ui.allocate_exact_size(Vec2::new(26.0, 5.0), Sense::hover());
+                                        ui.painter().rect_filled(bar_r, CornerRadius::same(3), acc);
+                                        ui.add_space(5.0);
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(title)
+                                                RichText::new(cat.label)
                                                     .size(13.0)
                                                     .strong()
                                                     .color(to_c32(scheme.on_surface)),
                                             )
                                             .truncate(),
                                         );
-                                    });
-                                })
-                                .response
-                                .interact(Sense::click());
-                            if r.clicked()
-                                && let Some(t) = target
-                            {
-                                app.active_tab = MobileTab::Library;
-                                app.nav_pill_y.set_target(54.0);
-                                match t.as_str() {
-                                    "__liked__" => app.library_section = LibrarySection::Liked,
-                                    "__dl__" => app.library_section = LibrarySection::Downloads,
-                                    pid => {
-                                        app.library_section = LibrarySection::Playlists;
-                                        app.selected_playlist_id = Some(pid.to_string());
-                                    }
-                                }
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                }
-
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new(if is_tr {
-                        "Senin İçin Önerilenler"
-                    } else {
-                        "Recommended For You"
-                    })
-                    .size(19.0)
-                    .strong(),
-                );
-                ui.add_space(8.0);
-
-                // Desktop-Identical Square Album Cover Cards Grid!
-                let list = if app.recommended.is_empty() {
-                    app.tracks.clone()
-                } else {
-                    app.recommended.clone()
-                };
-                render_square_track_grid(app, ui, &list, glass, is_tablet);
-            });
-        }
-
-        MobileTab::Library => {
-            // Exact Desktop Top Icon-Only Rounded Square Strip (NO text clutter under tiles!)
-            ui.horizontal(|ui| {
-                let tiles: [(LibrarySection, VecIcon, Color32); 4] = [
-                    (LibrarySection::Playlists, VecIcon::Library, to_c32(scheme.primary_container)),
-                    (LibrarySection::Liked, VecIcon::Heart(true), Color32::from_rgb(196, 62, 118)),
-                    (LibrarySection::Downloads, VecIcon::Download, Color32::from_rgb(38, 138, 128)),
-                    (LibrarySection::Albums, VecIcon::Album, Color32::from_rgb(102, 74, 186)),
-                ];
-                for (sec, ic, col) in tiles {
-                    let sel = app.library_section == sec && app.selected_playlist_id.is_none();
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
-                    ui.painter().rect_filled(r, CornerRadius::same(14), col);
-                    if sel {
-                        ui.painter().rect_stroke(
-                            r,
-                            CornerRadius::same(14),
-                            Stroke::new(2.2, to_c32(scheme.primary)),
-                            StrokeKind::Outside,
-                        );
-                    }
-                    draw_vec_icon(ui.painter(), r.center(), 21.0, ic, Color32::WHITE);
-                    if resp.clicked() {
-                        app.library_section = sec;
-                        app.selected_playlist_id = None;
-                    }
-                    ui.add_space(6.0);
-                }
-
-                // Custom & Blend playlist square tiles right beside them!
-                let pls = app.playlists.clone();
-                for pl in pls.iter().take(6) {
-                    let sel = app.selected_playlist_id.as_deref() == Some(pl.id.as_str());
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
-                    let first_tex = pl
-                        .track_ids
-                        .first()
-                        .and_then(|tid| app.cover_textures.get(tid));
-                    draw_rounded_cover(ui, r, first_tex, scheme, 14.0);
-                    if sel {
-                        ui.painter().rect_stroke(
-                            r,
-                            CornerRadius::same(14),
-                            Stroke::new(2.2, to_c32(scheme.primary)),
-                            StrokeKind::Outside,
-                        );
-                    }
-                    if resp.clicked() {
-                        app.library_section = LibrarySection::Playlists;
-                        app.selected_playlist_id = Some(pl.id.clone());
-                    }
-                    ui.add_space(6.0);
-                }
-            });
-            ui.add_space(12.0);
-
-            egui::ScrollArea::vertical().show(ui, |ui| match app.library_section {
-                LibrarySection::Playlists => {
-                    if let Some(pid) = app.selected_playlist_id.clone()
-                        && let Some(pl) = app.playlists.iter().find(|p| p.id == pid).cloned()
-                    {
-                        let trs: Vec<Track> = pl
-                            .track_ids
-                            .iter()
-                            .filter_map(|id| app.tracks.iter().find(|t| &t.id == id).cloned())
-                            .collect();
-                        render_playlist_hero(app, ui, &pl.name, &pl.description, &trs, glass);
-                        ui.add_space(10.0);
-                        render_track_rows(app, ui, &trs, glass);
-                    } else {
-                        let trs = app.tracks.clone();
-                        render_playlist_hero(
-                            app,
-                            ui,
-                            if is_tr { "Tüm Kitaplık" } else { "All Library" },
-                            &format!("{} {}", trs.len(), if is_tr { "parça" } else { "tracks" }),
-                            &trs,
-                            glass,
-                        );
-                        ui.add_space(10.0);
-                        render_track_rows(app, ui, &trs, glass);
-                    }
-                }
-                LibrarySection::Liked => {
-                    let trs: Vec<Track> = app
-                        .liked_ids
-                        .iter()
-                        .filter_map(|id| app.tracks.iter().find(|t| &t.id == id).cloned())
-                        .collect();
-                    render_playlist_hero(
-                        app,
-                        ui,
-                        if is_tr { "Beğenilen Şarkılar" } else { "Liked Songs" },
-                        &format!("{} {}", trs.len(), if is_tr { "beğenilen parça" } else { "liked tracks" }),
-                        &trs,
-                        glass,
-                    );
-                    ui.add_space(10.0);
-                    render_track_rows(app, ui, &trs, glass);
-                }
-                LibrarySection::Downloads => {
-                    let trs: Vec<Track> = app
-                        .tracks
-                        .iter()
-                        .filter(|t| t.is_downloaded)
-                        .cloned()
-                        .collect();
-                    render_playlist_hero(
-                        app,
-                        ui,
-                        if is_tr { "İndirilenler" } else { "Downloads" },
-                        &format!("{} {}", trs.len(), if is_tr { "çevrimdışı parça" } else { "offline tracks" }),
-                        &trs,
-                        glass,
-                    );
-                    ui.add_space(10.0);
-                    render_track_rows(app, ui, &trs, glass);
-                }
-                LibrarySection::Albums => {
-                    ui.label(
-                        RichText::new(if is_tr { "Albümler" } else { "Albums" })
-                            .size(19.0)
-                            .strong(),
-                    );
-                    ui.add_space(8.0);
-                    // Full-Width Responsive Multi-Column Albums Grid (identical to Desktop v1.3.0!)
-                    let mut albums: Vec<(String, String, String)> = Vec::new();
-                    for t in &app.tracks {
-                        if !t.album.is_empty() && !albums.iter().any(|(a, _, _)| a == &t.album) {
-                            albums.push((t.album.clone(), t.artist.clone(), t.id.clone()));
-                        }
-                    }
-                    let cols = ((ui.available_width() / 168.0).floor() as usize).clamp(2, 6);
-                    for chunk in albums.chunks(cols) {
-                        ui.columns(cols, |c| {
-                            for (i, (alb, art, rep_id)) in chunk.iter().enumerate() {
-                                let card_resp = Frame::new()
-                                    .fill(with_alpha(to_c32(scheme.surface_container_high), 0.84 - glass * 0.16))
-                                    .corner_radius(CornerRadius::same(16))
-                                    .inner_margin(Margin::same(10))
-                                    .show(&mut c[i], |ui| {
-                                        let side = ui.available_width().clamp(90.0, 175.0);
-                                        let (r, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-                                        draw_rounded_cover(
-                                            ui,
-                                            r,
-                                            app.cover_textures.get(rep_id),
-                                            scheme,
-                                            12.0,
-                                        );
-                                        ui.add_space(6.0);
-                                        ui.add(egui::Label::new(RichText::new(alb).size(13.0).strong()).truncate());
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(art)
-                                                    .size(11.5)
+                                                RichText::new(cat.provider.display_name())
+                                                    .size(11.0)
                                                     .color(to_c32(scheme.on_surface_variant)),
                                             )
                                             .truncate(),
@@ -1898,43 +1898,271 @@ fn render_shared_center_content(
                                     })
                                     .response
                                     .interact(Sense::click());
-                                if card_resp.clicked()
-                                    && let Some(first) = app.tracks.iter().find(|t| &t.album == alb).cloned()
-                                {
-                                    let q: Vec<Track> = app
-                                        .tracks
-                                        .iter()
-                                        .filter(|t| &t.album == alb)
-                                        .cloned()
-                                        .collect();
-                                    app.play_track(first, Some(q));
+                                if r.clicked() {
+                                    app.load_discover_category(idx);
                                 }
                             }
                         });
                         ui.add_space(8.0);
+                    }
+                });
+                ui.add_space(10.0);
+
+                if !app.discover_tracks.is_empty() {
+                    let list = app.discover_tracks.clone();
+                    waterfall_row(ui, app.waterfall_motion(3), veil_bg, clip, |ui| {
+                        render_horizontal_album_shelf(app, ui, &list, glass, "discover_shelf");
+                    });
+                    ui.add_space(12.0);
+                    render_track_rows_waterfall(app, ui, &list, glass, 4, veil_bg, clip);
+                }
+            });
+        }
+
+        MobileTab::Library => {
+            // Exact Desktop Top Icon-Only Rounded Square Strip + right-aligned "+ Oluştur" button!
+            waterfall_row(ui, app.waterfall_motion(0), veil_bg, stage_clip, |ui| {
+                ui.horizontal(|ui| {
+                    let tiles: [(LibrarySection, VecIcon, Color32); 4] = [
+                        (LibrarySection::Playlists, VecIcon::Library, to_c32(scheme.primary_container)),
+                        (LibrarySection::Liked, VecIcon::Heart(true), Color32::from_rgb(196, 62, 118)),
+                        (LibrarySection::Downloads, VecIcon::Download, Color32::from_rgb(38, 138, 128)),
+                        (LibrarySection::Albums, VecIcon::Album, Color32::from_rgb(102, 74, 186)),
+                    ];
+                    for (sec, ic, col) in tiles {
+                        let sel = app.library_section == sec && app.selected_playlist_id.is_none();
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                        ui.painter().rect_filled(r, CornerRadius::same(14), col);
+                        if sel {
+                            ui.painter().rect_stroke(
+                                r,
+                                CornerRadius::same(14),
+                                Stroke::new(2.2, to_c32(scheme.primary)),
+                                StrokeKind::Outside,
+                            );
+                        }
+                        draw_vec_icon(ui.painter(), r.center(), 21.0, ic, Color32::WHITE);
+                        if resp.clicked() {
+                            app.library_section = sec;
+                            app.selected_playlist_id = None;
+                        }
+                        ui.add_space(6.0);
+                    }
+
+                    // Custom & Blend playlist square tiles right beside them!
+                    let pls = app.playlists.clone();
+                    for pl in pls.iter().take(6) {
+                        let sel = app.selected_playlist_id.as_deref() == Some(pl.id.as_str());
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                        let first_tex = pl
+                            .track_ids
+                            .first()
+                            .and_then(|tid| app.cover_textures.get(tid));
+                        draw_rounded_cover(ui, r, first_tex, scheme, 14.0);
+                        if sel {
+                            ui.painter().rect_stroke(
+                                r,
+                                CornerRadius::same(14),
+                                Stroke::new(2.2, to_c32(scheme.primary)),
+                                StrokeKind::Outside,
+                            );
+                        }
+                        if resp.clicked() {
+                            app.library_section = LibrarySection::Playlists;
+                            app.selected_playlist_id = Some(pl.id.clone());
+                        }
+                        ui.add_space(6.0);
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if liquid_pill_button(
+                            ui,
+                            if is_tr { "+ Oluştur" } else { "+ Create" },
+                            scheme,
+                            false,
+                            false,
+                            glass,
+                        )
+                        .clicked()
+                        {
+                            app.create_pl_open = true;
+                        }
+                    });
+                });
+            });
+            ui.add_space(12.0);
+
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let clip = stage_clip.intersect(ui.clip_rect());
+                match app.library_section {
+                    LibrarySection::Playlists => {
+                        if let Some(pid) = app.selected_playlist_id.clone()
+                            && let Some(pl) = app.playlists.iter().find(|p| p.id == pid).cloned()
+                        {
+                            let trs: Vec<Track> = pl
+                                .track_ids
+                                .iter()
+                                .filter_map(|id| app.tracks.iter().find(|t| &t.id == id).cloned())
+                                .collect();
+                            waterfall_row(ui, app.waterfall_motion(1), veil_bg, clip, |ui| {
+                                render_playlist_hero(app, ui, &pl.name, &pl.description, &trs, glass);
+                            });
+                            ui.add_space(10.0);
+                            render_track_rows_waterfall(app, ui, &trs, glass, 2, veil_bg, clip);
+                        } else {
+                            let trs = app.tracks.clone();
+                            waterfall_row(ui, app.waterfall_motion(1), veil_bg, clip, |ui| {
+                                render_playlist_hero(
+                                    app,
+                                    ui,
+                                    if is_tr { "Tüm Kitaplık" } else { "All Library" },
+                                    &format!("{} {}", trs.len(), if is_tr { "parça" } else { "tracks" }),
+                                    &trs,
+                                    glass,
+                                );
+                            });
+                            ui.add_space(10.0);
+                            render_track_rows_waterfall(app, ui, &trs, glass, 2, veil_bg, clip);
+                        }
+                    }
+                    LibrarySection::Liked => {
+                        let trs: Vec<Track> = app
+                            .liked_ids
+                            .iter()
+                            .filter_map(|id| app.tracks.iter().find(|t| &t.id == id).cloned())
+                            .collect();
+                        waterfall_row(ui, app.waterfall_motion(1), veil_bg, clip, |ui| {
+                            render_playlist_hero(
+                                app,
+                                ui,
+                                if is_tr { "Beğenilen Şarkılar" } else { "Liked Songs" },
+                                &format!("{} {}", trs.len(), if is_tr { "beğenilen parça" } else { "liked tracks" }),
+                                &trs,
+                                glass,
+                            );
+                        });
+                        ui.add_space(10.0);
+                        render_track_rows_waterfall(app, ui, &trs, glass, 2, veil_bg, clip);
+                    }
+                    LibrarySection::Downloads => {
+                        let trs: Vec<Track> = app
+                            .tracks
+                            .iter()
+                            .filter(|t| t.is_downloaded)
+                            .cloned()
+                            .collect();
+                        waterfall_row(ui, app.waterfall_motion(1), veil_bg, clip, |ui| {
+                            render_playlist_hero(
+                                app,
+                                ui,
+                                if is_tr { "İndirilenler" } else { "Downloads" },
+                                &format!("{} {}", trs.len(), if is_tr { "çevrimdışı parça" } else { "offline tracks" }),
+                                &trs,
+                                glass,
+                            );
+                        });
+                        ui.add_space(10.0);
+                        render_track_rows_waterfall(app, ui, &trs, glass, 2, veil_bg, clip);
+                    }
+                    LibrarySection::Albums => {
+                        waterfall_row(ui, app.waterfall_motion(1), veil_bg, clip, |ui| {
+                            ui.label(
+                                RichText::new(if is_tr { "Albümler" } else { "Albums" })
+                                    .size(19.0)
+                                    .strong(),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        // Full-Width Responsive Multi-Column Albums Grid (identical to Desktop v1.3.0!)
+                        let mut albums: Vec<(String, String, String)> = Vec::new();
+                        for t in &app.tracks {
+                            if !t.album.is_empty() && !albums.iter().any(|(a, _, _)| a == &t.album) {
+                                albums.push((t.album.clone(), t.artist.clone(), t.id.clone()));
+                            }
+                        }
+                        let cols = ((ui.available_width() / 168.0).floor() as usize).clamp(2, 6);
+                        for (row_i, chunk) in albums.chunks(cols).enumerate() {
+                            waterfall_row(ui, app.waterfall_motion(2 + row_i), veil_bg, clip, |ui| {
+                                ui.columns(cols, |c| {
+                                    for (i, (alb, art, rep_id)) in chunk.iter().enumerate() {
+                                        let card_resp = Frame::new()
+                                            .fill(with_alpha(
+                                                to_c32(scheme.surface_container_high),
+                                                0.84 - glass * 0.16,
+                                            ))
+                                            .corner_radius(CornerRadius::same(16))
+                                            .inner_margin(Margin::same(10))
+                                            .show(&mut c[i], |ui| {
+                                                let side = ui.available_width().clamp(90.0, 175.0);
+                                                let (r, _) =
+                                                    ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+                                                draw_rounded_cover(
+                                                    ui,
+                                                    r,
+                                                    app.cover_textures.get(rep_id),
+                                                    scheme,
+                                                    12.0,
+                                                );
+                                                ui.add_space(6.0);
+                                                ui.add(
+                                                    egui::Label::new(RichText::new(alb).size(13.0).strong())
+                                                        .truncate(),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(art)
+                                                            .size(11.5)
+                                                            .color(to_c32(scheme.on_surface_variant)),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            })
+                                            .response
+                                            .interact(Sense::click());
+                                        if card_resp.clicked()
+                                            && let Some(first) =
+                                                app.tracks.iter().find(|t| &t.album == alb).cloned()
+                                        {
+                                            let q: Vec<Track> = app
+                                                .tracks
+                                                .iter()
+                                                .filter(|t| &t.album == alb)
+                                                .cloned()
+                                                .collect();
+                                            app.play_track(first, Some(q));
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                        }
                     }
                 }
             });
         }
 
         MobileTab::Appearance => {
-            // Exact 4 Appearance Sub-Tabs as Desktop!
-            ui.horizontal_wrapped(|ui| {
-                for (idx, lbl) in [
-                    (0, if is_tr { "Stil & Yüzey" } else { "Style & Surface" }),
-                    (1, if is_tr { "Renkler (20 + Özel)" } else { "Colors (20 + Custom)" }),
-                    (2, if is_tr { "Arka Plan & Hareketli Blur" } else { "Background & Blur" }),
-                    (3, if is_tr { "Yazı Tipi" } else { "Fonts" }),
-                ] {
-                    if liquid_pill_button(ui, lbl, scheme, false, app.appearance_subtab == idx, glass)
-                        .clicked()
-                    {
-                        app.appearance_subtab = idx;
+            // Exact 4 Appearance Sub-Tabs as Desktop + Waterfall cascade!
+            waterfall_row(ui, app.waterfall_motion(0), veil_bg, stage_clip, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, lbl) in [
+                        (0, if is_tr { "Stil & Yüzey" } else { "Style & Surface" }),
+                        (1, if is_tr { "Renkler (20 + Özel)" } else { "Colors (20 + Custom)" }),
+                        (2, if is_tr { "Arka Plan & Hareketli Blur" } else { "Background & Blur" }),
+                        (3, if is_tr { "Yazı Tipi" } else { "Fonts" }),
+                    ] {
+                        if liquid_pill_button(ui, lbl, scheme, false, app.appearance_subtab == idx, glass)
+                            .clicked()
+                        {
+                            app.appearance_subtab = idx;
+                        }
                     }
-                }
+                });
             });
             ui.add_space(12.0);
-            egui::ScrollArea::vertical().show(ui, |ui| match app.appearance_subtab {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let clip = stage_clip.intersect(ui.clip_rect());
+                waterfall_row(ui, app.waterfall_motion(1), veil_bg, clip, |ui| match app.appearance_subtab {
                 0 => {
                     // Visual Theme Preview Cards (Material, Liquid Glass, Extra Dark OLED, Sakura, Manga)
                     let styles = [
@@ -2086,28 +2314,33 @@ fn render_shared_center_content(
                         }),
                     );
                 }
+                });
             });
         }
 
         MobileTab::Settings => {
-            // Exact 5 Settings Sub-Tabs (NO AI Smart Mix in Settings!)
-            ui.horizontal_wrapped(|ui| {
-                for (idx, lbl) in [
-                    (0, if is_tr { "Ekolayzır" } else { "Equalizer" }),
-                    (1, if is_tr { "Platformlar" } else { "Platforms" }),
-                    (2, if is_tr { "Sözler" } else { "Lyrics" }),
-                    (3, if is_tr { "Performans" } else { "Performance" }),
-                    (4, if is_tr { "Dil & Diğer" } else { "Language" }),
-                ] {
-                    if liquid_pill_button(ui, lbl, scheme, false, app.settings_subtab == idx, glass)
-                        .clicked()
-                    {
-                        app.settings_subtab = idx;
+            // Exact 5 Settings Sub-Tabs (NO AI Smart Mix in Settings!) + Waterfall cascade!
+            waterfall_row(ui, app.waterfall_motion(0), veil_bg, stage_clip, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, lbl) in [
+                        (0, if is_tr { "Ekolayzır" } else { "Equalizer" }),
+                        (1, if is_tr { "Platformlar" } else { "Platforms" }),
+                        (2, if is_tr { "Sözler" } else { "Lyrics" }),
+                        (3, if is_tr { "Performans" } else { "Performance" }),
+                        (4, if is_tr { "Dil & Diğer" } else { "Language" }),
+                    ] {
+                        if liquid_pill_button(ui, lbl, scheme, false, app.settings_subtab == idx, glass)
+                            .clicked()
+                        {
+                            app.settings_subtab = idx;
+                        }
                     }
-                }
+                });
             });
             ui.add_space(12.0);
-            egui::ScrollArea::vertical().show(ui, |ui| match app.settings_subtab {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let clip = stage_clip.intersect(ui.clip_rect());
+                waterfall_row(ui, app.waterfall_motion(1), veil_bg, clip, |ui| match app.settings_subtab {
                 0 => {
                     // Live 5-Band Studio Mastering EQ Visualizer Bars (identical to Desktop v1.3.0!)
                     Frame::new()
@@ -2246,6 +2479,7 @@ fn render_shared_center_content(
                         }
                     });
                 }
+                });
             });
         }
     }
@@ -2279,65 +2513,6 @@ fn draw_rounded_cover(
             FontId::new(rect.height() * 0.42, FontFamily::Name("Brand".into())),
             to_c32(scheme.on_primary_container),
         );
-    }
-}
-
-fn render_square_track_grid(
-    app: &mut LumifyMobileApp,
-    ui: &mut Ui,
-    list: &[Track],
-    glass: f32,
-    is_tablet: bool,
-) {
-    let scheme = app.active_scheme;
-    let cols = if is_tablet {
-        ((ui.available_width() / 168.0).floor() as usize).clamp(3, 5)
-    } else {
-        2
-    };
-    for chunk in list.chunks(cols) {
-        ui.columns(cols, |c| {
-            for (i, tr) in chunk.iter().enumerate() {
-                let playing = app.current_track().is_some_and(|x| x.id == tr.id);
-                let resp = Frame::new()
-                    .fill(if playing {
-                        to_c32(scheme.primary_container)
-                    } else {
-                        with_alpha(to_c32(scheme.surface_container_high), 0.86 - glass * 0.16)
-                    })
-                    .corner_radius(CornerRadius::same(18))
-                    .inner_margin(Margin::same(10))
-                    .show(&mut c[i], |ui| {
-                        let side = ui.available_width().clamp(96.0, 180.0);
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-                        draw_rounded_cover(ui, r, app.cover_textures.get(&tr.id), scheme, 12.0);
-                        ui.add_space(7.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&tr.title)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(to_c32(scheme.on_surface)),
-                            )
-                            .truncate(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&tr.artist)
-                                    .size(11.5)
-                                    .color(to_c32(scheme.on_surface_variant)),
-                            )
-                            .truncate(),
-                        );
-                    })
-                    .response
-                    .interact(Sense::click());
-                if resp.clicked() {
-                    app.play_track(tr.clone(), Some(list.to_vec()));
-                }
-            }
-        });
-        ui.add_space(8.0);
     }
 }
 
@@ -2379,96 +2554,345 @@ fn render_playlist_hero(
         });
 }
 
-fn render_track_rows(app: &mut LumifyMobileApp, ui: &mut Ui, list: &[Track], glass: f32) {
+/// Exact Desktop Horizontal Album Shelf (`148x148` rounded cover + title + artist, touch-draggable!).
+fn render_horizontal_album_shelf(
+    app: &mut LumifyMobileApp,
+    ui: &mut Ui,
+    list: &[Track],
+    glass: f32,
+    id_salt: &str,
+) {
     let scheme = app.active_scheme;
-    for tr in list {
-        let is_playing = app.current_track().is_some_and(|c| c.id == tr.id);
-        let row_bg = if is_playing {
-            to_c32(scheme.primary_container)
-        } else {
-            with_alpha(to_c32(scheme.surface_container), 0.88 - glass * 0.15)
-        };
-        let resp = Frame::new()
-            .fill(row_bg)
-            .corner_radius(CornerRadius::same(15))
-            .inner_margin(Margin::symmetric(10, 7))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (cov_r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                    draw_rounded_cover(ui, cov_r, app.cover_textures.get(&tr.id), scheme, 10.0);
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 90.0).max(90.0));
-                        ui.add(
+    egui::ScrollArea::horizontal()
+        .id_salt(id_salt)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for tr in list.iter().take(12) {
+                    let playing = app.current_track().is_some_and(|x| x.id == tr.id);
+                    let resp = Frame::new()
+                        .fill(if playing {
+                            to_c32(scheme.primary_container)
+                        } else {
+                            with_alpha(to_c32(scheme.surface_container_high), 0.86 - glass * 0.16)
+                        })
+                        .corner_radius(CornerRadius::same(16))
+                        .stroke(Stroke::new(
+                            if playing { 1.4 } else { 1.0 },
+                            if playing {
+                                to_c32(scheme.primary)
+                            } else {
+                                with_alpha(Color32::WHITE, 0.08 + glass * 0.10)
+                            },
+                        ))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(148.0);
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(148.0), Sense::hover());
+                            draw_rounded_cover(ui, r, app.cover_textures.get(&tr.id), scheme, 12.0);
+                            ui.add_space(7.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&tr.title)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(if playing {
+                                            to_c32(scheme.primary)
+                                        } else {
+                                            to_c32(scheme.on_surface)
+                                        }),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&tr.artist)
+                                        .size(11.5)
+                                        .color(to_c32(scheme.on_surface_variant)),
+                                )
+                                .truncate(),
+                            );
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if resp.clicked() {
+                        app.play_track(tr.clone(), Some(list.to_vec()));
+                    }
+                    ui.add_space(10.0);
+                }
+            });
+        });
+}
+
+fn render_track_rows_waterfall(
+    app: &mut LumifyMobileApp,
+    ui: &mut Ui,
+    list: &[Track],
+    glass: f32,
+    start_wf_idx: usize,
+    veil_bg: Color32,
+    clip: Rect,
+) {
+    let scheme = app.active_scheme;
+    for (idx, tr) in list.iter().enumerate() {
+        let motion = app.waterfall_motion(start_wf_idx + idx);
+        waterfall_row(ui, motion, veil_bg, clip, |ui| {
+            let is_playing = app.current_track().is_some_and(|c| c.id == tr.id);
+            let row_bg = if is_playing {
+                to_c32(scheme.primary_container)
+            } else {
+                with_alpha(to_c32(scheme.surface_container), 0.88 - glass * 0.15)
+            };
+            let resp = Frame::new()
+                .fill(row_bg)
+                .corner_radius(CornerRadius::same(15))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            Vec2::new(22.0, 44.0),
                             egui::Label::new(
-                                RichText::new(&tr.title)
-                                    .size(13.5)
+                                RichText::new(format!("{}", idx + 1))
+                                    .size(12.0)
                                     .strong()
-                                    .color(to_c32(scheme.on_surface)),
-                            )
-                            .truncate(),
+                                    .color(if is_playing {
+                                        to_c32(scheme.primary)
+                                    } else {
+                                        to_c32(scheme.on_surface_variant)
+                                    }),
+                            ),
                         );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&tr.artist)
-                                    .size(11.5)
+                        let (cov_r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                        draw_rounded_cover(ui, cov_r, app.cover_textures.get(&tr.id), scheme, 10.0);
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - 108.0).max(90.0));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&tr.title)
+                                        .size(13.5)
+                                        .strong()
+                                        .color(if is_playing {
+                                            to_c32(scheme.primary)
+                                        } else {
+                                            to_c32(scheme.on_surface)
+                                        }),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&tr.artist)
+                                        .size(11.5)
+                                        .color(to_c32(scheme.on_surface_variant)),
+                                )
+                                .truncate(),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let liked = app.liked_ids.contains(&tr.id);
+                            if ghost_vec_button(ui, VecIcon::Heart(liked), 30.0, 15.0, scheme, liked)
+                                .clicked()
+                            {
+                                app.toggle_like(tr);
+                            }
+                            ui.label(
+                                RichText::new(fmt_ms(tr.duration_ms))
+                                    .size(11.0)
                                     .color(to_c32(scheme.on_surface_variant)),
-                            )
-                            .truncate(),
-                        );
+                            );
+                        });
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let liked = app.liked_ids.contains(&tr.id);
-                        if ghost_vec_button(ui, VecIcon::Heart(liked), 30.0, 15.0, scheme, liked)
-                            .clicked()
-                        {
-                            app.toggle_like(tr);
-                        }
-                        ui.label(
-                            RichText::new(fmt_ms(tr.duration_ms))
-                                .size(11.0)
-                                .color(to_c32(scheme.on_surface_variant)),
-                        );
-                    });
-                });
-            })
-            .response
-            .interact(Sense::click());
-        if resp.clicked() {
-            app.play_track(tr.clone(), Some(list.to_vec()));
-        }
+                })
+                .response
+                .interact(Sense::click());
+            if resp.clicked() {
+                app.play_track(tr.clone(), Some(list.to_vec()));
+            }
+        });
         ui.add_space(5.0);
     }
 }
 
 // ===========================================================================
-// 6. MODALS: Clean Profile (Monochrome Google/Discord), Jam & Blend, Lumiya
+// 6. FROSTED BLURRED MODALS — EXACT 1:1 DESKTOP CLONE (Zero ugly egui::Window!)
 // ===========================================================================
 
 fn render_profile_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f32) {
     let scheme = app.active_scheme;
-    egui::Window::new(app.l("Lumify Profil & Senkron", "Lumify Profile & Sync"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.set_min_width(310.0);
-            ui.label(app.l("Görünen İsim", "Display Name"));
-            ui.text_edit_singleline(&mut app.profile_display_input);
-            ui.label(app.l("Kullanıcı Adı (@handle)", "Username (@handle)"));
-            ui.text_edit_singleline(&mut app.profile_username_input);
+    let fade = app.profile_fade.value.clamp(0.0, 1.0);
+    let btex = app
+        .current_track()
+        .and_then(|t| app.blur_textures.get(&t.id))
+        .cloned();
+    let is_tr = app.is_tr();
+    let is_dark =
+        app.theme_cfg.color_mode == ColorMode::Dark || app.theme_cfg.style == ThemeStyle::ExtraDark;
+
+    let closed_bg = frosted_modal_shell(
+        ctx,
+        "lumify_profile_modal",
+        fade,
+        btex.as_ref(),
+        scheme,
+        500.0,
+        |ui| {
+            // Exact Desktop Header: Eyebrow + Big Display Name + top-right circular Close button
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(if is_tr {
+                            "LUMIFY PROFİL & SENKRON"
+                        } else {
+                            "LUMIFY PROFILE & SYNC"
+                        })
+                        .size(10.5)
+                        .strong()
+                        .color(to_c32(scheme.primary)),
+                    );
+                    let heading = if !app.settings.profile.display_name.is_empty() {
+                        app.settings.profile.display_name.as_str()
+                    } else if is_tr {
+                        "Lumify Hesabın"
+                    } else {
+                        "Your Lumify Profile"
+                    };
+                    ui.label(
+                        RichText::new(heading)
+                            .size(22.0)
+                            .strong()
+                            .color(to_c32(scheme.on_surface)),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                    if liquid_vec_button(ui, VecIcon::Close, 32.0, 14.0, scheme, false, false, glass)
+                        .clicked()
+                    {
+                        app.profile_modal_open = false;
+                    }
+                });
+            });
+            ui.add_space(12.0);
+
+            // Large 78px Circular Avatar + Subtitle (exact Desktop Profile layout!)
+            ui.horizontal(|ui| {
+                let (av_r, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+                let initial = app
+                    .settings
+                    .profile
+                    .display_name
+                    .chars()
+                    .next()
+                    .or_else(|| app.settings.profile.username.chars().next())
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "L".into());
+                ui.painter()
+                    .circle_filled(av_r.center(), 36.0, to_c32(scheme.primary_container));
+                ui.painter().text(
+                    av_r.center(),
+                    Align2::CENTER_CENTER,
+                    initial,
+                    FontId::new(30.0, FontFamily::Name("Brand".into())),
+                    to_c32(scheme.on_primary_container),
+                );
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(if is_tr {
+                            "PC ↔ Android senkron, Jam & Blend için."
+                        } else {
+                            "Used for PC ↔ Android sync, Jam & Blend."
+                        })
+                        .size(12.0)
+                        .color(to_c32(scheme.on_surface_variant)),
+                    );
+                    if app.settings.profile.signed_in {
+                        let prov = match app.settings.profile.auth_provider.as_deref() {
+                            Some("discord") => "Discord",
+                            Some("google") => "Google",
+                            _ => "Lumify Cloud",
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "● @{} · {prov} {}",
+                                app.settings.profile.username,
+                                if is_tr { "bağlı" } else { "connected" }
+                            ))
+                            .size(11.5)
+                            .strong()
+                            .color(to_c32(scheme.secondary)),
+                        );
+                    }
+                });
+            });
+            ui.add_space(12.0);
+
+            let input_w = ui.available_width();
+            ui.label(
+                RichText::new(if is_tr { "Görünen İsim" } else { "Display Name" })
+                    .size(12.0)
+                    .strong()
+                    .color(to_c32(scheme.on_surface_variant)),
+            );
+            ui.add_space(3.0);
+            styled_text_input(
+                ui,
+                &mut app.profile_display_input,
+                if is_tr { "Örn: Kawaii" } else { "e.g. Kawaii" },
+                scheme,
+                glass,
+                input_w,
+            );
             ui.add_space(8.0);
 
+            ui.label(
+                RichText::new(if is_tr {
+                    "Kullanıcı Adı (@kullaniciadi — 3–24 karakter)"
+                } else {
+                    "Username (@handle — 3–24 chars)"
+                })
+                .size(12.0)
+                .strong()
+                .color(to_c32(scheme.on_surface_variant)),
+            );
+            ui.add_space(3.0);
+            let u_resp = styled_text_input(
+                ui,
+                &mut app.profile_username_input,
+                "kawaii_erdem",
+                scheme,
+                glass,
+                input_w,
+            );
+            if u_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                app.save_profile();
+            }
+            ui.add_space(12.0);
+
+            // Exact Desktop Action Row: Primary "Profili Kaydet" on left, Monochrome Google & Discord on right!
             ui.horizontal_wrapped(|ui| {
-                if liquid_pill_button(ui, app.l("Kaydet", "Save"), scheme, true, false, glass)
-                    .clicked()
+                if liquid_pill_button(
+                    ui,
+                    if is_tr { "Profili Kaydet" } else { "Save Profile" },
+                    scheme,
+                    true,
+                    false,
+                    glass,
+                )
+                .clicked()
                 {
                     app.save_profile();
                 }
+                ui.add_space(6.0);
                 if app.settings.profile.signed_in {
                     if liquid_pill_button(
                         ui,
-                        app.l("Şimdi Eşitle", "Sync Now"),
+                        if app.cloud_sync_busy {
+                            if is_tr { "Eşitleniyor..." } else { "Syncing..." }
+                        } else if is_tr {
+                            "Şimdi Eşitle"
+                        } else {
+                            "Sync Now"
+                        },
                         scheme,
                         false,
                         false,
@@ -2480,7 +2904,7 @@ fn render_profile_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f
                     }
                     if liquid_pill_button(
                         ui,
-                        app.l("Çıkış Yap", "Sign Out"),
+                        if is_tr { "Çıkış Yap" } else { "Sign Out" },
                         scheme,
                         false,
                         false,
@@ -2491,12 +2915,21 @@ fn render_profile_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f
                         app.sign_out();
                     }
                 } else {
-                    let is_dark = app.theme_cfg.color_mode == ColorMode::Dark
-                        || app.theme_cfg.style == ThemeStyle::ExtraDark;
                     let g_tex = app.google_icon_tex.clone();
                     let d_tex = app.discord_icon_tex.clone();
-                    if liquid_brand_button(ui, g_tex.as_ref(), "Google", scheme, is_dark, glass)
-                        .clicked()
+                    if liquid_brand_button(
+                        ui,
+                        g_tex.as_ref(),
+                        if is_tr {
+                            "Google ile Giriş"
+                        } else {
+                            "Sign in with Google"
+                        },
+                        scheme,
+                        is_dark,
+                        glass,
+                    )
+                    .clicked()
                     {
                         app.start_mobile_oauth("google");
                     }
@@ -2507,68 +2940,177 @@ fn render_profile_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f
                     }
                 }
             });
-            ui.add_space(8.0);
-            if liquid_pill_button(ui, app.l("Kapat", "Close"), scheme, false, false, glass)
-                .clicked()
-            {
-                app.profile_modal_open = false;
-            }
+
             if let Some(msg) = &app.profile_status {
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 ui.label(RichText::new(msg).size(12.0).color(to_c32(scheme.primary)));
             }
-        });
+        },
+    );
+    if closed_bg {
+        app.profile_modal_open = false;
+    }
 }
 
 fn render_jam_blend_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f32) {
     let scheme = app.active_scheme;
-    egui::Window::new("Lumify Jam & Blend")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.set_min_width(310.0);
+    let fade = app.jam_fade.value.clamp(0.0, 1.0);
+    let btex = app
+        .current_track()
+        .and_then(|t| app.blur_textures.get(&t.id))
+        .cloned();
+    let is_tr = app.is_tr();
+
+    let closed_bg = frosted_modal_shell(
+        ctx,
+        "lumify_jam_blend_modal",
+        fade,
+        btex.as_ref(),
+        scheme,
+        520.0,
+        |ui| {
             ui.horizontal(|ui| {
-                if liquid_pill_button(ui, "Jam", scheme, false, app.jam_modal_tab == 0, glass)
-                    .clicked()
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("LUMIFY SOCIAL · LUMIFY:// LINK")
+                            .size(10.5)
+                            .strong()
+                            .color(to_c32(scheme.primary)),
+                    );
+                    let heading = if app.jam_modal_tab == 0 {
+                        if is_tr { "Canlı Jam Odası" } else { "Live Jam Session" }
+                    } else {
+                        "Lumify Blend"
+                    };
+                    ui.label(
+                        RichText::new(heading)
+                            .size(22.0)
+                            .strong()
+                            .color(to_c32(scheme.on_surface)),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                    if liquid_vec_button(ui, VecIcon::Close, 32.0, 14.0, scheme, false, false, glass)
+                        .clicked()
+                    {
+                        app.jam_modal_open = false;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                if liquid_pill_button(
+                    ui,
+                    if is_tr {
+                        "Jam · Birlikte Dinle"
+                    } else {
+                        "Jam · Listen Together"
+                    },
+                    scheme,
+                    false,
+                    app.jam_modal_tab == 0,
+                    glass,
+                )
+                .clicked()
                 {
                     app.jam_modal_tab = 0;
                 }
-                if liquid_pill_button(ui, "Blend", scheme, false, app.jam_modal_tab == 1, glass)
-                    .clicked()
+                if liquid_pill_button(
+                    ui,
+                    if is_tr {
+                        "Blend · Ortak Zevk"
+                    } else {
+                        "Blend · Shared Taste"
+                    },
+                    scheme,
+                    false,
+                    app.jam_modal_tab == 1,
+                    glass,
+                )
+                .clicked()
                 {
                     app.jam_modal_tab = 1;
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
+            let input_w = (ui.available_width() - 96.0).max(160.0);
             if app.jam_modal_tab == 0 {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Arkadaşlarınla aynı saniyede aynı şarkıyı dinle! Linke (lumify://jam/...) tıklayan herkes doğrudan bu odaya katılır."
+                    } else {
+                        "Listen to the exact same song together in real time! Anyone clicking your lumify://jam/... link joins instantly."
+                    })
+                    .size(12.0)
+                    .color(to_c32(scheme.on_surface_variant)),
+                );
+                ui.add_space(10.0);
+
                 if let Some(jam) = app.active_jam.clone() {
                     let link = jam.share_link();
-                    ui.label(RichText::new(&link).strong().color(to_c32(scheme.primary)));
-                    ui.horizontal(|ui| {
-                        if liquid_pill_button(
-                            ui,
-                            app.l("Linki Kopyala", "Copy Link"),
-                            scheme,
-                            true,
-                            false,
-                            glass,
-                        )
-                        .clicked()
-                        {
-                            ctx.copy_text(link);
-                        }
-                        if liquid_pill_button(ui, app.l("Ayrıl", "Leave"), scheme, false, false, glass)
-                            .clicked()
-                        {
-                            app.leave_jam();
-                        }
-                    });
+                    Frame::new()
+                        .fill(to_c32(scheme.surface_container))
+                        .corner_radius(CornerRadius::same(16))
+                        .inner_margin(Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("● {} kişi", jam.participant_count))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(to_c32(scheme.primary)),
+                            );
+                            ui.label(
+                                RichText::new(&link)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(to_c32(scheme.secondary)),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if liquid_pill_button(
+                                    ui,
+                                    if is_tr { "Linki Kopyala" } else { "Copy Link" },
+                                    scheme,
+                                    true,
+                                    false,
+                                    glass,
+                                )
+                                .clicked()
+                                {
+                                    ctx.copy_text(link);
+                                }
+                                if liquid_pill_button(
+                                    ui,
+                                    if app.is_jam_host {
+                                        if is_tr { "Jam'i Bitir" } else { "End Jam" }
+                                    } else if is_tr {
+                                        "Odadan Ayrıl"
+                                    } else {
+                                        "Leave Jam"
+                                    },
+                                    scheme,
+                                    false,
+                                    false,
+                                    glass,
+                                )
+                                .clicked()
+                                {
+                                    app.leave_jam();
+                                }
+                            });
+                        });
                 } else {
                     if liquid_pill_button(
                         ui,
-                        app.l("Jam Başlat", "Start Jam"),
+                        if app.jam_busy {
+                            if is_tr { "Açılıyor..." } else { "Starting..." }
+                        } else if is_tr {
+                            "Jam Başlat & Link Oluştur"
+                        } else {
+                            "Start Jam & Create Link"
+                        },
                         scheme,
                         true,
                         false,
@@ -2578,25 +3120,56 @@ fn render_jam_blend_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass:
                     {
                         app.start_jam();
                     }
-                    ui.add_space(6.0);
-                    ui.text_edit_singleline(&mut app.jam_input);
-                    if liquid_pill_button(
-                        ui,
-                        app.l("Jam'e Katıl", "Join Jam"),
-                        scheme,
-                        false,
-                        false,
-                        glass,
-                    )
-                    .clicked()
-                    {
-                        app.join_jam();
-                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let r = styled_text_input(
+                            ui,
+                            &mut app.jam_input,
+                            if is_tr {
+                                "lumify://jam/XXXX veya oda kodu..."
+                            } else {
+                                "Paste lumify://jam/XXXX or code..."
+                            },
+                            scheme,
+                            glass,
+                            input_w,
+                        );
+                        if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            || liquid_pill_button(
+                                ui,
+                                if is_tr { "Katıl" } else { "Join" },
+                                scheme,
+                                false,
+                                false,
+                                glass,
+                            )
+                            .clicked()
+                        {
+                            app.join_jam();
+                        }
+                    });
                 }
             } else {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Arkadaşınla müzik zevkini harmanla! Oluşan lumify://blend/... linkine basan kişiyle ortak çalma listeniz ve % müzik uyumunuz anında hazırlanır."
+                    } else {
+                        "Blend your music taste with a friend! Anyone opening your lumify://blend/... link gets an instant shared playlist & taste match %."
+                    })
+                    .size(12.0)
+                    .color(to_c32(scheme.on_surface_variant)),
+                );
+                ui.add_space(10.0);
+
                 if liquid_pill_button(
                     ui,
-                    app.l("Blend Linki Oluştur", "Create Blend"),
+                    if app.jam_busy {
+                        if is_tr { "Hazırlanıyor..." } else { "Creating..." }
+                    } else if is_tr {
+                        "Blend Linki Oluştur"
+                    } else {
+                        "Create Blend Link"
+                    },
                     scheme,
                     true,
                     false,
@@ -2606,70 +3179,198 @@ fn render_jam_blend_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass:
                 {
                     app.create_blend();
                 }
-                ui.add_space(6.0);
-                ui.text_edit_singleline(&mut app.blend_input);
-                if liquid_pill_button(
-                    ui,
-                    app.l("Blend'e Katıl", "Join Blend"),
-                    scheme,
-                    false,
-                    false,
-                    glass,
-                )
-                .clicked()
-                {
-                    app.join_blend();
-                }
-                if let Some(bl) = app.active_blend.clone() {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(format!("{} · %{}", bl.share_link(), bl.taste_match_pct))
-                            .strong()
-                            .color(to_c32(scheme.secondary)),
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let r = styled_text_input(
+                        ui,
+                        &mut app.blend_input,
+                        if is_tr {
+                            "lumify://blend/XXXX veya davet kodu..."
+                        } else {
+                            "Paste lumify://blend/XXXX or code..."
+                        },
+                        scheme,
+                        glass,
+                        input_w,
                     );
+                    if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        || liquid_pill_button(
+                            ui,
+                            if is_tr { "Birleştir" } else { "Blend" },
+                            scheme,
+                            false,
+                            false,
+                            glass,
+                        )
+                        .clicked()
+                    {
+                        app.join_blend();
+                    }
+                });
+                if let Some(bl) = app.active_blend.clone() {
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(to_c32(scheme.surface_container))
+                        .corner_radius(CornerRadius::same(16))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("{} · %{}", bl.share_link(), bl.taste_match_pct))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(to_c32(scheme.secondary)),
+                            );
+                        });
                 }
             }
 
             if let Some(msg) = &app.jam_status {
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 ui.label(RichText::new(msg).size(12.0).color(to_c32(scheme.primary)));
             }
-            ui.add_space(8.0);
-            if liquid_pill_button(ui, app.l("Kapat", "Close"), scheme, false, false, glass)
-                .clicked()
-            {
-                app.jam_modal_open = false;
-            }
-        });
+        },
+    );
+    if closed_bg {
+        app.jam_modal_open = false;
+    }
 }
 
-fn render_lumiya_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f32) {
+fn render_lumiya_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, _glass: f32) {
     let scheme = app.active_scheme;
-    egui::Window::new("Lumiya")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.set_min_width(280.0);
+    let fade = app.lumiya_fade.value.clamp(0.0, 1.0);
+    let btex = app
+        .current_track()
+        .and_then(|t| app.blur_textures.get(&t.id))
+        .cloned();
+    let is_tr = app.is_tr();
+
+    let closed_bg = frosted_modal_shell(
+        ctx,
+        "lumify_lumiya_modal",
+        fade,
+        btex.as_ref(),
+        scheme,
+        440.0,
+        |ui| {
             ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new("Lumiya")
-                        .font(FontId::new(30.0, FontFamily::Name("Brand".into())))
+                        .font(FontId::new(52.0, FontFamily::Name("Brand".into())))
                         .color(to_c32(scheme.primary)),
                 );
                 ui.label(
-                    RichText::new("by Lumi Studio · v1.4.0 (Android Pure Rust)")
+                    RichText::new("by Lumi Studio")
+                        .size(16.0)
+                        .color(to_c32(scheme.on_surface)),
+                );
+                ui.label(
+                    RichText::new("v1.4.0 · Pure Rust")
                         .size(12.0)
+                        .strong()
                         .color(to_c32(scheme.on_surface_variant)),
                 );
-                ui.add_space(10.0);
-                if liquid_pill_button(ui, app.l("Kapat", "Close"), scheme, true, false, glass)
-                    .clicked()
-                {
-                    app.lumiya_modal_open = false;
-                }
+                ui.add_space(12.0);
+                Frame::new()
+                    .fill(with_alpha(to_c32(scheme.surface_container), 0.78))
+                    .corner_radius(CornerRadius::same(16))
+                    .stroke(Stroke::new(1.0, with_alpha(Color32::WHITE, 0.14)))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(if is_tr { "Sürüm Notları (v1.4.0)" } else { "Release Notes (v1.4.0)" })
+                                .size(12.5)
+                                .strong()
+                                .color(to_c32(scheme.primary)),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(if is_tr {
+                                "• Tablet için birebir masaüstü Lumify arayüzü & Şelale geçişleri\n• Telefon için 4 sekmeli dokunmatik arayüz & dikey/yatay Tam Ekran Sözler\n• Canlı Jam & Blend (tıklanabilir lumify:// linkleri)\n• Google & Discord bulut senkronizasyonu (PC ↔ Android)"
+                            } else {
+                                "• 1:1 Desktop Lumify layout & Waterfall transitions on Tablet\n• 4-tab Phone UI & Portrait/Landscape Fullscreen Lyrics\n• Live Jam & Blend with clickable lumify:// links\n• Google & Discord cloud sync (PC ↔ Android)"
+                            })
+                            .size(12.0)
+                            .color(to_c32(scheme.on_surface)),
+                        );
+                    });
             });
-        });
+        },
+    );
+    if closed_bg {
+        app.lumiya_modal_open = false;
+    }
+}
+
+fn render_create_playlist_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, glass: f32) {
+    let scheme = app.active_scheme;
+    let fade = app.create_pl_fade.value.clamp(0.0, 1.0);
+    let btex = app
+        .current_track()
+        .and_then(|t| app.blur_textures.get(&t.id))
+        .cloned();
+    let is_tr = app.is_tr();
+
+    let closed_bg = frosted_modal_shell(
+        ctx,
+        "lumify_create_pl_modal",
+        fade,
+        btex.as_ref(),
+        scheme,
+        400.0,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Yeni Çalma Listesi Oluştur"
+                    } else {
+                        "Create New Playlist"
+                    })
+                    .size(18.0)
+                    .strong()
+                    .color(to_c32(scheme.on_surface)),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if liquid_vec_button(ui, VecIcon::Close, 30.0, 13.0, scheme, false, false, glass)
+                        .clicked()
+                    {
+                        app.create_pl_open = false;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            let w = ui.available_width();
+            let r = styled_text_input(
+                ui,
+                &mut app.create_pl_input,
+                if is_tr {
+                    "Çalma listesi adı..."
+                } else {
+                    "Playlist name..."
+                },
+                scheme,
+                glass,
+                w,
+            );
+            ui.add_space(12.0);
+            if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                || liquid_pill_button(
+                    ui,
+                    if is_tr { "Oluştur" } else { "Create" },
+                    scheme,
+                    true,
+                    false,
+                    glass,
+                )
+                .clicked()
+            {
+                app.create_playlist();
+            }
+        },
+    );
+    if closed_bg {
+        app.create_pl_open = false;
+    }
 }
 
 fn fmt_ms(ms: u64) -> String {

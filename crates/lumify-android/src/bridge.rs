@@ -14,6 +14,23 @@ static DEEPLINK_QUEUE: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static MEDIA_CMD_QUEUE: OnceLock<Mutex<Vec<MediaCommand>>> = OnceLock::new();
 static ANDROID_DATA_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
+#[cfg(target_os = "android")]
+static ANDROID_JNI_REFS: OnceLock<Mutex<Option<(usize, usize)>>> = OnceLock::new();
+
+/// Registers the latest live `JavaVM` and `LumifyActivity` global reference from `android_main(app)`.
+/// CRITICAL: `ndk_context::android_context().context()` holds `android.app.Application` in
+/// `android-activity 0.6`, NOT `LumifyActivity`! Using a Mutex allows updating cleanly if Android
+/// recreates the Activity inside the same process.
+#[cfg(target_os = "android")]
+pub fn set_android_activity(vm_ptr: *mut std::ffi::c_void, activity_ptr: *mut std::ffi::c_void) {
+    if !vm_ptr.is_null() && !activity_ptr.is_null() {
+        let cell = ANDROID_JNI_REFS.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = cell.lock() {
+            *guard = Some((vm_ptr as usize, activity_ptr as usize));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaCommand {
     Play,
@@ -121,20 +138,32 @@ mod android_jni {
     where
         F: FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> bool,
     {
-        let ctx = ndk_context::android_context();
-        let vm_ptr = ctx.vm();
-        let act_ptr = ctx.context();
+        let (vm_ptr, act_ptr) = ANDROID_JNI_REFS
+            .get()
+            .and_then(|m| m.lock().ok().and_then(|g| *g))
+            .map(|(vm, act)| (vm as *mut std::ffi::c_void, act as *mut std::ffi::c_void))
+            .unwrap_or_else(|| {
+                let ctx = ndk_context::android_context();
+                (ctx.vm(), ctx.context())
+            });
         if vm_ptr.is_null() || act_ptr.is_null() {
+            log::error!("Lumify JNI: vm_ptr or activity_ptr is null");
             return false;
         }
         let Ok(vm) = (unsafe { jni::JavaVM::from_raw(vm_ptr.cast()) }) else {
+            log::error!("Lumify JNI: JavaVM::from_raw failed");
             return false;
         };
         let Ok(mut env) = vm.attach_current_thread() else {
+            log::error!("Lumify JNI: attach_current_thread failed");
             return false;
         };
         let activity = unsafe { JObject::from_raw(act_ptr.cast()) };
         let ok = f(&mut env, &activity);
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+        }
         std::mem::forget(activity);
         ok
     }
@@ -144,13 +173,18 @@ mod android_jni {
             let Ok(jurl) = env.new_string(url) else {
                 return false;
             };
-            env.call_method(
+            match env.call_method(
                 act,
                 "openUrlInBrowser",
                 "(Ljava/lang/String;)V",
                 &[JValue::Object(&JObject::from(jurl))],
-            )
-            .is_ok()
+            ) {
+                Ok(_) => true,
+                Err(e) => {
+                    log::error!("Lumify JNI openUrlInBrowser failed: {e}");
+                    false
+                }
+            }
         })
     }
 
@@ -196,14 +230,14 @@ pub fn init_platform_hooks() {
     }
 }
 
-pub fn open_external_url(url: &str) {
+pub fn open_external_url(url: &str) -> bool {
     #[cfg(target_os = "android")]
     {
-        let _ = android_jni::open_browser(url);
+        android_jni::open_browser(url)
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = lumify_providers::open_url_in_browser(url);
+        lumify_providers::open_url_in_browser(url).is_ok()
     }
 }
 

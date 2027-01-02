@@ -676,6 +676,169 @@ pub fn draw_blur_morph_veil(
     );
 }
 
+/// Strictly-clipped Waterfall ("Şelale") wrapper replicating Desktop `WaterfallItem`:
+/// glides horizontally by `offset_x` and fades smoothly with a surface veil without EVER
+/// bleeding outside the center stage bounds!
+pub fn waterfall_row(
+    ui: &mut Ui,
+    motion: (f32, f32),
+    veil_bg: Color32,
+    clip_rect: Rect,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let (offset_x, opacity) = motion;
+    if offset_x.abs() < 0.5 && opacity > 0.985 {
+        add_contents(ui);
+        return;
+    }
+
+    let avail = ui.available_rect_before_wrap();
+    let shifted_max = Rect::from_min_size(
+        Pos2::new(avail.left() + offset_x, avail.top()),
+        Vec2::new(avail.width(), avail.height().max(400.0)),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(shifted_max)
+            .layout(*ui.layout()),
+    );
+    child.set_clip_rect(clip_rect);
+    add_contents(&mut child);
+    let used = child.min_rect();
+    let veil_a = (1.0 - opacity).clamp(0.0, 1.0);
+    if veil_a > 0.02 {
+        child.painter().rect_filled(
+            used.expand(3.0),
+            CornerRadius::same(14),
+            with_alpha(veil_bg, veil_a),
+        );
+    }
+    // Advance parent cursor vertically by exact consumed height (zero layout jump & zero click steal!)
+    ui.advance_cursor_after_rect(Rect::from_min_size(
+        avail.min,
+        Vec2::new(avail.width().max(1.0), used.height().max(1.0)),
+    ));
+}
+
+/// Exact Desktop frosted blurred full-screen modal backdrop + centered glass card (`ModalBlurProgram`).
+/// Returns `true` if the user clicked/tapped the blurred backdrop outside the card to close!
+pub fn frosted_modal_shell(
+    ctx: &egui::Context,
+    id_salt: &str,
+    fade: f32,
+    blurred_tex: Option<&TextureHandle>,
+    scheme: MaterialScheme,
+    card_width: f32,
+    add_contents: impl FnOnce(&mut Ui),
+) -> bool {
+    let f = fade.clamp(0.0, 1.0);
+    if f <= 0.015 {
+        return false;
+    }
+    let screen = ctx.content_rect();
+    let mut close_requested = false;
+
+    egui::Area::new(egui::Id::unique(id_salt))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            let bg_resp = ui.allocate_rect(screen, Sense::click());
+            let p = ui.painter();
+            if let Some(tex) = blurred_tex {
+                p.image(
+                    tex.id(),
+                    screen,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    with_alpha(Color32::WHITE, f * 0.45),
+                );
+            }
+            p.rect_filled(
+                screen,
+                CornerRadius::ZERO,
+                with_alpha(to_c32(scheme.background), f * 0.80),
+            );
+            // Soft radial primary aura matching Desktop ModalBlurProgram
+            p.circle_filled(
+                Pos2::new(screen.center().x, screen.top() + screen.height() * 0.38),
+                screen.width().min(screen.height()) * 0.45,
+                with_alpha(to_c32(scheme.primary), f * 0.11),
+            );
+
+            let w = card_width.min(screen.width() - 32.0).max(260.0);
+            let card_bg = with_alpha(to_c32(scheme.surface_container_high), 0.96 * f);
+            let card_rim = with_alpha(Color32::WHITE, 0.34 * f);
+            let shadow = egui::Shadow {
+                offset: [0, 16],
+                blur: 38,
+                spread: 0,
+                color: with_alpha(Color32::BLACK, 0.46 * f),
+            };
+
+            let card_area = egui::Area::new(egui::Id::unique(format!("{id_salt}_card")))
+                .order(egui::Order::Tooltip)
+                .interactable(true)
+                .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, (1.0 - f) * 18.0))
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(card_bg)
+                        .corner_radius(CornerRadius::same(26))
+                        .stroke(Stroke::new(1.3, card_rim))
+                        .shadow(shadow)
+                        .inner_margin(egui::Margin::symmetric(26, 22))
+                        .show(ui, |ui| {
+                            ui.set_width(w);
+                            add_contents(ui);
+                        });
+                });
+
+            if bg_resp.clicked()
+                && bg_resp
+                    .interact_pointer_pos()
+                    .is_some_and(|pos| !card_area.response.rect.contains(pos))
+            {
+                close_requested = true;
+            }
+        });
+
+    close_requested
+}
+
+/// Exact Desktop rounded-pill input field (used in Profile, Jam & Blend, and Create Playlist modals).
+pub fn styled_text_input(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    scheme: MaterialScheme,
+    glass: f32,
+    width: f32,
+) -> Response {
+    let mut out = None;
+    egui::Frame::new()
+        .fill(with_alpha(
+            to_c32(scheme.surface_container),
+            (0.92 - glass * 0.16).clamp(0.65, 0.98),
+        ))
+        .corner_radius(CornerRadius::same(14))
+        .stroke(Stroke::new(
+            1.0,
+            with_alpha(to_c32(scheme.outline_variant), 0.45),
+        ))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width((width - 24.0).max(120.0));
+            let resp = ui.add(
+                egui::TextEdit::singleline(value)
+                    .frame(egui::Frame::NONE)
+                    .hint_text(hint)
+                    .desired_width(ui.available_width()),
+            );
+            out = Some(resp);
+        });
+    out.expect("styled_text_input frame always executes")
+}
+
 /// Renders smooth, zero-snap Karaoke lyrics with active word glow, bouncing indicator dot,
 /// consistent `(ad-lib)` styling, optional translation, and tap-to-seek!
 pub fn draw_karaoke_lyrics_list(

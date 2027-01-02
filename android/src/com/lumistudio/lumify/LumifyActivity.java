@@ -8,6 +8,7 @@ import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.WindowManager;
 
 public class LumifyActivity extends NativeActivity {
@@ -139,11 +140,22 @@ public class LumifyActivity extends NativeActivity {
      */
     public void openUrlInBrowser(final String url) {
         runOnUiThread(() -> {
+            if (url == null || url.isEmpty()) {
+                return;
+            }
             try {
                 Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                i.addCategory(Intent.CATEGORY_BROWSABLE);
                 startActivity(i);
-            } catch (Throwable ignored) {
+            } catch (Throwable firstErr) {
+                Log.w("Lumify", "Direct browser launch failed, trying NEW_TASK chooser", firstErr);
+                try {
+                    Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(Intent.createChooser(fallback, "Lumify Sign-In"));
+                } catch (Throwable secondErr) {
+                    Log.e("Lumify", "Failed to open browser URL: " + url, secondErr);
+                }
             }
         });
     }

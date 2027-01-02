@@ -21,6 +21,15 @@
         android:name="android.hardware.screen.portrait"
         android:required="false" />
 
+    <!-- Android 11+ (API 30+) package visibility so OAuth browser intents always resolve -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:extractNativeLibs="true"

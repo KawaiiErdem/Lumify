@@ -8,6 +8,7 @@ use lumify_core::{RepeatMode, ShuffleMode};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VecIcon {
     Home,
+    Discover,
     Library,
     Appearance,
     Settings,
@@ -30,6 +31,7 @@ pub enum VecIcon {
     Translate,
     Plus,
     ChevronDown,
+    Refresh,
 }
 
 pub fn draw_vec_icon(
@@ -97,6 +99,11 @@ pub fn draw_vec_icon(
                 p(0.76, 0.44),
             ];
             painter.add(Shape::line(walls, st));
+        }
+        VecIcon::Discover => {
+            painter.circle_stroke(center, s * 0.37, st);
+            let needle = vec![p(0.66, 0.34), p(0.56, 0.56), p(0.34, 0.66), p(0.44, 0.44)];
+            painter.add(Shape::convex_polygon(needle, color, Stroke::NONE));
         }
         VecIcon::Library => {
             painter.line_segment([p(0.22, 0.20), p(0.22, 0.80)], st);
@@ -223,6 +230,18 @@ pub fn draw_vec_icon(
         VecIcon::Plus => {
             painter.line_segment([p(0.50, 0.22), p(0.50, 0.78)], st);
             painter.line_segment([p(0.22, 0.50), p(0.78, 0.50)], st);
+        }
+        VecIcon::Refresh => {
+            let mut arc = Vec::with_capacity(14);
+            for i in 0..14 {
+                let a = -0.5 + (i as f32 / 13.0) * 5.0;
+                arc.push(Pos2::new(
+                    center.x + a.cos() * s * 0.32,
+                    center.y + a.sin() * s * 0.32,
+                ));
+            }
+            painter.add(Shape::line(arc, st));
+            painter.add(Shape::line(vec![p(0.72, 0.18), p(0.80, 0.36), p(0.62, 0.38)], st));
         }
     }
 }
