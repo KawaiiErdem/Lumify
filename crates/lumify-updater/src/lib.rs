@@ -36,7 +36,87 @@ struct GithubAsset {
     size: Option<u64>,
 }
 
+/// Extracts the section for `tag` (e.g. `v1.2.0`) from `CHANGELOG.md`.
+fn extract_changelog_section(changelog: &str, tag: &str) -> String {
+    let header = format!("## {tag}");
+    let mut collecting = false;
+    let mut out = Vec::new();
+    for line in changelog.lines() {
+        let trimmed = line.trim();
+        if !collecting {
+            if trimmed == header || trimmed.starts_with(&format!("{header} ")) {
+                collecting = true;
+                out.push(line);
+            }
+        } else if trimmed.starts_with("## v") {
+            break;
+        } else {
+            out.push(line);
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
+/// Rate-limit-free fallback via `github.com/{repo}/releases/latest` redirect + raw `CHANGELOG.md`.
+async fn check_for_updates_web_fallback(
+    client: &reqwest::Client,
+    repo: &str,
+    current_version: &str,
+) -> Result<Option<ReleaseInfo>> {
+    let latest_url = format!("https://github.com/{repo}/releases/latest");
+    let resp = client.get(&latest_url).send().await?;
+    let final_url = resp.url().as_str().to_string();
+    let Some(tag_part) = final_url.rsplit("/tag/").next() else {
+        return Ok(None);
+    };
+    let tag_name = tag_part.split(['?', '#']).next().unwrap_or("").trim().to_string();
+    if tag_name.is_empty() || !tag_name.starts_with('v') {
+        return Ok(None);
+    }
+
+    let is_newer = is_version_newer(current_version, &tag_name);
+    let (asset_name, asset_url) = {
+        #[cfg(target_os = "windows")]
+        {
+            let name = format!("Lumify-Setup-{tag_name}.exe");
+            let url = format!("https://github.com/{repo}/releases/download/{tag_name}/{name}");
+            (Some(name), Some(url))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let name = "lumify-linux-x86_64.tar.gz".to_string();
+            let url = format!("https://github.com/{repo}/releases/download/{tag_name}/{name}");
+            (Some(name), Some(url))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            (None, None)
+        }
+    };
+
+    let changelog_url = format!("https://raw.githubusercontent.com/{repo}/{tag_name}/CHANGELOG.md");
+    let body = match client.get(&changelog_url).send().await {
+        Ok(r) if r.status().is_success() => {
+            let txt = r.text().await.unwrap_or_default();
+            extract_changelog_section(&txt, &tag_name)
+        }
+        _ => String::new(),
+    };
+
+    Ok(Some(ReleaseInfo {
+        name: format!("Lumify {tag_name}"),
+        tag_name,
+        body,
+        html_url: final_url,
+        asset_url,
+        asset_name,
+        asset_size: None,
+        is_newer,
+    }))
+}
+
 /// Checks GitHub Releases for a newer version than `current_version`.
+/// Automatically falls back to the rate-limit-free web redirect + raw CHANGELOG when `api.github.com` is rate-limited.
 pub async fn check_for_updates(
     github_repo: &str,
     current_version: &str,
@@ -52,29 +132,28 @@ pub async fn check_for_updates(
         .timeout(std::time::Duration::from_secs(12))
         .build()?;
 
-    let resp = client.get(url).send().await?;
-    if !resp.status().is_success() {
-        return Ok(None);
+    if let Ok(resp) = client.get(url).send().await
+        && resp.status().is_success()
+        && let Ok(release) = resp.json::<GithubRelease>().await
+    {
+        let is_newer = is_version_newer(current_version, &release.tag_name);
+        let (asset_url, asset_name, asset_size) = match select_platform_asset(&release.assets) {
+            Some(a) => (Some(a.browser_download_url.clone()), Some(a.name.clone()), a.size),
+            None => (None, None, None),
+        };
+        return Ok(Some(ReleaseInfo {
+            name: release.name.unwrap_or_else(|| release.tag_name.clone()),
+            tag_name: release.tag_name,
+            body: release.body.unwrap_or_default(),
+            html_url: release.html_url,
+            asset_url,
+            asset_name,
+            asset_size,
+            is_newer,
+        }));
     }
 
-    let release: GithubRelease = resp.json().await?;
-    let is_newer = is_version_newer(current_version, &release.tag_name);
-
-    let (asset_url, asset_name, asset_size) = match select_platform_asset(&release.assets) {
-        Some(a) => (Some(a.browser_download_url.clone()), Some(a.name.clone()), a.size),
-        None => (None, None, None),
-    };
-
-    Ok(Some(ReleaseInfo {
-        name: release.name.unwrap_or_else(|| release.tag_name.clone()),
-        tag_name: release.tag_name,
-        body: release.body.unwrap_or_default(),
-        html_url: release.html_url,
-        asset_url,
-        asset_name,
-        asset_size,
-        is_newer,
-    }))
+    check_for_updates_web_fallback(&client, repo, current_version).await
 }
 
 fn select_platform_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> {
