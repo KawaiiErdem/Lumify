@@ -1611,6 +1611,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 }
             }
             if app.current_track().is_some_and(|c| c.id == track_id) {
+                app.last_discord_key = (None, None, false);
                 app.active_cover_luma = image_average_luma(PathBuf::from(&cover_path).as_path());
                 if !app.is_lite_effective() {
                     app.wallpaper_version += 1;
@@ -1760,6 +1761,9 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.loading_album_id = None;
             match res {
                 Ok((alb_name, _cover_url, fetched)) => {
+                    if let Some(st) = app.store.as_mut() {
+                        let _ = st.upsert_tracks_preserving_local(&fetched);
+                    }
                     for tr in &fetched {
                         if !app.tracks.iter().any(|x| x.id == tr.id) {
                             app.tracks.push(tr.clone());
@@ -4064,18 +4068,26 @@ fn play_track_async(app: &mut LumifyApp, track: Track) -> Task<Message> {
 }
 
 fn play_track_async_no_history(app: &mut LumifyApp, mut track: Track) -> Task<Message> {
-    // Preserve hydrated local cover_path from SQLite library if caller passed a stale Track copy!
+    // Hydrate cached local cover_path from ANY in-memory list so playing directly from Search
+    // behaves identically to playing from an Album or Library!
     if track.cover_path.is_none() {
         track.cover_path = app
             .tracks
             .iter()
-            .find(|x| x.id == track.id)
+            .chain(app.search_results.iter())
+            .chain(app.recommended_tracks.iter())
+            .chain(app.discover_tracks.iter())
+            .chain(app.playback_queue.iter())
+            .find(|x| x.id == track.id && x.cover_path.is_some())
             .and_then(|x| x.cover_path.clone());
     }
     // Place track inside active playback_queue (without polluting SQLite library `app.tracks`!)
     let idx = if let Some(pos) = app.playback_queue.iter().position(|t| t.id == track.id) {
         if app.playback_queue[pos].cover_path.is_none() && track.cover_path.is_some() {
             app.playback_queue[pos].cover_path = track.cover_path.clone();
+        }
+        if app.playback_queue[pos].cover_url.is_none() && track.cover_url.is_some() {
+            app.playback_queue[pos].cover_url = track.cover_url.clone();
         }
         pos
     } else {
@@ -4129,6 +4141,9 @@ fn play_track_async_no_history(app: &mut LumifyApp, mut track: Track) -> Task<Me
     }
 
     let mut tasks = Vec::new();
+    if track.cover_path.is_none() && track.cover_url.is_some() {
+        tasks.push(spawn_cover_fetches(std::slice::from_ref(&track)));
+    }
 
     if track.source_uri == DEMO_SOUNDCHECK_URI {
         app.lyrics = parse_lrc(demo_soundcheck_lrc());

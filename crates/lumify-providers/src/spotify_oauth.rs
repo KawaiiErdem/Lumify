@@ -565,11 +565,24 @@ fn open_system_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
+        // CRITICAL: Never use `cmd /C start "" <url>` on Windows! `cmd.exe` splits unescaped `&`
+        // query separators in OAuth URLs, stripping `&redirect_to=...&code_challenge=...` and
+        // causing Supabase to fall back to `localhost:3000`. PowerShell single-quoted literals
+        // pass the full URL verbatim to Win32 ShellExecuteW with zero shell splitting!
+        let safe_url = url.replace('\'', "''");
+        let ps_cmd = format!("Start-Process -FilePath '{safe_url}'");
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps_cmd,
+            ])
             .creation_flags(0x0800_0000)
             .spawn()
-            .context("Sistem tarayıcısı açılamadı")?;
+            .context("Windows tarayıcısı açılamadı")?;
         return Ok(());
     }
     #[cfg(target_os = "macos")]
