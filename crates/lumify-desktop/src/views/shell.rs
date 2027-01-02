@@ -77,6 +77,10 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
         layers.push(view_easter_egg_modal(app));
     }
 
+    if app.update_modal_open || app.springs.update_modal_fade.value > 0.02 {
+        layers.push(view_update_modal(app));
+    }
+
     if app.playlist_picker_track.is_some() {
         layers.push(view_playlist_picker_modal(app));
     }
@@ -392,24 +396,24 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
             .update_progress
             .load(std::sync::atomic::Ordering::Relaxed);
         pl_col = pl_col.push(
-            container(
-                text(format!("{pct}%"))
-                    .size(11)
-                    .font(resolve_font_semibold(&cfg.font))
-                    .color(to_iced(scheme.on_primary)),
+            motion_button(
+                container(
+                    text(format!("{pct}%"))
+                        .size(11)
+                        .font(resolve_font_semibold(&cfg.font))
+                        .color(to_iced(scheme.on_primary)),
+                )
+                .width(Length::Fixed(40.0))
+                .height(Length::Fixed(40.0))
+                .center_x(Length::Fixed(40.0))
+                .center_y(Length::Fixed(40.0)),
+                scheme,
+                g,
             )
-            .width(Length::Fixed(40.0))
-            .height(Length::Fixed(40.0))
-            .center_x(Length::Fixed(40.0))
-            .center_y(Length::Fixed(40.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(to_iced(scheme.primary))),
-                border: Border {
-                    radius: 14.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
+            .variant(ButtonVariant::Primary)
+            .padding(0)
+            .radius(14.0)
+            .on_press(Message::OpenUpdateModal),
         );
     } else if app.latest_release.as_ref().is_some_and(|r| r.is_newer) {
         pl_col = pl_col.push(
@@ -423,7 +427,7 @@ fn view_left_rail(app: &LumifyApp) -> Element<'_, Message> {
             .radius(14.0)
             .morph_to(10.0)
             .intensity(cfg.animation_intensity)
-            .on_press(Message::StartInAppUpdate),
+            .on_press(Message::OpenUpdateModal),
         );
     }
     pl_col = pl_col.push(
@@ -1907,32 +1911,131 @@ fn view_playlist_picker_modal(app: &LumifyApp) -> Element<'_, Message> {
 // L Logo Easter Egg Modal ("Lumiya" / "by Lumi Studio" / "v0.1.0") — Frosted & Crisp!
 // ---------------------------------------------------------------------------
 
+fn format_release_notes_lines(raw: &str) -> Vec<(bool, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("---") || trimmed.starts_with("<!--") {
+            continue;
+        }
+        // Skip raw download links section in modal so release notes stay crisp & focused
+        let low = trimmed.to_lowercase();
+        if low.starts_with("### downloads") || low.starts_with("## downloads") {
+            break;
+        }
+        if let Some(h) = trimmed.strip_prefix("### ").or_else(|| trimmed.strip_prefix("## ")) {
+            let clean = h.replace("**", "").trim().to_string();
+            if !clean.is_empty() {
+                out.push((true, clean));
+            }
+        } else {
+            let clean = trimmed
+                .trim_start_matches("- ")
+                .trim_start_matches("* ")
+                .replace("**", "")
+                .replace('`', "")
+                .trim()
+                .to_string();
+            if !clean.is_empty() {
+                out.push((false, format!("• {clean}")));
+            }
+        }
+    }
+    out
+}
+
+fn current_version_notes(is_tr: bool) -> &'static str {
+    if is_tr {
+        "### v1.1.5 Yenilikler\n\
+         - Yeni blurlu Uygulama İçi Güncelleme penceresi ve sürüm notları görünümü\n\
+         - Lumiya (L logosu) penceresinde dahili sürüm notları\n\
+         - Kısık seste bile tam dinamik arka plan renk/efekt tepkisi\n\
+         - Spotify bağlı kullanıcılarda albüm + şarkı araması ve Albümler görünümü\n\
+         - Slowed / Sped Up ve normal şarkılar için geliştirilmiş söz senkronu\n\
+         - Linux atomik kendi kendini güncelleme (ETXTBSY düzeltmesi)"
+    } else {
+        "### v1.1.5 Highlights\n\
+         - Frosted GPU-blurred In-App Update modal with release notes\n\
+         - Built-in release notes inside the Lumiya (L logo) modal\n\
+         - Pre-volume audio reactivity so ambient visuals pulse even at low volume\n\
+         - Spotify album & track search plus dedicated Albums view\n\
+         - Improved synced lyrics matching for Slowed / Sped Up and standard tracks\n\
+         - Atomic Linux self-updater (fixes ETXTBSY during live updates)"
+    }
+}
+
 fn view_easter_egg_modal(app: &LumifyApp) -> Element<'_, Message> {
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let fade = app.springs.easter_fade.value.clamp(0.0, 1.0);
     let font = resolve_font(&cfg.font);
+    let font_bold = resolve_font_semibold(&cfg.font);
+    let is_tr = app.settings.language.starts_with("tr");
+
+    let raw_notes = app
+        .latest_release
+        .as_ref()
+        .filter(|r| !r.is_newer && !r.body.trim().is_empty())
+        .map(|r| r.body.as_str())
+        .unwrap_or_else(|| current_version_notes(is_tr));
+    let parsed_notes = format_release_notes_lines(raw_notes);
+
+    let mut notes_col = Column::new().spacing(5).width(Fill);
+    for (is_heading, line_txt) in parsed_notes.into_iter().take(18) {
+        notes_col = notes_col.push(
+            text(line_txt)
+                .size(if is_heading { 13 } else { 12 })
+                .font(if is_heading { font_bold } else { font })
+                .color(to_iced(if is_heading {
+                    scheme.primary.with_alpha(fade)
+                } else {
+                    scheme.on_surface.with_alpha(fade * 0.88)
+                })),
+        );
+    }
+
+    let notes_box = container(
+        smooth_vertical_scroll(notes_col.padding([8, 12]), app.theme_cfg.smooth_scrolling),
+    )
+    .width(Length::Fixed(420.0))
+    .height(Length::Fixed(160.0))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(to_iced(
+            scheme.surface_container.with_alpha(0.72 * fade),
+        ))),
+        border: Border {
+            color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.14 * fade),
+            width: 1.0,
+            radius: 16.0.into(),
+        },
+        ..Default::default()
+    });
 
     let card = container(
         column![
             text("Lumiya")
-                .size(66)
+                .size(62)
                 .font(lumify_brand_font())
                 .color(to_iced(scheme.primary.with_alpha(fade))),
             text("by Lumi Studio")
-                .size(18)
+                .size(17)
                 .font(lumi_studio_font())
                 .color(to_iced(scheme.on_surface.with_alpha(fade * 0.94))),
-            Space::new().height(Length::Fixed(10.0)),
             text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                .size(11)
-                .font(font)
-                .color(to_iced(scheme.on_surface_variant.with_alpha(fade * 0.78))),
+                .size(12)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface_variant.with_alpha(fade * 0.82))),
+            Space::new().height(Length::Fixed(10.0)),
+            text(app.l("Sürüm Notları", "Release Notes"))
+                .size(12)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface_variant.with_alpha(fade * 0.85))),
+            notes_box,
         ]
-        .spacing(4)
+        .spacing(5)
         .align_x(Alignment::Center),
     )
-    .padding([36, 68])
+    .padding([30, 44])
     .style(move |_| container::Style {
         text_color: Some(to_iced(scheme.on_surface)),
         background: Some(Background::Color(to_iced(
@@ -1956,15 +2059,14 @@ fn view_easter_egg_modal(app: &LumifyApp) -> Element<'_, Message> {
     });
 
     let positioned = column![
-        Space::new().height(Length::FillPortion(3)),
+        Space::new().height(Length::FillPortion(2)),
         container(card).center_x(Fill),
-        Space::new().height(Length::FillPortion(5)),
+        Space::new().height(Length::FillPortion(3)),
     ]
     .width(Fill)
     .height(Fill);
 
     if !is_lite_renderer() && !app.is_lite_effective() {
-        // TRUE 24-tap GPU Gaussian optical blur of the actual live Lumify screen behind the Lumiya card!
         let blur_layer = shader(ModalBlurProgram {
             fade,
             surface_color: scheme.background,
@@ -1994,6 +2096,285 @@ fn view_easter_egg_modal(app: &LumifyApp) -> Element<'_, Message> {
                 }),
         )
         .on_press(Message::CloseEasterEgg)
+        .into()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Frosted GPU-Blurred In-App Update Modal (Release Notes + Download & Install)
+// ---------------------------------------------------------------------------
+
+fn view_update_modal(app: &LumifyApp) -> Element<'_, Message> {
+    let scheme = app.active_scheme;
+    let cfg = &app.theme_cfg;
+    let g = effective_glass(app);
+    let fade = app.springs.update_modal_fade.value.clamp(0.0, 1.0);
+    let font = resolve_font(&cfg.font);
+    let font_bold = resolve_font_semibold(&cfg.font);
+
+    let (tag_label, body_raw) = match app.latest_release.as_ref() {
+        Some(rel) => (rel.tag_name.clone(), rel.body.as_str()),
+        None => (format!("v{}", env!("CARGO_PKG_VERSION")), ""),
+    };
+
+    let parsed = format_release_notes_lines(body_raw);
+    let mut notes_col = Column::new().spacing(6).width(Fill);
+    if parsed.is_empty() {
+        notes_col = notes_col.push(
+            text(app.l(
+                "Bu sürümde yeni özellikler, hata düzeltmeleri ve performans iyileştirmeleri yer alıyor.",
+                "This release includes new features, bug fixes, and performance improvements.",
+            ))
+            .size(13)
+            .font(font)
+            .color(to_iced(scheme.on_surface.with_alpha(fade * 0.90))),
+        );
+    } else {
+        for (is_heading, line_txt) in parsed {
+            notes_col = notes_col.push(
+                text(line_txt)
+                    .size(if is_heading { 14 } else { 13 })
+                    .font(if is_heading { font_bold } else { font })
+                    .color(to_iced(if is_heading {
+                        scheme.primary.with_alpha(fade)
+                    } else {
+                        scheme.on_surface.with_alpha(fade * 0.92)
+                    })),
+            );
+        }
+    }
+
+    let notes_panel = container(
+        smooth_vertical_scroll(notes_col.padding([12, 14]), app.theme_cfg.smooth_scrolling),
+    )
+    .width(Fill)
+    .height(Length::Fixed(240.0))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(to_iced(
+            scheme.surface_container.with_alpha(0.76 * fade),
+        ))),
+        border: Border {
+            color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.14 * fade),
+            width: 1.0,
+            radius: 18.0.into(),
+        },
+        ..Default::default()
+    });
+
+    let footer: Element<'_, Message> = if app.updating_in_progress {
+        let pct = app
+            .update_progress
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .min(100);
+        let fill_w = (pct as f32 / 100.0).clamp(0.03, 1.0);
+        let bar = container(
+            row![
+                container(Space::new().width(Fill).height(Length::Fixed(8.0)))
+                    .width(Length::FillPortion((fill_w * 1000.0) as u16))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(to_iced(scheme.primary))),
+                        border: Border {
+                            radius: 999.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                Space::new().width(Length::FillPortion(((1.0 - fill_w) * 1000.0).max(1.0) as u16)),
+            ]
+            .width(Fill)
+            .height(Length::Fixed(8.0)),
+        )
+        .width(Fill)
+        .height(Length::Fixed(8.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(to_iced(scheme.surface_container_highest))),
+            border: Border {
+                radius: 999.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        column![
+            row![
+                text(
+                    app.update_status_text
+                        .as_deref()
+                        .unwrap_or_else(|| app.l("Güncelleme indiriliyor...", "Downloading update..."))
+                )
+                .size(13)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface))
+                .width(Fill),
+                text(format!("{pct}%"))
+                    .size(13)
+                    .font(font_bold)
+                    .color(to_iced(scheme.primary)),
+            ]
+            .align_y(Alignment::Center),
+            bar,
+        ]
+        .spacing(8)
+        .width(Fill)
+        .into()
+    } else {
+        let mut foot = Column::new().spacing(8).width(Fill);
+        if let Some(status_txt) = &app.update_status_text
+            && !status_txt.is_empty()
+        {
+            foot = foot.push(
+                text(status_txt)
+                    .size(12)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+            );
+        }
+        foot = foot.push(
+            row![
+                motion_button(
+                    text(app.l("Daha Sonra", "Later"))
+                        .size(13)
+                        .font(font_bold),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Ghost { selected: false })
+                .padding([10, 18])
+                .radius(999.0)
+                .on_press(Message::CloseUpdateModal),
+                Space::new().width(Fill),
+                motion_button(
+                    row![
+                        icon_canvas(IconKind::Download(false), 16.0, scheme.on_primary),
+                        text(app.l("Şimdi İndir ve Kur", "Download & Install Now"))
+                            .size(13)
+                            .font(font_bold),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Primary)
+                .padding([10, 22])
+                .radius(999.0)
+                .intensity(cfg.animation_intensity)
+                .on_press(Message::StartInAppUpdate),
+            ]
+            .align_y(Alignment::Center)
+            .width(Fill),
+        );
+        foot.into()
+    };
+
+    let card = container(
+        column![
+            row![
+                column![
+                    text(app.l("YENİ GÜNCELLEME HAZIR", "UPDATE AVAILABLE"))
+                        .size(10)
+                        .font(font_bold)
+                        .color(to_iced(scheme.primary.with_alpha(fade))),
+                    text(format!("Lumify {tag_label}"))
+                        .size(26)
+                        .font(lumify_brand_font())
+                        .color(to_iced(scheme.on_surface.with_alpha(fade))),
+                    text(format!(
+                        "{}: v{} → {tag_label}",
+                        app.l("Mevcut sürüm", "Current version"),
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .size(11)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant.with_alpha(fade * 0.85))),
+                ]
+                .spacing(2)
+                .width(Fill),
+                motion_button(
+                    icon_canvas(IconKind::Close, 14.0, scheme.on_surface),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Surface { selected: false })
+                .padding(8)
+                .radius(999.0)
+                .on_press(Message::CloseUpdateModal),
+            ]
+            .align_y(Alignment::Start),
+            Space::new().height(Length::Fixed(6.0)),
+            text(app.l("Sürüm Notları", "Release Notes"))
+                .size(12)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface_variant.with_alpha(fade * 0.90))),
+            notes_panel,
+            Space::new().height(Length::Fixed(6.0)),
+            footer,
+        ]
+        .spacing(8)
+        .width(Length::Fixed(520.0)),
+    )
+    .padding([24, 28])
+    .style(move |_| container::Style {
+        text_color: Some(to_iced(scheme.on_surface)),
+        background: Some(Background::Color(to_iced(
+            scheme.surface_container_high.with_alpha(0.95 * fade),
+        ))),
+        border: Border {
+            color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.34 * fade),
+            width: 1.3,
+            radius: 26.0.into(),
+        },
+        shadow: if is_lite_renderer() {
+            iced::Shadow::default()
+        } else {
+            iced::Shadow {
+                color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.45 * fade),
+                offset: iced::Vector::new(0.0, 16.0),
+                blur_radius: 40.0,
+            }
+        },
+        snap: false,
+    });
+
+    // Swallow clicks inside the card so clicking inside doesn't close the modal!
+    let card_shield = mouse_area(card).on_press(Message::NoOp);
+    let positioned = column![
+        Space::new().height(Length::FillPortion(2)),
+        container(card_shield).center_x(Fill),
+        Space::new().height(Length::FillPortion(3)),
+    ]
+    .width(Fill)
+    .height(Fill);
+
+    if !is_lite_renderer() && !app.is_lite_effective() {
+        let blur_layer = shader(ModalBlurProgram {
+            fade,
+            surface_color: scheme.background,
+            primary_color: scheme.primary,
+            secondary_color: scheme.secondary,
+            snapshot: app
+                .easter_blur_texture
+                .clone()
+                .or_else(|| app.active_cover_texture.clone()),
+        })
+        .width(Fill)
+        .height(Fill);
+
+        mouse_area(stack![blur_layer, positioned].width(Fill).height(Fill))
+            .on_press(Message::CloseUpdateModal)
+            .into()
+    } else {
+        mouse_area(
+            container(positioned)
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(to_iced(
+                        scheme.background.with_alpha(0.88 * fade),
+                    ))),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::CloseUpdateModal)
         .into()
     }
 }

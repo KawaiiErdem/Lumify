@@ -479,6 +479,7 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         logo_clicks: 0,
         last_logo_click: None,
         easter_egg_open: false,
+        update_modal_open: false,
         easter_blur_texture: None,
         window_size: (1340.0, 840.0),
         audio,
@@ -2465,6 +2466,23 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::OpenUpdateModal => {
+            app.update_modal_open = true;
+            app.springs.update_modal_fade.set_target(1.0);
+            if !app.is_lite_effective() {
+                return window::latest().then(|opt| match opt {
+                    Some(id) => window::screenshot(id).map(Message::EasterBackdropCaptured),
+                    None => Task::none(),
+                });
+            }
+            Task::none()
+        }
+        Message::CloseUpdateModal => {
+            app.update_modal_open = false;
+            app.springs.update_modal_fade.set_target(0.0);
+            Task::none()
+        }
+        Message::NoOp => Task::none(),
         Message::StartInAppUpdate => {
             if app.updating_in_progress {
                 return Task::none();

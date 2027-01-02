@@ -119,6 +119,9 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
+      - name: Checkout repository for changelog
+        uses: actions/checkout@v4
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -128,18 +131,36 @@ jobs:
       - name: List downloaded artifacts
         run: find artifacts -maxdepth 3 -ls
 
+      - name: Extract release notes for tag
+        id: notes
+        run: |
+          TAG="${{ github.ref_name }}"
+          python3 - "$TAG" <<'PY' > release_notes.md
+          import re, sys, pathlib
+          tag = sys.argv[1]
+          p = pathlib.Path("CHANGELOG.md")
+          section = ""
+          if p.is_file():
+              text = p.read_text(encoding="utf-8")
+              m = re.search(rf"(?ms)^##\s+{re.escape(tag)}\b.*?(?=^##\s+v|\Z)", text)
+              if m:
+                  section = m.group(0).strip()
+          if section:
+              print(section)
+          else:
+              print(f"## Lumify {tag}\n\n- New features, stability improvements, and bug fixes.")
+          print("\n### Downloads")
+          print(f"- **Windows Installer (Recommended):** `Lumify-Setup-{tag}.exe` — Start Menu & Desktop shortcut, embedded icon, clean uninstaller, no admin required.")
+          print("- **Windows Zip:** `lumify-windows-x86_64.zip` — contains `Lumify.exe`, `LumifySetup.exe`, and `data/`.")
+          print("- **Linux (`x86_64`):** `lumify-linux-x86_64.tar.gz` — contains `lumify`, `install.sh`, `uninstall.sh`, and `data/`.")
+          PY
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: Lumify ${{ github.ref_name }}
           generate_release_notes: true
-          body: |
-            ## Lumify ${{ github.ref_name }}
-
-            ### Downloads
-            - **Windows Installer (Recommended):** `Lumify-Setup-${{ github.ref_name }}.exe` — Start Menu & Desktop shortcut, embedded icon, clean uninstaller, no admin required.
-            - **Windows Zip:** `lumify-windows-x86_64.zip` — contains `Lumify.exe`, `LumifySetup.exe`, and `data/` (helpers & assets tucked cleanly inside `data/`).
-            - **Linux (`x86_64`):** `lumify-linux-x86_64.tar.gz` — contains `lumify`, `install.sh`, `uninstall.sh`, and `data/`.
+          body_path: release_notes.md
           files: |
             artifacts/release-out/Lumify-Setup-*.exe
             artifacts/Lumify-Setup-*.exe

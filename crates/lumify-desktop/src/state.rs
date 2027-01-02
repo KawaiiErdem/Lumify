@@ -302,6 +302,9 @@ pub enum Message {
     CheckForUpdates,
     UpdateCheckFinished(Result<Option<ReleaseInfo>, String>),
     StartInAppUpdate,
+    OpenUpdateModal,
+    CloseUpdateModal,
+    NoOp,
     UpdateInstallFinished(Result<Option<PathBuf>, String>),
     ClearNotice,
 
@@ -337,6 +340,7 @@ pub struct SpringBank {
     pub nav_pill_y: Spring,
     pub logo_angle: Spring,
     pub easter_fade: Spring,
+    pub update_modal_fade: Spring,
     pub lyrics_scroll: Spring,
     pub onboarding_fade: Spring,
     pub studio_fade: Spring,
@@ -357,6 +361,7 @@ impl SpringBank {
             nav_pill_y: Spring::new(0.0, SpringConfig::BOUNCY),
             logo_angle: Spring::new(0.0, SpringConfig::FLUID),
             easter_fade: Spring::new(0.0, SpringConfig::FLUID),
+            update_modal_fade: Spring::new(0.0, SpringConfig::FLUID),
             lyrics_scroll: Spring::new(0.0, SpringConfig::GENTLE),
             onboarding_fade: Spring::new(1.0, SpringConfig::GENTLE),
             studio_fade: Spring::new(1.0, SpringConfig::GENTLE),
@@ -384,6 +389,7 @@ impl SpringBank {
             || !self.nav_pill_y.is_settled()
             || !self.logo_angle.is_settled()
             || !self.easter_fade.is_settled()
+            || !self.update_modal_fade.is_settled()
             || !self.lyrics_scroll.is_settled()
             || !self.onboarding_fade.is_settled()
             || !self.studio_fade.is_settled()
@@ -402,6 +408,7 @@ impl SpringBank {
         self.nav_pill_y.step(dt, intensity);
         self.logo_angle.step(dt, intensity);
         self.easter_fade.step(dt, intensity);
+        self.update_modal_fade.step(dt, intensity);
         self.lyrics_scroll.step(dt, intensity);
         self.onboarding_fade.step(dt, intensity);
         self.studio_fade.step(dt, intensity);
@@ -434,6 +441,7 @@ pub struct LumifyApp {
     pub logo_clicks: u8,
     pub last_logo_click: Option<Instant>,
     pub easter_egg_open: bool,
+    pub update_modal_open: bool,
     pub easter_blur_texture: Option<WallpaperTexture>,
 
     pub window_size: (f32, f32),
