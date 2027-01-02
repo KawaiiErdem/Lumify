@@ -1,6 +1,26 @@
 use anyhow::Result;
 use lumify_core::{SyncedLyricLine, WordTiming};
 
+fn http_client_builder() -> reqwest::ClientBuilder {
+    #[cfg(target_os = "android")]
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder_with_provider(
+            std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("rustls protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        return reqwest::Client::builder().use_preconfigured_tls(tls);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        reqwest::Client::builder()
+    }
+}
+
 /// Parses standard & Enhanced LRC (`[mm:ss.xx] <mm:ss.xx>word ...`) preserving real per-word timestamps!
 pub fn parse_lrc(input: &str) -> Vec<SyncedLyricLine> {
     let mut lines = Vec::new();
@@ -795,7 +815,7 @@ pub async fn fetch_lrclib(
     album_name: &str,
     duration_secs: u64,
 ) -> Result<Vec<SyncedLyricLine>> {
-    let client = reqwest::Client::builder()
+    let client = http_client_builder()
         .user_agent("Lumify/0.1.0 (https://github.com/KawaiiErdem/lumify)")
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
@@ -1114,7 +1134,7 @@ pub async fn fetch_better_lyrics(
     if title.is_empty() || artist.is_empty() {
         return None;
     }
-    let client = reqwest::Client::builder()
+    let client = http_client_builder()
         .user_agent("Lumify/1.3.0 (https://github.com/KawaiiErdem/Lumify)")
         .timeout(std::time::Duration::from_secs(4))
         .build()
@@ -1190,7 +1210,7 @@ pub async fn fetch_netease_lyrics(
     } else {
         format!("{artist} {title}")
     };
-    let client = reqwest::Client::builder()
+    let client = http_client_builder()
         .user_agent("Mozilla/5.0")
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -1327,7 +1347,7 @@ pub async fn translate_lyrics(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let client = reqwest::Client::builder()
+    let client = http_client_builder()
         .user_agent("Lumify/0.1.0")
         .timeout(std::time::Duration::from_secs(12))
         .build()?;

@@ -1,8 +1,20 @@
+pub mod android_stream;
+pub mod jam_blend;
 pub mod spotify_oauth;
 pub mod supabase_sync;
 
 use std::path::{Path, PathBuf};
 
+pub use android_stream::{
+    extract_youtube_video_id, resolve_and_cache_audio_pure_rust, resolve_innertube_audio_url,
+};
+pub use jam_blend::{
+    BlendSession, JamSession, compute_blend, create_blend_session, create_jam_session,
+    delete_jam_session, generate_invite_code, join_blend_session, join_jam_session,
+    poll_jam_session, update_jam_state,
+};
+#[cfg(target_os = "android")]
+pub use spotify_oauth::register_android_browser_opener;
 pub use spotify_oauth::{
     SPOTIFY_REDIRECT_URI, SpotifyApiAlbum, SpotifyApiTrack, SpotifyAuthSession,
     authenticate_spotify_pkce, fetch_spotify_album_tracks_api, fetch_spotify_playlist_api,
@@ -10,11 +22,12 @@ pub use spotify_oauth::{
 };
 pub use supabase_sync::{
     CloudSyncPayload, DEFAULT_SUPABASE_PUBLISHABLE_KEY, DEFAULT_SUPABASE_URL, MAX_AVATAR_BYTES,
-    SUPABASE_REDIRECT_URI, SupabaseAuthResult, SyncedTrackMeta, authenticate_supabase_oauth,
-    build_supabase_oauth_url, download_and_stage_remote_avatar, effective_supabase_config,
-    ensure_fresh_session, merge_sync_payload, pull_cloud_sync_state, push_cloud_sync_state,
-    sign_out_supabase, upload_profile_avatar, upsert_cloud_profile, validate_and_stage_avatar,
-    validate_username,
+    SUPABASE_MOBILE_REDIRECT_URI, SUPABASE_REDIRECT_URI, SupabaseAuthResult, SyncedTrackMeta,
+    authenticate_supabase_oauth, build_supabase_oauth_url, complete_mobile_pkce_oauth,
+    download_and_stage_remote_avatar, effective_supabase_config, ensure_fresh_session,
+    merge_sync_payload, pull_cloud_sync_state, push_cloud_sync_state, sign_out_supabase,
+    start_mobile_pkce_oauth, upload_profile_avatar, upsert_cloud_profile,
+    validate_and_stage_avatar, validate_username,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -26,6 +39,29 @@ use tracing::{debug, info};
 use walkdir::WalkDir;
 
 pub const DEMO_TRACK_ID: &str = "lumify:demo-soundcheck";
+
+/// Returns a `reqwest::ClientBuilder` with pure-Rust Mozilla WebPKI root certificates on Android
+/// (avoids `rustls-platform-verifier` JVM AAR init requirement on NativeActivity) and default OS
+/// verification on Linux/Windows.
+pub fn http_client_builder() -> reqwest::ClientBuilder {
+    #[cfg(target_os = "android")]
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder_with_provider(
+            std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("rustls protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        return reqwest::Client::builder().use_preconfigured_tls(tls);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        reqwest::Client::builder()
+    }
+}
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "opus", "aac"];
 
@@ -206,7 +242,7 @@ pub async fn fetch_spotify_playlist_tracks(
     }
 
     let embed_url = format!("https://open.spotify.com/embed/playlist/{playlist_id}");
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
@@ -521,7 +557,7 @@ pub async fn search_deezer(query: &str, limit: usize) -> Result<Vec<Track>> {
         "https://api.deezer.com/search",
         &[("q", q), ("limit", lim.as_str())],
     )?;
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.2.0")
         .timeout(std::time::Duration::from_secs(7))
         .build()?;
@@ -595,7 +631,7 @@ pub async fn search_apple_music(query: &str, limit: usize) -> Result<Vec<Track>>
             ("limit", lim.as_str()),
         ],
     )?;
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.2.0")
         .timeout(std::time::Duration::from_secs(7))
         .build()?;
@@ -678,7 +714,7 @@ pub async fn fetch_album_tracks_online(
     }
 
     // 2. Deezer public album API (free, full album tracklist + 500x500 covers!)
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.2.0")
         .timeout(std::time::Duration::from_secs(7))
         .build()?;
@@ -799,7 +835,7 @@ pub async fn search_online(
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
@@ -993,7 +1029,7 @@ pub async fn fetch_and_cache_cover(
         }
     }
 
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/0.1.0")
         .timeout(std::time::Duration::from_secs(12))
         .build()?;
@@ -1146,7 +1182,7 @@ pub async fn ensure_yt_dlp(cache_dir: &Path) -> Result<PathBuf> {
     let part_path = bin_dir.join(format!("{bin_name}.part"));
 
     info!("Downloading standalone yt-dlp from {url} -> {}", managed.display());
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.0.1")
         .timeout(std::time::Duration::from_secs(90))
         .build()?;
@@ -1561,7 +1597,7 @@ fn read_local_track(path: &Path, cover_cache_dir: &Path) -> Option<Track> {
     })
 }
 
-fn fnv1a_hash(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a_hash(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {
         hash ^= b as u64;

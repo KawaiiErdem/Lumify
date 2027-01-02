@@ -1,6 +1,7 @@
 -- ============================================================================
--- Lumify v1.3.0+ Hardened Supabase PostgreSQL Schema & Row-Level Security (RLS)
--- Zero-trust default-deny policies: every user can ONLY access their own data.
+-- Lumify v1.4.0 Hardened Supabase PostgreSQL Schema & Row-Level Security (RLS)
+-- Zero-trust default-deny policies: every user can ONLY access their own data
+-- or explicitly join an invite-code-gated Jam / Blend room.
 -- ============================================================================
 
 -- 1. Public-safe Profiles table (ONLY display info for Jam & Blend; NEVER stores email/secrets!)
@@ -43,7 +44,7 @@ CREATE POLICY "profiles_delete_own"
     TO authenticated
     USING (auth.uid() = id);
 
--- 2. Private Cross-Device Sync State (PC <-> Android: likes, playlists, theme, settings, offsets)
+-- 2. Private Cross-Device Sync State (PC <-> Android: likes, playlists, theme, wrapped telemetry)
 -- Strictly private: NO other user can ever read or write another user's sync payload!
 CREATE TABLE IF NOT EXISTS public.user_sync_state (
     user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -80,7 +81,7 @@ CREATE POLICY "sync_delete_own"
     TO authenticated
     USING (auth.uid() = user_id);
 
--- 3. Jam & Blend Room Foundations (invite-code gated, host-owned)
+-- 3. Live Jam Sessions (invite-code gated via SECURITY DEFINER RPC; zero table enumeration!)
 CREATE TABLE IF NOT EXISTS public.jam_sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     host_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -92,6 +93,10 @@ CREATE TABLE IF NOT EXISTS public.jam_sessions (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.jam_sessions ADD COLUMN IF NOT EXISTS host_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.jam_sessions ADD COLUMN IF NOT EXISTS queue JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.jam_sessions ADD COLUMN IF NOT EXISTS participant_count INT NOT NULL DEFAULT 1;
+
 ALTER TABLE public.jam_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.jam_sessions FORCE ROW LEVEL SECURITY;
 
@@ -102,7 +107,172 @@ CREATE POLICY "jam_host_all"
     USING (auth.uid() = host_id)
     WITH CHECK (auth.uid() = host_id);
 
--- 4. Avatar Storage Bucket: HARD 2 MB server-side cap + strictly PNG/JPEG/WebP (ZERO SVG/HTML XSS!)
+CREATE OR REPLACE FUNCTION public.get_jam_by_code(p_code TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    row_rec public.jam_sessions%ROWTYPE;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+    SELECT * INTO row_rec
+    FROM public.jam_sessions
+    WHERE invite_code = upper(trim(p_code))
+    LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    RETURN to_jsonb(row_rec);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.join_jam_by_code(p_code TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    row_rec public.jam_sessions%ROWTYPE;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+    UPDATE public.jam_sessions
+    SET participant_count = LEAST(participant_count + 1, 50),
+        updated_at = now()
+    WHERE invite_code = upper(trim(p_code))
+    RETURNING * INTO row_rec;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    RETURN to_jsonb(row_rec);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_jam_by_code(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_jam_by_code(TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.join_jam_by_code(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.join_jam_by_code(TEXT) TO authenticated;
+
+-- 4. Blend Sessions (invite-code paired taste match & shared playlist; FORCE RLS + zero enumeration!)
+CREATE TABLE IF NOT EXISTS public.blend_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    invite_code TEXT UNIQUE NOT NULL
+        CONSTRAINT blend_code_fmt CHECK (invite_code ~ '^[A-Z0-9]{6,12}$'),
+    host_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    host_name TEXT NOT NULL DEFAULT ''
+        CONSTRAINT blend_host_name_len CHECK (char_length(host_name) <= 40),
+    guest_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    guest_name TEXT NOT NULL DEFAULT ''
+        CONSTRAINT blend_guest_name_len CHECK (char_length(guest_name) <= 40),
+    host_tracks JSONB NOT NULL DEFAULT '[]'::jsonb
+        CONSTRAINT blend_host_tracks_cap CHECK (octet_length(host_tracks::text) <= 131072),
+    guest_tracks JSONB NOT NULL DEFAULT '[]'::jsonb
+        CONSTRAINT blend_guest_tracks_cap CHECK (octet_length(guest_tracks::text) <= 131072),
+    blended_tracks JSONB NOT NULL DEFAULT '[]'::jsonb
+        CONSTRAINT blend_merged_tracks_cap CHECK (octet_length(blended_tracks::text) <= 262144),
+    taste_match_pct INT NOT NULL DEFAULT 0
+        CONSTRAINT blend_match_range CHECK (taste_match_pct >= 0 AND taste_match_pct <= 100),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.blend_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.blend_sessions FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "blend_member_select" ON public.blend_sessions;
+CREATE POLICY "blend_member_select"
+    ON public.blend_sessions FOR SELECT
+    TO authenticated
+    USING (auth.uid() = host_id OR auth.uid() = guest_id);
+
+DROP POLICY IF EXISTS "blend_host_insert" ON public.blend_sessions;
+CREATE POLICY "blend_host_insert"
+    ON public.blend_sessions FOR INSERT
+    TO authenticated
+    WITH CHECK (auth.uid() = host_id);
+
+DROP POLICY IF EXISTS "blend_member_update" ON public.blend_sessions;
+CREATE POLICY "blend_member_update"
+    ON public.blend_sessions FOR UPDATE
+    TO authenticated
+    USING (auth.uid() = host_id OR auth.uid() = guest_id)
+    WITH CHECK (auth.uid() = host_id OR auth.uid() = guest_id);
+
+DROP POLICY IF EXISTS "blend_host_delete" ON public.blend_sessions;
+CREATE POLICY "blend_host_delete"
+    ON public.blend_sessions FOR DELETE
+    TO authenticated
+    USING (auth.uid() = host_id);
+
+CREATE OR REPLACE FUNCTION public.get_blend_by_code(p_code TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    row_rec public.blend_sessions%ROWTYPE;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+    SELECT * INTO row_rec
+    FROM public.blend_sessions
+    WHERE invite_code = upper(trim(p_code))
+    LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    RETURN to_jsonb(row_rec);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.join_blend_by_code(
+    p_code TEXT,
+    p_guest_name TEXT,
+    p_guest_tracks JSONB,
+    p_blended_tracks JSONB,
+    p_match_pct INT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    row_rec public.blend_sessions%ROWTYPE;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+    UPDATE public.blend_sessions
+    SET guest_id = COALESCE(guest_id, auth.uid()),
+        guest_name = left(coalesce(trim(p_guest_name), 'Misafir'), 40),
+        guest_tracks = coalesce(p_guest_tracks, '[]'::jsonb),
+        blended_tracks = coalesce(p_blended_tracks, '[]'::jsonb),
+        taste_match_pct = GREATEST(0, LEAST(100, coalesce(p_match_pct, 75))),
+        updated_at = now()
+    WHERE invite_code = upper(trim(p_code))
+      AND (guest_id IS NULL OR guest_id = auth.uid() OR host_id = auth.uid())
+    RETURNING * INTO row_rec;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    RETURN to_jsonb(row_rec);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_blend_by_code(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_blend_by_code(TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.join_blend_by_code(TEXT, TEXT, JSONB, JSONB, INT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.join_blend_by_code(TEXT, TEXT, JSONB, JSONB, INT) TO authenticated;
+
+-- 5. Avatar Storage Bucket: HARD 2 MB server-side cap + strictly PNG/JPEG/WebP (ZERO SVG/HTML XSS!)
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES (
     'avatars',

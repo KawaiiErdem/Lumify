@@ -329,6 +329,29 @@ pub enum Message {
     CloudProfileSaved(Result<(), String>),
     CloudAvatarUploaded(Result<String, String>),
     SignOutProfile,
+    // Jam, Blend, Deep Links & Yearly Wrapped (Jan–Nov -> November Reveal)
+    OpenJamBlendModal(u8),
+    CloseJamBlendModal,
+    SelectJamBlendTab(u8),
+    JamJoinInputChanged(String),
+    BlendJoinInputChanged(String),
+    StartJamSession,
+    JamCreated(Result<lumify_providers::JamSession, String>),
+    JoinJamByInput,
+    JamJoined(Result<lumify_providers::JamSession, String>),
+    JamPolled(Result<Option<lumify_providers::JamSession>, String>),
+    LeaveOrEndJam,
+    CreateBlendSession,
+    BlendCreated(Result<lumify_providers::BlendSession, String>),
+    JoinBlendByInput,
+    BlendJoined(Result<lumify_providers::BlendSession, String>),
+    CopyShareLink(String),
+    HandleDeepLink(String),
+    OpenWrappedModal,
+    CloseWrappedModal,
+    WrappedSlidePrev,
+    WrappedSlideNext,
+    WrappedSlideSelect(usize),
     NoOp,
     UpdateInstallFinished(Result<Option<PathBuf>, String>),
     ClearNotice,
@@ -375,6 +398,8 @@ pub struct SpringBank {
     pub easter_fade: Spring,
     pub update_modal_fade: Spring,
     pub profile_modal_fade: Spring,
+    pub jam_modal_fade: Spring,
+    pub wrapped_modal_fade: Spring,
     pub lyrics_reveal: Spring,
     pub lyrics_scroll: Spring,
     pub onboarding_fade: Spring,
@@ -398,6 +423,8 @@ impl SpringBank {
             easter_fade: Spring::new(0.0, SpringConfig::FLUID),
             update_modal_fade: Spring::new(0.0, SpringConfig::FLUID),
             profile_modal_fade: Spring::new(0.0, SpringConfig::FLUID),
+            jam_modal_fade: Spring::new(0.0, SpringConfig::FLUID),
+            wrapped_modal_fade: Spring::new(0.0, SpringConfig::FLUID),
             lyrics_reveal: Spring::new(1.0, SpringConfig::FLUID),
             lyrics_scroll: Spring::new(0.0, SpringConfig::GENTLE),
             onboarding_fade: Spring::new(1.0, SpringConfig::GENTLE),
@@ -428,6 +455,8 @@ impl SpringBank {
             || !self.easter_fade.is_settled()
             || !self.update_modal_fade.is_settled()
             || !self.profile_modal_fade.is_settled()
+            || !self.jam_modal_fade.is_settled()
+            || !self.wrapped_modal_fade.is_settled()
             || !self.lyrics_reveal.is_settled()
             || !self.lyrics_scroll.is_settled()
             || !self.onboarding_fade.is_settled()
@@ -449,6 +478,8 @@ impl SpringBank {
         self.easter_fade.step(dt, intensity);
         self.update_modal_fade.step(dt, intensity);
         self.profile_modal_fade.step(dt, intensity);
+        self.jam_modal_fade.step(dt, intensity);
+        self.wrapped_modal_fade.step(dt, intensity);
         self.lyrics_reveal.step(dt, intensity);
         self.lyrics_scroll.step(dt, intensity);
         self.onboarding_fade.step(dt, intensity);
@@ -491,6 +522,25 @@ pub struct LumifyApp {
     pub supabase_auth_busy: bool,
     pub cloud_sync_busy: bool,
     pub cloud_sync_dirty_since: Option<Instant>,
+    // Jam & Blend + Deep Link IPC
+    pub jam_modal_open: bool,
+    pub jam_modal_tab: u8, // 0 = Jam, 1 = Blend
+    pub jam_join_input: String,
+    pub blend_join_input: String,
+    pub jam_status_msg: Option<String>,
+    pub jam_busy: bool,
+    pub active_jam: Option<lumify_providers::JamSession>,
+    pub is_jam_host: bool,
+    pub last_jam_sync: Instant,
+    pub active_blend: Option<lumify_providers::BlendSession>,
+    pub pending_deeplink: Option<String>,
+    pub deeplink_inbox: Arc<std::sync::Mutex<Vec<String>>>,
+    // Yearly Wrapped (Jan–Nov telemetry & November surprise modal)
+    pub wrapped_modal_open: bool,
+    pub wrapped_slide: usize,
+    pub wrapped_stats: lumify_core::YearlyWrappedStats,
+    pub listen_accum_ms: u64,
+    pub listen_track_id: Option<String>,
     pub easter_blur_texture: Option<WallpaperTexture>,
 
     pub window_size: (f32, f32),

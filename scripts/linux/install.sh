@@ -53,16 +53,18 @@ cat > "$DESKTOP_DIR/lumify.desktop" <<EOF
 [Desktop Entry]
 Name=Lumify
 Comment=Pure Rust desktop music streaming & experience app (by Lumi Studio)
-Exec=$APP_DIR/lumify
+Exec=$APP_DIR/lumify %u
 Icon=$ICON_512_DIR/lumify.png
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Music;Player;
+MimeType=x-scheme-handler/lumify;
 StartupWMClass=lumify-desktop
-Keywords=music;spotify;youtube;soundcloud;lofi;lumify;
+Keywords=music;spotify;youtube;soundcloud;lofi;lumify;jam;blend;
 EOF
 
 update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
+xdg-mime default lumify.desktop x-scheme-handler/lumify 2>/dev/null || true
 gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 
 echo "Lumify installed! You can launch it from your app drawer or run: $BIN_DIR/lumify"

@@ -15,3 +15,7 @@ tokio.workspace = true
 walkdir.workspace = true
 tracing.workspace = true
 lumify-core.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "tls12", "std"] }
+webpki-roots = "1.0"

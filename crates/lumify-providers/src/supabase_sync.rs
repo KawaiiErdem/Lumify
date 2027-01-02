@@ -15,6 +15,7 @@ pub const DEFAULT_SUPABASE_URL: &str = "https://dywalxizwsxbrsjsdspf.supabase.co
 pub const DEFAULT_SUPABASE_PUBLISHABLE_KEY: &str =
     "sb_publishable_9GO_rPx8GmkHFBnrLg9rww_mpH1p3nq";
 pub const SUPABASE_REDIRECT_URI: &str = "http://127.0.0.1:43822/auth/callback";
+pub const SUPABASE_MOBILE_REDIRECT_URI: &str = "lumify://auth/callback";
 
 /// Hard client-side avatar upload limit (matches Supabase `avatars` bucket 2 MB server limit).
 pub const MAX_AVATAR_BYTES: u64 = 2 * 1024 * 1024;
@@ -92,6 +93,8 @@ pub struct CloudSyncPayload {
     pub lyrics_offset_ms: i32,
     #[serde(default)]
     pub lyrics_track_offsets_ms: HashMap<String, i32>,
+    #[serde(default)]
+    pub wrapped_rollups: Vec<lumify_core::WrappedMonthRollup>,
     #[serde(default)]
     pub updated_at_epoch: u64,
 }
@@ -273,7 +276,7 @@ pub async fn download_and_stage_remote_avatar(
     if !url.starts_with("https://") {
         return Err(anyhow!("Avatar URL'si https:// olmalıdır."));
     }
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.3.1")
         .timeout(std::time::Duration::from_secs(12))
         .build()?;
@@ -307,7 +310,7 @@ pub async fn upload_profile_avatar(
     let object_path = format!("{user_id}/avatar.{ext}");
     let upload_url = format!("{base}/storage/v1/object/avatars/{object_path}");
 
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.3.1")
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
@@ -335,6 +338,218 @@ pub async fn upload_profile_avatar(
         unix_epoch_secs()
     );
     Ok(public_url)
+}
+
+/// Builds a Supabase OAuth PKCE authorize URL + verifier for Android (`lumify://auth/callback`).
+pub fn start_mobile_pkce_oauth(supabase_url: &str, provider: &str) -> Result<(String, String)> {
+    let base = supabase_url.trim().trim_end_matches('/');
+    if !base.starts_with("https://") {
+        return Err(anyhow!("Supabase URL'si https:// ile başlamalıdır."));
+    }
+    let verifier = generate_secure_code_verifier();
+    let challenge = pkce_code_challenge(&verifier);
+    let url = reqwest::Url::parse_with_params(
+        &format!("{base}/auth/v1/authorize"),
+        &[
+            ("provider", provider),
+            ("redirect_to", SUPABASE_MOBILE_REDIRECT_URI),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "s256"),
+        ],
+    )?;
+    Ok((url.to_string(), verifier))
+}
+
+/// Completes a mobile OAuth callback (`lumify://auth/callback?code=...` or `#access_token=...`).
+pub async fn complete_mobile_pkce_oauth(
+    supabase_url: &str,
+    publishable_key: &str,
+    provider: &str,
+    callback_url: &str,
+    code_verifier: &str,
+    existing_local_username: &str,
+    existing_local_display: &str,
+) -> Result<SupabaseAuthResult> {
+    let base = supabase_url.trim().trim_end_matches('/');
+    let key = publishable_key.trim();
+    let normalized = callback_url.replace('#', "?");
+    let parsed = reqwest::Url::parse(&normalized).context("Mobil callback ayrıştırılamadı")?;
+
+    let mut q_code = None;
+    let mut q_access = None;
+    let mut q_refresh = None;
+    let mut q_expires = 3600u64;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "code" => q_code = Some(v.into_owned()),
+            "access_token" => q_access = Some(v.into_owned()),
+            "refresh_token" => q_refresh = Some(v.into_owned()),
+            "expires_in" => {
+                if let Ok(e) = v.parse::<u64>() {
+                    q_expires = e;
+                }
+            }
+            "error_description" | "error" => {
+                return Err(anyhow!("Giriş iptal edildi: {v}"));
+            }
+            _ => {}
+        }
+    }
+
+    let client = crate::http_client_builder()
+        .user_agent("Lumify-Android/1.4.0")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+
+    let (access_token, refresh_token, expires_at, user_val) = if let Some(code) = q_code {
+        let resp = client
+            .post(format!("{base}/auth/v1/token?grant_type=pkce"))
+            .header("apikey", key)
+            .json(&serde_json::json!({
+                "auth_code": code,
+                "code_verifier": code_verifier,
+            }))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(anyhow!(
+                "Mobil oturum kodu doğrulanamadı: HTTP {}",
+                resp.status()
+            ));
+        }
+        let val: serde_json::Value = resp.json().await?;
+        let at = val
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("Erişim jetonu alınamadı"))?
+            .to_string();
+        let rt = val
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let exp_in = val.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(3600);
+        let user = val.get("user").cloned().unwrap_or(serde_json::Value::Null);
+        (at, rt, unix_epoch_secs().saturating_add(exp_in), user)
+    } else if let Some(at) = q_access {
+        let resp = client
+            .get(format!("{base}/auth/v1/user"))
+            .header("apikey", key)
+            .bearer_auth(&at)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("Kullanıcı doğrulanamadı: HTTP {}", resp.status()));
+        }
+        let user: serde_json::Value = resp.json().await?;
+        (
+            at,
+            q_refresh,
+            unix_epoch_secs().saturating_add(q_expires),
+            user,
+        )
+    } else {
+        return Err(anyhow!("Callback adresinde oturum kodu bulunamadı."));
+    };
+
+    let user_id = user_val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("Kullanıcı kimliği alınamadı"))?
+        .to_string();
+    let email = user_val
+        .get("email")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let meta = user_val.get("user_metadata");
+    let meta_name = meta
+        .and_then(|m| {
+            m.get("full_name")
+                .or_else(|| m.get("name"))
+                .or_else(|| m.get("preferred_username"))
+        })
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let meta_avatar = meta
+        .and_then(|m| m.get("avatar_url").or_else(|| m.get("picture")))
+        .and_then(|v| v.as_str())
+        .filter(|u| u.starts_with("https://"))
+        .map(str::to_string);
+
+    let mut username = String::new();
+    let mut display_name = String::new();
+    let mut avatar_url = meta_avatar;
+    if let Ok(resp) = client
+        .get(format!(
+            "{base}/rest/v1/profiles?id=eq.{user_id}&select=username,display_name,avatar_url"
+        ))
+        .header("apikey", key)
+        .bearer_auth(&access_token)
+        .send()
+        .await
+        && resp.status().is_success()
+        && let Ok(rows) = resp.json::<Vec<serde_json::Value>>().await
+        && let Some(row) = rows.first()
+    {
+        if let Some(u) = row.get("username").and_then(|v| v.as_str()) {
+            username = u.to_string();
+        }
+        if let Some(d) = row.get("display_name").and_then(|v| v.as_str()) {
+            display_name = d.to_string();
+        }
+        if let Some(a) = row
+            .get("avatar_url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            avatar_url = Some(a.to_string());
+        }
+    }
+    if username.is_empty() {
+        let seed = if !existing_local_username.trim().is_empty() {
+            existing_local_username.to_string()
+        } else if !meta_name.is_empty() {
+            meta_name.clone()
+        } else {
+            email
+                .as_deref()
+                .and_then(|e| e.split('@').next())
+                .unwrap_or("lumify")
+                .to_string()
+        };
+        username = sanitize_username_seed(&seed, &user_id);
+        if display_name.is_empty() {
+            display_name = if !existing_local_display.trim().is_empty() {
+                existing_local_display.to_string()
+            } else if !meta_name.is_empty() {
+                meta_name
+            } else {
+                username.clone()
+            };
+        }
+        let _ = upsert_cloud_profile(
+            base,
+            key,
+            &access_token,
+            &user_id,
+            &username,
+            &display_name,
+            avatar_url.as_deref(),
+        )
+        .await;
+    }
+
+    Ok(SupabaseAuthResult {
+        user_id,
+        email,
+        access_token,
+        refresh_token,
+        expires_at,
+        username,
+        display_name,
+        avatar_url,
+        provider: provider.to_string(),
+    })
 }
 
 /// Builds a Supabase OAuth PKCE authorize URL for `"google"` or `"discord"`.
@@ -531,7 +746,7 @@ pub async fn authenticate_supabase_oauth(
         let _ = stream.shutdown().await;
     }
 
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.3.1")
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
@@ -758,7 +973,7 @@ pub async fn ensure_fresh_session(
     };
 
     let base = supabase_url.trim().trim_end_matches('/');
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.3.1")
         .timeout(std::time::Duration::from_secs(12))
         .build()?;
@@ -798,7 +1013,7 @@ pub async fn sign_out_supabase(supabase_url: &str, publishable_key: &str, access
     if !base.starts_with("https://") || access_token.trim().is_empty() {
         return;
     }
-    if let Ok(client) = reqwest::Client::builder()
+    if let Ok(client) = crate::http_client_builder()
         .user_agent("Lumify/1.3.1")
         .timeout(std::time::Duration::from_secs(6))
         .build()
@@ -825,7 +1040,7 @@ pub async fn upsert_cloud_profile(
     let clean_user = validate_username(username)?;
     let clean_display: String = display_name.trim().chars().take(40).collect();
     let base = supabase_url.trim().trim_end_matches('/');
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.3.1")
         .timeout(std::time::Duration::from_secs(12))
         .build()?;
@@ -914,7 +1129,7 @@ pub async fn push_cloud_sync_state(
         ));
     }
     let bounded = bound_sync_payload(payload.clone());
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.3.1")
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
@@ -955,7 +1170,7 @@ pub async fn pull_cloud_sync_state(
             "Bulut senkronizasyonu için Supabase oturumu gerekli."
         ));
     }
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.3.1")
         .timeout(std::time::Duration::from_secs(15))
         .build()?;

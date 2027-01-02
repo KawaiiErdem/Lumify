@@ -123,7 +123,7 @@ pub async fn authenticate_spotify_pkce(client_id: &str) -> Result<SpotifyAuthSes
     }
     let code = auth_code.ok_or_else(|| anyhow!("Spotify yetkilendirme kodu alınamadı"))?;
 
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/0.1.0")
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
@@ -201,7 +201,7 @@ pub async fn fetch_spotify_playlist_api(
     playlist_id: &str,
     access_token: &str,
 ) -> Result<(String, Option<String>, Vec<SpotifyApiTrack>)> {
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/0.1.0")
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
@@ -332,7 +332,7 @@ pub async fn search_spotify_tracks_api(
         "https://api.spotify.com/v1/search",
         &[("q", q), ("type", "track"), ("limit", lim.as_str())],
     )?;
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/0.1.0")
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
@@ -416,7 +416,7 @@ pub async fn search_spotify_albums_api(
         "https://api.spotify.com/v1/search",
         &[("q", q), ("type", "album"), ("limit", lim.as_str())],
     )?;
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.1")
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
@@ -476,7 +476,7 @@ pub async fn fetch_spotify_album_tracks_api(
         return Err(anyhow!("Geçersiz albüm kimliği veya Spotify oturumu"));
     }
     let url = format!("https://api.spotify.com/v1/albums/{id}");
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .user_agent("Lumify/1.1")
         .timeout(std::time::Duration::from_secs(12))
         .build()?;
@@ -541,26 +541,64 @@ pub async fn fetch_spotify_album_tracks_api(
     Ok((album_name, cover_url, out))
 }
 
+#[cfg(target_os = "android")]
+static ANDROID_BROWSER_OPENER: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn register_android_browser_opener(opener: fn(&str) -> bool) {
+    let _ = ANDROID_BROWSER_OPENER.set(opener);
+}
+
 pub fn open_url_in_browser(url: &str) -> Result<()> {
     open_system_browser(url)
 }
 
 fn open_system_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
-    let status = std::process::Command::new("xdg-open").arg(url).spawn();
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .context("Sistem tarayıcısı açılamadı")?;
+        return Ok(());
+    }
     #[cfg(target_os = "windows")]
-    let status = {
+    {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("cmd")
             .args(["/C", "start", "", url])
             .creation_flags(0x0800_0000)
             .spawn()
-    };
+            .context("Sistem tarayıcısı açılamadı")?;
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg(url).spawn();
-
-    status.context("Sistem tarayıcısı açılamadı")?;
-    Ok(())
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .context("Sistem tarayıcısı açılamadı")?;
+        return Ok(());
+    }
+    #[cfg(target_os = "android")]
+    {
+        if let Some(f) = ANDROID_BROWSER_OPENER.get()
+            && f(url)
+        {
+            return Ok(());
+        }
+        return Err(anyhow!("Android tarayıcı köprüsü hazır değil"));
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "android"
+    )))]
+    {
+        let _ = url;
+        Err(anyhow!("Bu platformda sistem tarayıcısı desteklenmiyor"))
+    }
 }
 
 fn generate_code_verifier() -> String {

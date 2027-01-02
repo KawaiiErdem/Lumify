@@ -159,6 +159,14 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
         layers.push(view_profile_modal(app));
     }
 
+    if app.jam_modal_open || app.springs.jam_modal_fade.value > 0.02 {
+        layers.push(view_jam_blend_modal(app));
+    }
+
+    if app.wrapped_modal_open || app.springs.wrapped_modal_fade.value > 0.02 {
+        layers.push(view_wrapped_modal(app));
+    }
+
     if app.playlist_picker_track.is_some() {
         layers.push(view_playlist_picker_modal(app));
     }
@@ -448,21 +456,61 @@ fn view_top_bar(app: &LumifyApp) -> Element<'_, Message> {
         .intensity(cfg.animation_intensity)
         .on_press(Message::OpenProfileModal);
 
-    row![
+    let jam_label = if let Some(j) = &app.active_jam {
+        format!("● Jam · {}", j.participant_count)
+    } else {
+        app.l("Jam & Blend", "Jam & Blend").to_string()
+    };
+    let jam_btn = motion_button(
+        text(jam_label)
+            .size(12)
+            .font(resolve_font_semibold(&cfg.font)),
+        scheme,
+        g,
+    )
+    .variant(ButtonVariant::Surface {
+        selected: app.active_jam.is_some() || app.jam_modal_open,
+    })
+    .padding([7, 13])
+    .radius(999.0)
+    .intensity(cfg.animation_intensity)
+    .on_press(Message::OpenJamBlendModal(0));
+
+    let mut top_row = row![
         Space::new().width(Length::Fixed(72.0)),
         Space::new().width(Fill),
         home_btn,
         search_bar,
         Space::new().width(Fill),
-        mini_btn,
-        eq_btn,
-        lyrics_toggle,
-        profile_btn,
+        jam_btn,
     ]
     .spacing(8)
     .align_y(Alignment::Center)
-    .width(Fill)
-    .into()
+    .width(Fill);
+
+    if app.wrapped_stats.is_november_unlocked {
+        top_row = top_row.push(
+            motion_button(
+                text(format!("✦ Wrapped {}", app.wrapped_stats.year))
+                    .size(12)
+                    .font(resolve_font_semibold(&cfg.font)),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Primary)
+            .padding([7, 13])
+            .radius(999.0)
+            .intensity(cfg.animation_intensity)
+            .on_press(Message::OpenWrappedModal),
+        );
+    }
+
+    top_row
+        .push(mini_btn)
+        .push(eq_btn)
+        .push(lyrics_toggle)
+        .push(profile_btn)
+        .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -2207,19 +2255,17 @@ fn format_release_notes_lines(raw: &str) -> Vec<(bool, String)> {
 
 fn current_version_notes(is_tr: bool) -> &'static str {
     if is_tr {
-        "### v1.3.1 Yenilikler\n\
-         - Canlı Google ve Discord ile Giriş (OAuth 2.0 PKCE + otomatik oturum yenileme)\n\
-         - 2 MB Bulut Profil Fotoğrafı yükleme & cihazlar arası anında avatar senkronu (PNG/JPG/WebP)\n\
-         - Akıllı Birleştirme (Smart-Merge) PC ↔ Android bulut eşitleme: beğeniler, çalma listeleri ve şarkı bazlı senkron ayarları kayıpsız birleşir\n\
-         - Çevrimdışı yerel-öncelikli koruma + otomatik başlangıç ve arka plan senkronizasyonu\n\
-         - v1.3.0: Sistematik şarkı sözü motoru, Bilgisayar Mini Oynatıcı, Stüdyo Mastering Ekolayzır ve limitsiz güncelleyici dahil"
+        "### v1.4.0 Yenilikler\n\
+         - Lumify Android APK (Saf Rust — Telefon + Tablet): 4 sekmeli alt bar, Mini Oynatıcı, alt kenarı blurlu kapak & nabızlı ışık, dikey + yatay Tam Ekran Şarkı Sözü\n\
+         - Canlı Jam & Blend + tıklanabilir lumify://jam/... ve lumify://blend/... derin bağlantıları (Linux, Windows & Android)\n\
+         - Lumify Wrapped (Ocak–Kasım): Dinleme süreleri, en çok dinlenen sanatçı/şarkılar ve otomatik dil algılama — Kasım'da sürpriz hikaye sunumu!\n\
+         - Canlı Google & Discord Girişi (OAuth PKCE), 2 MB bulut avatar ve PC ↔ Android akıllı birleştirme senkronizasyonu"
     } else {
-        "### v1.3.1 Highlights\n\
-         - Live Sign in with Google & Discord (OAuth 2.0 PKCE + automatic token refresh)\n\
-         - 2 MB Cloud Avatar upload & cross-device avatar caching (strict PNG/JPG/WebP validation)\n\
-         - Non-destructive Smart-Merge PC ↔ Android cloud sync for likes, playlists, tracks, and per-track lyric offsets\n\
-         - Local-first offline safety + automatic startup sync and debounced background push\n\
-         - Includes all v1.3.0 upgrades: systemic lyrics engine, Desktop Mini Player, Studio Mastering EQ, and rate-limit-free updater"
+        "### v1.4.0 Highlights\n\
+         - Lumify Android APK (100% Pure Rust — Phone & Tablet): 4-tab bottom nav, Mini-Player dock, blurred lower-edge cover + reactive glow, portrait & landscape Fullscreen Lyrics\n\
+         - Live Jam & Blend with clickable lumify://jam/... & lumify://blend/... deep links across Linux, Windows, and Android\n\
+         - Lumify Wrapped (Jan–Nov): Collects minutes, top artists/tracks, and detected languages across PC & Android for the November reveal\n\
+         - Live Google & Discord OAuth PKCE, 2 MB cloud avatars, and non-destructive PC ↔ Android smart-merge sync"
     }
 }
 
@@ -3029,6 +3075,45 @@ pub fn view_profile_modal(app: &LumifyApp) -> Element<'_, Message> {
         );
     }
 
+    let wrapped_teaser = if app.wrapped_stats.is_november_unlocked {
+        format!(
+            "✦ Lumify Wrapped {} Hazır — Aç!",
+            app.wrapped_stats.year
+        )
+    } else {
+        format!(
+            "✦ Wrapped {} · {} dk toplandı (Kasım sürprizi — Önizle)",
+            app.wrapped_stats.year,
+            app.wrapped_stats.total_minutes()
+        )
+    };
+    content = content.push(
+        row![
+            motion_button(
+                text(wrapped_teaser).size(11).font(font_bold),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface { selected: false })
+            .padding([7, 13])
+            .radius(999.0)
+            .on_press(Message::OpenWrappedModal),
+            motion_button(
+                text(app.l("Jam & Blend", "Jam & Blend"))
+                    .size(11)
+                    .font(font_bold),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface { selected: false })
+            .padding([7, 13])
+            .radius(999.0)
+            .on_press(Message::OpenJamBlendModal(0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
     let card = container(content)
         .padding([24, 28])
         .style(move |_| container::Style {
@@ -3092,6 +3177,851 @@ pub fn view_profile_modal(app: &LumifyApp) -> Element<'_, Message> {
                 }),
         )
         .on_press(Message::CloseProfileModal)
+        .into()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Frosted GPU-Blurred Jam & Blend Modal (`lumify://jam/...`, `lumify://blend/...`)
+// ---------------------------------------------------------------------------
+
+pub fn view_jam_blend_modal(app: &LumifyApp) -> Element<'_, Message> {
+    let scheme = app.active_scheme;
+    let cfg = &app.theme_cfg;
+    let g = effective_glass(app);
+    let fade = app.springs.jam_modal_fade.value.clamp(0.0, 1.0);
+    let font = resolve_font(&cfg.font);
+    let font_bold = resolve_font_semibold(&cfg.font);
+
+    let tabs = row![
+        motion_button(
+            text(app.l("Jam · Birlikte Dinle", "Jam · Listen Together"))
+                .size(12)
+                .font(font_bold),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Surface {
+            selected: app.jam_modal_tab == 0,
+        })
+        .padding([8, 16])
+        .radius(999.0)
+        .on_press(Message::SelectJamBlendTab(0)),
+        motion_button(
+            text(app.l("Blend · Ortak Zevk", "Blend · Shared Taste"))
+                .size(12)
+                .font(font_bold),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Surface {
+            selected: app.jam_modal_tab == 1,
+        })
+        .padding([8, 16])
+        .radius(999.0)
+        .on_press(Message::SelectJamBlendTab(1)),
+    ]
+    .spacing(8);
+
+    let mut body = column![
+        row![
+            column![
+                text("LUMIFY SOCIAL · LUMIFY:// LINK")
+                    .size(10)
+                    .font(font_bold)
+                    .color(to_iced(scheme.primary.with_alpha(fade))),
+                text(if app.jam_modal_tab == 0 {
+                    app.l("Canlı Jam Odası", "Live Jam Session")
+                } else {
+                    app.l("Lumify Blend", "Lumify Blend")
+                })
+                .size(22)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface.with_alpha(fade))),
+            ]
+            .spacing(2)
+            .width(Fill),
+            motion_button(
+                icon_canvas(IconKind::Close, 14.0, scheme.on_surface),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface { selected: false })
+            .padding(8)
+            .radius(999.0)
+            .on_press(Message::CloseJamBlendModal),
+        ]
+        .align_y(Alignment::Start),
+        tabs,
+    ]
+    .spacing(12)
+    .width(Length::Fixed(520.0));
+
+    if app.jam_modal_tab == 0 {
+        body = body.push(
+            text(app.l(
+                "Arkadaşlarınla aynı saniyede aynı şarkıyı dinle! Linke (lumify://jam/...) tıklayan herkes doğrudan bu odaya katılır.",
+                "Listen to the exact same song together in real time! Anyone clicking your lumify://jam/... link joins instantly.",
+            ))
+            .size(12)
+            .font(font)
+            .color(to_iced(scheme.on_surface_variant)),
+        );
+
+        if let Some(jam) = &app.active_jam {
+            let link = jam.share_link();
+            let role_txt = if app.is_jam_host {
+                app.l("Ev Sahibisin", "You are Hosting")
+            } else {
+                app.l("Canlı Dinliyorsun", "Listening Live")
+            };
+            let track_info = jam
+                .current_track
+                .as_ref()
+                .map(|t| format!("{} — {}", t.title, t.artist))
+                .unwrap_or_else(|| app.l("Henüz şarkı çalmıyor", "No track playing yet").to_string());
+            body = body.push(
+                container(
+                    column![
+                        text(format!("● {role_txt} · {} kişi", jam.participant_count))
+                            .size(12)
+                            .font(font_bold)
+                            .color(to_iced(scheme.primary)),
+                        text(track_info)
+                            .size(13)
+                            .font(font_bold)
+                            .color(to_iced(scheme.on_surface)),
+                        text(link.clone())
+                            .size(13)
+                            .font(font_bold)
+                            .color(to_iced(scheme.secondary)),
+                        row![
+                            motion_button(
+                                text(app.l("Linki Kopyala", "Copy Link"))
+                                    .size(12)
+                                    .font(font_bold),
+                                scheme,
+                                g,
+                            )
+                            .variant(ButtonVariant::Primary)
+                            .padding([8, 16])
+                            .radius(999.0)
+                            .on_press(Message::CopyShareLink(link)),
+                            motion_button(
+                                text(if app.is_jam_host {
+                                    app.l("Jam'i Bitir", "End Jam")
+                                } else {
+                                    app.l("Odadan Ayrıl", "Leave Jam")
+                                })
+                                .size(12)
+                                .font(font_bold),
+                                scheme,
+                                g,
+                            )
+                            .variant(ButtonVariant::Surface { selected: false })
+                            .padding([8, 16])
+                            .radius(999.0)
+                            .on_press(Message::LeaveOrEndJam),
+                        ]
+                        .spacing(8),
+                    ]
+                    .spacing(8),
+                )
+                .padding(14)
+                .width(Fill)
+                .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
+            );
+        } else {
+            body = body.push(
+                row![
+                    motion_button(
+                        text(if app.jam_busy {
+                            app.l("Açılıyor...", "Starting...")
+                        } else {
+                            app.l("Jam Başlat & Link Oluştur", "Start Jam & Create Link")
+                        })
+                        .size(13)
+                        .font(font_bold),
+                        scheme,
+                        g,
+                    )
+                    .variant(ButtonVariant::Primary)
+                    .padding([10, 18])
+                    .radius(999.0)
+                    .on_press(Message::StartJamSession),
+                ]
+                .spacing(8),
+            );
+            body = body.push(
+                row![
+                    text_input(
+                        app.l("lumify://jam/XXXX veya oda kodu yapıştır...", "Paste lumify://jam/XXXX or code..."),
+                        &app.jam_join_input,
+                    )
+                    .on_input(Message::JamJoinInputChanged)
+                    .on_submit(Message::JoinJamByInput)
+                    .padding([9, 12])
+                    .size(13)
+                    .font(font)
+                    .width(Fill)
+                    .style(move |_, s| input_style(scheme, g, s)),
+                    motion_button(
+                        text(app.l("Katıl", "Join")).size(13).font(font_bold),
+                        scheme,
+                        g,
+                    )
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding([9, 18])
+                    .radius(999.0)
+                    .on_press(Message::JoinJamByInput),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+    } else {
+        body = body.push(
+            text(app.l(
+                "Arkadaşınla müzik zevkini harmanla! Oluşan lumify://blend/... linkine basan kişiyle ortak çalma listeniz ve % müzik uyumunuz anında hazırlanır.",
+                "Blend your music taste with a friend! Anyone opening your lumify://blend/... link gets an instant shared playlist & taste match %.",
+            ))
+            .size(12)
+            .font(font)
+            .color(to_iced(scheme.on_surface_variant)),
+        );
+
+        body = body.push(
+            row![
+                motion_button(
+                    text(if app.jam_busy {
+                        app.l("Hazırlanıyor...", "Creating...")
+                    } else {
+                        app.l("Blend Linki Oluştur", "Create Blend Link")
+                    })
+                    .size(13)
+                    .font(font_bold),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Primary)
+                .padding([10, 18])
+                .radius(999.0)
+                .on_press(Message::CreateBlendSession),
+            ]
+            .spacing(8),
+        );
+
+        body = body.push(
+            row![
+                text_input(
+                    app.l("lumify://blend/XXXX veya davet kodu yapıştır...", "Paste lumify://blend/XXXX or code..."),
+                    &app.blend_join_input,
+                )
+                .on_input(Message::BlendJoinInputChanged)
+                .on_submit(Message::JoinBlendByInput)
+                .padding([9, 12])
+                .size(13)
+                .font(font)
+                .width(Fill)
+                .style(move |_, s| input_style(scheme, g, s)),
+                motion_button(
+                    text(app.l("Birleştir", "Blend")).size(13).font(font_bold),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Surface { selected: false })
+                .padding([9, 18])
+                .radius(999.0)
+                .on_press(Message::JoinBlendByInput),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+
+        if let Some(bl) = &app.active_blend {
+            let link = bl.share_link();
+            let match_str = if bl.taste_match_pct > 0 {
+                format!(
+                    "%{} {} · {} × {} ({} parça)",
+                    bl.taste_match_pct,
+                    app.l("Müzik Uyumu", "Taste Match"),
+                    bl.host_name,
+                    bl.guest_name,
+                    bl.blended_tracks.len()
+                )
+            } else {
+                app.l(
+                    "Davet linkini arkadaşına gönder — katıldığında ortak listen oluşacak!",
+                    "Send the link to a friend — your shared playlist forms when they join!",
+                )
+                .to_string()
+            };
+            body = body.push(
+                container(
+                    column![
+                        text(match_str)
+                            .size(13)
+                            .font(font_bold)
+                            .color(to_iced(scheme.primary)),
+                        text(link.clone())
+                            .size(13)
+                            .font(font_bold)
+                            .color(to_iced(scheme.secondary)),
+                        motion_button(
+                            text(app.l("Blend Linkini Kopyala", "Copy Blend Link"))
+                                .size(12)
+                                .font(font_bold),
+                            scheme,
+                            g,
+                        )
+                        .variant(ButtonVariant::Surface { selected: false })
+                        .padding([8, 14])
+                        .radius(999.0)
+                        .on_press(Message::CopyShareLink(link)),
+                    ]
+                    .spacing(7),
+                )
+                .padding(14)
+                .width(Fill)
+                .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
+            );
+        }
+    }
+
+    if let Some(msg) = &app.jam_status_msg {
+        body = body.push(
+            text(msg)
+                .size(12)
+                .font(font)
+                .color(to_iced(scheme.primary)),
+        );
+    }
+
+    let card = container(body)
+        .padding([24, 28])
+        .style(move |_| container::Style {
+            text_color: Some(to_iced(scheme.on_surface)),
+            background: Some(Background::Color(to_iced(
+                scheme.surface_container_high.with_alpha(0.95 * fade),
+            ))),
+            border: Border {
+                color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.34 * fade),
+                width: 1.3,
+                radius: 26.0.into(),
+            },
+            shadow: if is_lite_renderer() {
+                iced::Shadow::default()
+            } else {
+                iced::Shadow {
+                    color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.45 * fade),
+                    offset: iced::Vector::new(0.0, 16.0),
+                    blur_radius: 40.0,
+                }
+            },
+            snap: false,
+        });
+
+    let card_shield = mouse_area(card).on_press(Message::NoOp);
+    let positioned = column![
+        Space::new().height(Length::FillPortion(2)),
+        container(card_shield).center_x(Fill),
+        Space::new().height(Length::FillPortion(3)),
+    ]
+    .width(Fill)
+    .height(Fill);
+
+    if !is_lite_renderer() && !app.is_lite_effective() {
+        let blur_layer = shader(ModalBlurProgram {
+            fade,
+            surface_color: scheme.background,
+            primary_color: scheme.primary,
+            secondary_color: scheme.secondary,
+            snapshot: app
+                .easter_blur_texture
+                .clone()
+                .or_else(|| app.active_cover_texture.clone()),
+        })
+        .width(Fill)
+        .height(Fill);
+
+        mouse_area(stack![blur_layer, positioned].width(Fill).height(Fill))
+            .on_press(Message::CloseJamBlendModal)
+            .into()
+    } else {
+        mouse_area(
+            container(positioned)
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(to_iced(
+                        scheme.background.with_alpha(0.88 * fade),
+                    ))),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::CloseJamBlendModal)
+        .into()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Frosted GPU-Blurred Yearly Lumify Wrapped Story Modal (Jan–Nov -> Nov Surprise)
+// ---------------------------------------------------------------------------
+
+pub fn view_wrapped_modal(app: &LumifyApp) -> Element<'_, Message> {
+    let scheme = app.active_scheme;
+    let cfg = &app.theme_cfg;
+    let g = effective_glass(app);
+    let fade = app.springs.wrapped_modal_fade.value.clamp(0.0, 1.0);
+    let font = resolve_font(&cfg.font);
+    let font_bold = resolve_font_semibold(&cfg.font);
+    let is_tr = app.settings.language.starts_with("tr");
+    let stats = &app.wrapped_stats;
+    let slide = app.wrapped_slide.min(4);
+
+    let header_tag = if stats.is_november_unlocked {
+        format!("LUMIFY WRAPPED {} · KASIM SÜRPRİZİ", stats.year)
+    } else {
+        format!(
+            "LUMIFY WRAPPED {} · OCAK–KASIM CANLI TOPLAMA",
+            stats.year
+        )
+    };
+
+    let mut slide_body = column![].spacing(12).width(Fill);
+
+    match slide {
+        0 => {
+            let mins = stats.total_minutes();
+            let peak_m = lumify_core::month_name(stats.peak_month, is_tr);
+            slide_body = slide_body.push(
+                text(format!("{mins} dk"))
+                    .size(44)
+                    .font(lumify_brand_font())
+                    .color(to_iced(scheme.primary)),
+            );
+            slide_body = slide_body.push(
+                text(if is_tr {
+                    format!(
+                        "{} Ocak–Kasım arası toplam {} dinleme · Zirve ayın: {peak_m}",
+                        stats.year, stats.total_plays
+                    )
+                } else {
+                    format!(
+                        "{} Jan–Nov total {} plays · Peak month: {peak_m}",
+                        stats.year, stats.total_plays
+                    )
+                })
+                .size(13)
+                .font(font)
+                .color(to_iced(scheme.on_surface_variant)),
+            );
+            // 11-month (Jan–Nov) visual bar graph!
+            let max_m = stats.monthly_minutes[..11]
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let mut bars = row![].spacing(6).align_y(Alignment::End).width(Fill);
+            for idx in 0..11 {
+                let val = stats.monthly_minutes[idx];
+                let h = 14.0 + (val as f32 / max_m as f32) * 86.0;
+                let is_peak = (idx as u8 + 1) == stats.peak_month && val > 0;
+                let bar_col = if is_peak {
+                    scheme.primary
+                } else {
+                    scheme.secondary.with_alpha(0.65)
+                };
+                let short_m = &lumify_core::month_name(idx as u8 + 1, is_tr)[..3.min(lumify_core::month_name(idx as u8 + 1, is_tr).len())];
+                bars = bars.push(
+                    column![
+                        container(Space::new())
+                            .width(Length::Fixed(22.0))
+                            .height(Length::Fixed(h))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(to_iced(bar_col))),
+                                border: Border {
+                                    radius: 8.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                        text(short_m)
+                            .size(10)
+                            .font(font_bold)
+                            .color(to_iced(scheme.on_surface_variant)),
+                    ]
+                    .spacing(4)
+                    .align_x(Alignment::Center)
+                    .width(Fill),
+                );
+            }
+            slide_body = slide_body.push(
+                container(bars)
+                    .padding([14, 12])
+                    .width(Fill)
+                    .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
+            );
+        }
+        1 => {
+            slide_body = slide_body.push(
+                text(app.l("En Çok Dinlediğin Sanatçılar", "Your Top Artists"))
+                    .size(20)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_surface)),
+            );
+            if stats.top_artists.is_empty() {
+                slide_body = slide_body.push(
+                    text(app.l(
+                        "Şarkı dinledikçe en sevdiğin sanatçılar burada sıralanacak!",
+                        "As you listen, your top artists will appear here!",
+                    ))
+                    .size(13)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+                );
+            } else {
+                for (i, a) in stats.top_artists.iter().take(5).enumerate() {
+                    let mins = (a.total_ms / 60_000).max(1);
+                    slide_body = slide_body.push(
+                        container(
+                            row![
+                                text(format!("#{}", i + 1))
+                                    .size(16)
+                                    .font(font_bold)
+                                    .color(to_iced(scheme.primary)),
+                                text(&a.artist)
+                                    .size(14)
+                                    .font(font_bold)
+                                    .color(to_iced(scheme.on_surface))
+                                    .width(Fill),
+                                text(format!("{mins} dk · {}×", a.plays))
+                                    .size(12)
+                                    .font(font)
+                                    .color(to_iced(scheme.on_surface_variant)),
+                            ]
+                            .spacing(12)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([10, 14])
+                        .width(Fill)
+                        .style(move |_| {
+                            surface_card_style(scheme, cfg, g, i == 0, app.is_lite_effective())
+                        }),
+                    );
+                }
+            }
+        }
+        2 => {
+            slide_body = slide_body.push(
+                text(app.l("Yılın En Çok Dinlenen Parçaları", "Your Top Tracks"))
+                    .size(20)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_surface)),
+            );
+            if stats.top_tracks.is_empty() {
+                slide_body = slide_body.push(
+                    text(app.l(
+                        "Henüz yeterli dinleme verisi yok — müzik aç, Kasım'da sürpriz hazır olacak!",
+                        "Keep listening — your top tracks are being collected for November!",
+                    ))
+                    .size(13)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+                );
+            } else {
+                for (i, t) in stats.top_tracks.iter().take(5).enumerate() {
+                    let mins = (t.total_ms / 60_000).max(1);
+                    slide_body = slide_body.push(
+                        container(
+                            row![
+                                text(format!("#{}", i + 1))
+                                    .size(15)
+                                    .font(font_bold)
+                                    .color(to_iced(scheme.primary)),
+                                column![
+                                    text(&t.title)
+                                        .size(13)
+                                        .font(font_bold)
+                                        .color(to_iced(scheme.on_surface)),
+                                    text(&t.artist)
+                                        .size(11)
+                                        .font(font)
+                                        .color(to_iced(scheme.on_surface_variant)),
+                                ]
+                                .spacing(2)
+                                .width(Fill),
+                                text(format!("{mins} dk"))
+                                    .size(12)
+                                    .font(font_bold)
+                                    .color(to_iced(scheme.secondary)),
+                            ]
+                            .spacing(12)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([9, 14])
+                        .width(Fill)
+                        .style(move |_| {
+                            surface_card_style(scheme, cfg, g, i == 0, app.is_lite_effective())
+                        }),
+                    );
+                }
+            }
+        }
+        3 => {
+            slide_body = slide_body.push(
+                text(app.l("Yaşadığın Müzik Dilleri", "Languages You Lived In"))
+                    .size(20)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_surface)),
+            );
+            if stats.languages.is_empty() {
+                slide_body = slide_body.push(
+                    text(app.l(
+                        "Türkçe, İngilizce, Japonca, Korece ve daha fazlası şarkı sözlerinden otomatik algılanır.",
+                        "Turkish, English, Japanese, Korean & more are automatically detected from your music.",
+                    ))
+                    .size(13)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+                );
+            } else {
+                for l in stats.languages.iter().take(5) {
+                    let lbl = if is_tr { &l.label_tr } else { &l.label_en };
+                    let fill_w = (l.percent * 3.8).clamp(24.0, 380.0);
+                    slide_body = slide_body.push(
+                        column![
+                            row![
+                                text(lbl)
+                                    .size(13)
+                                    .font(font_bold)
+                                    .color(to_iced(scheme.on_surface))
+                                    .width(Fill),
+                                text(format!("%{:.0}", l.percent))
+                                    .size(13)
+                                    .font(font_bold)
+                                    .color(to_iced(scheme.primary)),
+                            ],
+                            container(
+                                container(Space::new())
+                                    .width(Length::Fixed(fill_w))
+                                    .height(Length::Fixed(10.0))
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(to_iced(scheme.primary))),
+                                        border: Border {
+                                            radius: 999.0.into(),
+                                            ..Default::default()
+                                        },
+                                        ..Default::default()
+                                    })
+                            )
+                            .width(Fill)
+                            .height(Length::Fixed(10.0))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(to_iced(
+                                    scheme.surface_container_highest,
+                                ))),
+                                border: Border {
+                                    radius: 999.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                        ]
+                        .spacing(5),
+                    );
+                }
+            }
+        }
+        _ => {
+            let persona = if is_tr {
+                &stats.persona_tr
+            } else {
+                &stats.persona_en
+            };
+            let desc = if is_tr {
+                &stats.persona_desc_tr
+            } else {
+                &stats.persona_desc_en
+            };
+            slide_body = slide_body.push(
+                container(
+                    column![
+                        text(app.l("MÜZİK AURAN", "YOUR MUSIC AURA"))
+                            .size(11)
+                            .font(font_bold)
+                            .color(to_iced(scheme.secondary)),
+                        text(persona)
+                            .size(28)
+                            .font(lumify_brand_font())
+                            .color(to_iced(scheme.primary)),
+                        text(desc)
+                            .size(13)
+                            .font(font)
+                            .color(to_iced(scheme.on_surface)),
+                        text(if is_tr {
+                            format!(
+                                "{} farklı sanatçı · {} farklı şarkı · {} dakika",
+                                stats.unique_artists,
+                                stats.unique_tracks,
+                                stats.total_minutes()
+                            )
+                        } else {
+                            format!(
+                                "{} unique artists · {} unique tracks · {} minutes",
+                                stats.unique_artists,
+                                stats.unique_tracks,
+                                stats.total_minutes()
+                            )
+                        })
+                        .size(12)
+                        .font(font_bold)
+                        .color(to_iced(scheme.on_surface_variant)),
+                    ]
+                    .spacing(10),
+                )
+                .padding(20)
+                .width(Fill)
+                .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
+            );
+        }
+    }
+
+    let mut dots = row![].spacing(6).align_y(Alignment::Center);
+    for i in 0..5 {
+        dots = dots.push(
+            motion_button(
+                text(format!("{}", i + 1)).size(11).font(font_bold),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface {
+                selected: slide == i,
+            })
+            .padding([5, 10])
+            .radius(999.0)
+            .on_press(Message::WrappedSlideSelect(i)),
+        );
+    }
+
+    let card_content = column![
+        row![
+            column![
+                text(header_tag)
+                    .size(10)
+                    .font(font_bold)
+                    .color(to_iced(scheme.primary.with_alpha(fade))),
+                text(format!("Lumify Wrapped {}", stats.year))
+                    .size(22)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_surface.with_alpha(fade))),
+            ]
+            .spacing(2)
+            .width(Fill),
+            motion_button(
+                icon_canvas(IconKind::Close, 14.0, scheme.on_surface),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface { selected: false })
+            .padding(8)
+            .radius(999.0)
+            .on_press(Message::CloseWrappedModal),
+        ]
+        .align_y(Alignment::Start),
+        slide_body,
+        row![
+            motion_button(
+                text(app.l("← Geri", "← Prev")).size(12).font(font_bold),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface { selected: false })
+            .padding([8, 14])
+            .radius(999.0)
+            .on_press(Message::WrappedSlidePrev),
+            Space::new().width(Fill),
+            dots,
+            Space::new().width(Fill),
+            motion_button(
+                text(app.l("İleri →", "Next →")).size(12).font(font_bold),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Primary)
+            .padding([8, 14])
+            .radius(999.0)
+            .on_press(Message::WrappedSlideNext),
+        ]
+        .align_y(Alignment::Center),
+    ]
+    .spacing(16)
+    .width(Length::Fixed(540.0));
+
+    let card = container(card_content)
+        .padding([24, 28])
+        .style(move |_| container::Style {
+            text_color: Some(to_iced(scheme.on_surface)),
+            background: Some(Background::Color(to_iced(
+                scheme.surface_container_high.with_alpha(0.95 * fade),
+            ))),
+            border: Border {
+                color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.34 * fade),
+                width: 1.3,
+                radius: 26.0.into(),
+            },
+            shadow: if is_lite_renderer() {
+                iced::Shadow::default()
+            } else {
+                iced::Shadow {
+                    color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.45 * fade),
+                    offset: iced::Vector::new(0.0, 16.0),
+                    blur_radius: 40.0,
+                }
+            },
+            snap: false,
+        });
+
+    let card_shield = mouse_area(card).on_press(Message::NoOp);
+    let positioned = column![
+        Space::new().height(Length::FillPortion(2)),
+        container(card_shield).center_x(Fill),
+        Space::new().height(Length::FillPortion(3)),
+    ]
+    .width(Fill)
+    .height(Fill);
+
+    if !is_lite_renderer() && !app.is_lite_effective() {
+        let blur_layer = shader(ModalBlurProgram {
+            fade,
+            surface_color: scheme.background,
+            primary_color: scheme.primary,
+            secondary_color: scheme.secondary,
+            snapshot: app
+                .easter_blur_texture
+                .clone()
+                .or_else(|| app.active_cover_texture.clone()),
+        })
+        .width(Fill)
+        .height(Fill);
+
+        mouse_area(stack![blur_layer, positioned].width(Fill).height(Fill))
+            .on_press(Message::CloseWrappedModal)
+            .into()
+    } else {
+        mouse_area(
+            container(positioned)
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(to_iced(
+                        scheme.background.with_alpha(0.88 * fade),
+                    ))),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::CloseWrappedModal)
         .into()
     }
 }

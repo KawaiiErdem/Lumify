@@ -1,0 +1,48 @@
+[workspace]
+
+[package]
+name = "lumify-android"
+version = "1.4.0"
+edition = "2024"
+license = "MIT"
+description = "Lumify Pure-Rust Android Music Experience (Phone & Tablet)"
+
+[lib]
+name = "lumify_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1.0.105"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+tracing = "0.1.45"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+
+lumify-core = { path = "../lumify-core" }
+lumify-i18n = { path = "../lumify-i18n" }
+lumify-theme = { path = "../lumify-theme" }
+lumify-audio = { path = "../lumify-audio" }
+lumify-providers = { path = "../lumify-providers" }
+lumify-lyrics = { path = "../lumify-lyrics" }
+
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+jni = "0.21"
+ndk-context = "0.1"
+android_logger = "0.15"
+log = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

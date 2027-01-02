@@ -51,5 +51,12 @@ Source: "..\..\dist\lumify\data\*"; DestDir: "{app}\data"; Flags: ignoreversion 
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\data\lumify-icon.ico"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\data\lumify-icon.ico"; Tasks: desktopicon
 
+[Registry]
+; Register clickable lumify:// deep links (lumify://jam/..., lumify://blend/...) per-user (no admin required)
+Root: HKCU; Subkey: "Software\Classes\lumify"; ValueType: string; ValueName: ""; ValueData: "URL:Lumify Music Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\lumify"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\lumify\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\data\lumify-icon.ico,0"
+Root: HKCU; Subkey: "Software\Classes\lumify\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall

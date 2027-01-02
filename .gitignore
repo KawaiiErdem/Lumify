@@ -1,4 +1,8 @@
 /target
+crates/lumify-android/target
+/dist
+*.apk
+*.keystore
 Cargo.lock
 *.swp
 *.swo

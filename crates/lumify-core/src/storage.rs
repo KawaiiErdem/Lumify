@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::models::{AppSettings, Playlist, ProviderKind, Track};
+use crate::wrapped::{ListeningEvent, WrappedMonthRollup};
 
 pub struct LumifyStore {
     conn: Connection,
@@ -89,10 +90,28 @@ impl LumifyStore {
                 PRIMARY KEY (playlist_id, track_id)
             );
 
+            CREATE TABLE IF NOT EXISTS listening_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL,
+                cover_url TEXT,
+                language TEXT NOT NULL,
+                listened_ms INTEGER NOT NULL,
+                year INTEGER NOT NULL,
+                month INTEGER NOT NULL,
+                hour_of_day INTEGER NOT NULL,
+                completed INTEGER NOT NULL DEFAULT 0,
+                recorded_at INTEGER NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_tracks_search
                 ON tracks(title, artist, album);
             CREATE INDEX IF NOT EXISTS idx_history_played
                 ON play_history(played_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_listening_year_month
+                ON listening_events(year, month);
             ",
         )?;
         // Idempotent migration: add playlist cover_path column if missing on existing databases
@@ -446,6 +465,74 @@ impl LumifyStore {
             params![track_id, cover_path],
         )?;
         Ok(())
+    }
+
+    pub fn record_listening_event(&self, ev: &ListeningEvent) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO listening_events (
+                track_id, title, artist, album, cover_url, language,
+                listened_ms, year, month, hour_of_day, completed, recorded_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                ev.track_id,
+                ev.title,
+                ev.artist,
+                ev.album,
+                ev.cover_url,
+                ev.language,
+                ev.listened_ms as i64,
+                ev.year,
+                i32::from(ev.month),
+                i32::from(ev.hour_of_day),
+                i32::from(ev.completed),
+                ev.recorded_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_listening_events_for_year(&self, year: i32) -> Result<Vec<ListeningEvent>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT track_id, title, artist, album, cover_url, language,
+                    listened_ms, year, month, hour_of_day, completed, recorded_at
+             FROM listening_events
+             WHERE year = ?1
+             ORDER BY recorded_at ASC",
+        )?;
+        let rows = stmt.query_map(params![year], |r| {
+            Ok(ListeningEvent {
+                track_id: r.get(0)?,
+                title: r.get(1)?,
+                artist: r.get(2)?,
+                album: r.get(3)?,
+                cover_url: r.get(4)?,
+                language: r.get(5)?,
+                listened_ms: r.get::<_, i64>(6)?.max(0) as u64,
+                year: r.get(7)?,
+                month: r.get::<_, i32>(8)?.clamp(1, 12) as u8,
+                hour_of_day: r.get::<_, i32>(9)?.clamp(0, 23) as u8,
+                completed: r.get::<_, i32>(10)? != 0,
+                recorded_at: r.get(11)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn load_remote_wrapped_rollups(&self) -> Vec<WrappedMonthRollup> {
+        self.load_kv("remote_wrapped_rollups")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_remote_wrapped_rollups(&self, rollups: &[WrappedMonthRollup]) -> Result<()> {
+        let json = serde_json::to_string(rollups)?;
+        self.save_kv("remote_wrapped_rollups", &json)
     }
 }
 
