@@ -7,7 +7,7 @@
 **A next-generation, richly animated, ultra-lightweight desktop music streaming & experience app built in 100% Pure Rust.**  
 *by **Lumi Studio***
 
-[![Version](https://img.shields.io/badge/version-v1.4.0-F06B9B?style=for-the-badge)](https://github.com/KawaiiErdem/Lumify/releases/tag/v1.4.0)
+[![Version](https://img.shields.io/badge/version-v1.4.1-F06B9B?style=for-the-badge)](https://github.com/KawaiiErdem/Lumify/releases/tag/v1.4.1)
 [![Language](https://img.shields.io/badge/Rust-100%25_Pure-DEA584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Linux_%7C_Windows_%7C_Android-7E57C2?style=for-the-badge)](https://github.com/KawaiiErdem/Lumify/releases)
 [![License](https://img.shields.io/badge/License-MIT-4ED4B4?style=for-the-badge)](LICENSE)
@@ -114,10 +114,10 @@ lumify/
 
 ### Prebuilt Binaries, Installers & Android APK (Linux, Windows & Android)
 Grab the latest release from [GitHub Releases](https://github.com/KawaiiErdem/Lumify/releases):
-- **Windows Installer (Recommended):** `Lumify-Setup-v1.4.0.exe` — installs to `%LocalAppData%\Programs\Lumify` with Start Menu & Desktop shortcuts, `lumify://` deep-link handler, embedded icon, clean `data\` folder layout, and uninstaller.
+- **Windows Installer (Recommended):** `Lumify-Setup-v1.4.1.exe` — installs to `%LocalAppData%\Programs\Lumify` with Start Menu & Desktop shortcuts, `lumify://` deep-link handler, embedded icon, clean `data\` folder layout, and uninstaller.
 - **Windows Zip:** `lumify-windows-x86_64.zip` — contains `Lumify.exe`, `LumifySetup.exe`, and `data/` (helpers & assets tucked cleanly inside `data/`).
 - **Linux (`x86_64`):** `lumify-linux-x86_64.tar.gz` — contains `lumify`, `install.sh`, `uninstall.sh`, and `data/` (`./install.sh` adds Lumify + icon + `lumify://` link handler to your desktop).
-- **Android (`arm64-v8a` Phone & Tablet):** `Lumify-Android-v1.4.0.apk` — 100% pure Rust, responsive Phone & Tablet UI, Google/Discord cloud sync, Jam & Blend (`lumify://`), and Yearly Wrapped.
+- **Android (`arm64-v8a` Phone & Tablet):** `Lumify-Android-v1.4.1.apk` — 100% pure Rust, 1:1 Desktop Tablet + Phone UI, Google/Discord cloud sync, and Jam & Blend (`lumify://`).
 
 ### Build From Source
 ```bash

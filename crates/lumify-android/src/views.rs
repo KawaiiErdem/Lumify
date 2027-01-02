@@ -3264,7 +3264,7 @@ fn render_lumiya_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, _glass: f
                         .color(to_c32(scheme.on_surface)),
                 );
                 ui.label(
-                    RichText::new("v1.4.0 · Pure Rust")
+                    RichText::new("v1.4.1 · Pure Rust")
                         .size(12.0)
                         .strong()
                         .color(to_c32(scheme.on_surface_variant)),
@@ -3278,7 +3278,7 @@ fn render_lumiya_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, _glass: f
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new(if is_tr { "Sürüm Notları (v1.4.0)" } else { "Release Notes (v1.4.0)" })
+                            RichText::new(if is_tr { "Sürüm Notları (v1.4.1)" } else { "Release Notes (v1.4.1)" })
                                 .size(12.5)
                                 .strong()
                                 .color(to_c32(scheme.primary)),

@@ -1,5 +1,13 @@
 # Lumify Changelog
 
+## v1.4.1
+### Live Jam, Windows OAuth & Android 1:1 Desktop Tablet Update
+- **Live Jam Participant Count on Host**: Fixed host Jam rooms staying at `● Jam · 1` after friends joined — `update_jam_state` now returns the live room representation so hosts see live listener counts (`● Jam · 2, 3...`) update automatically within 3 seconds.
+- **Windows OAuth Fix (Google, Discord & Spotify)**: Replaced `cmd /C start` (which truncated `&redirect_to=...&code_challenge=...` on Windows and sent users to `localhost:3000`) with PowerShell single-quoted `Start-Process`, fixing sign-in cleanly across all Windows browsers.
+- **Direct Search Cover & Discord Presence Fix**: Playing directly from Search now hydrates cached covers across all lists, fetches missing covers immediately, persists opened Spotify albums, and refreshes Discord Rich Presence right away.
+- **Android 1:1 Desktop Tablet & OAuth Fix**: Fixed Android Google/Discord browser sign-in via real `LumifyActivity` JNI reference (`app.activity_as_ptr()`) + `<queries>` + SQLite PKCE persistence; eliminated 4 FPS idle menu stutter (now locked 60–120 FPS during all animations); ported exact Desktop Waterfall ("Şelale") transitions, 5-tab Left Rail with Discover, Desktop Home shelves, and frosted blurred modals.
+- **Clean Profile & Monochrome Brand Logos**: Theme-adaptive white/black Google & Discord logos on Desktop & Android, clean Profile modal, and hidden Wrapped UI until November.
+
 ## v1.4.0
 ### Lumify Android (100% Pure Rust — Phone & Tablet APK)
 - **Phone Portrait Experience**: 4-tab bottom navigation (`Ana Sayfa` with top search bar & direct recommendations, `Kitaplık`, `Görünüm`, `Ayarlar`), Spotify-style compact bottom Mini-Player dock, GPU blur-morph transitions, and **Now Playing** screen with audio-reactive pulsing glow, progressive blurred lower-edge album cover, and tappable 1–2 line synced lyrics with expand icon.

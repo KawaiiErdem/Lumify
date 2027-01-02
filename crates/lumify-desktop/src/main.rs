@@ -855,7 +855,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     let playing = app.playback_status == PlaybackStatus::Playing;
                     tasks.push(Task::perform(
                         async move {
-                            let _ = update_jam_state(
+                            update_jam_state(
                                 &sb_url,
                                 &sb_key,
                                 &tok,
@@ -864,9 +864,10 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                                 pos,
                                 playing,
                             )
-                            .await;
+                            .await
+                            .map_err(|e| format!("{e}"))
                         },
-                        |_| Message::NoOp,
+                        Message::JamPolled,
                     ));
                 } else {
                     tasks.push(Task::perform(
@@ -3451,9 +3452,15 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::JamPolled(Ok(Some(session))) => {
-            let sync_task = apply_jam_playback_sync(app, &session);
-            app.active_jam = Some(session);
-            sync_task
+            if app.is_jam_host {
+                // Refresh host's live participant count & room metadata without altering host playback!
+                app.active_jam = Some(session);
+                Task::none()
+            } else {
+                let sync_task = apply_jam_playback_sync(app, &session);
+                app.active_jam = Some(session);
+                sync_task
+            }
         }
         Message::JamPolled(Ok(None)) => {
             app.active_jam = None;

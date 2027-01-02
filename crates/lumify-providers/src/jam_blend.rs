@@ -254,7 +254,8 @@ pub async fn create_jam_session(
         .ok_or_else(|| anyhow!("Jam odası yanıtı boş döndü."))
 }
 
-/// Host pushes live track, position, and play/pause updates to the Jam room.
+/// Host pushes live track, position, and play/pause updates to the Jam room
+/// and returns the live room row (including updated `participant_count`!) in the same round-trip.
 pub async fn update_jam_state(
     supabase_url: &str,
     publishable_key: &str,
@@ -263,13 +264,13 @@ pub async fn update_jam_state(
     current_track: Option<&Track>,
     position_ms: u64,
     is_playing: bool,
-) -> Result<()> {
+) -> Result<Option<JamSession>> {
     let base = supabase_url.trim().trim_end_matches('/');
     let Some(code) = normalize_invite_code(invite_code) else {
         return Err(anyhow!("Geçersiz Jam kodu."));
     };
     let client = crate::http_client_builder()
-        .user_agent("Lumify/1.4.0")
+        .user_agent("Lumify/1.4.1")
         .timeout(std::time::Duration::from_secs(8))
         .build()?;
     let track_meta = current_track.map(SyncedTrackMeta::from);
@@ -282,6 +283,7 @@ pub async fn update_jam_state(
     let resp = client
         .patch(format!("{base}/rest/v1/jam_sessions?invite_code=eq.{code}"))
         .header("apikey", publishable_key.trim())
+        .header("Prefer", "return=representation")
         .bearer_auth(access_token.trim())
         .json(&body)
         .send()
@@ -289,7 +291,8 @@ pub async fn update_jam_state(
     if !resp.status().is_success() {
         return Err(anyhow!("Jam güncellenemedi: HTTP {}", resp.status()));
     }
-    Ok(())
+    let rows: Vec<JamSession> = resp.json().await.unwrap_or_default();
+    Ok(rows.into_iter().next())
 }
 
 /// Joins an existing Jam via `lumify://jam/<CODE>` link or raw code using zero-enumeration RPC.

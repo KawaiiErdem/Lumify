@@ -2,7 +2,7 @@
 
 [package]
 name = "lumify-android"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2024"
 license = "MIT"
 description = "Lumify Pure-Rust Android Music Experience (Phone & Tablet)"

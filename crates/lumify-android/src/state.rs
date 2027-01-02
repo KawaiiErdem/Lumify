@@ -1372,8 +1372,12 @@ impl LumifyMobileApp {
                 let tr = self.current_track().cloned();
                 let pos = self.position_ms;
                 let playing = self.playback_status == PlaybackStatus::Playing;
+                let tx = self.tx.clone();
                 self.rt.spawn(async move {
-                    let _ = update_jam_state(&sb_url, &sb_key, &at, &code, tr.as_ref(), pos, playing).await;
+                    let res = update_jam_state(&sb_url, &sb_key, &at, &code, tr.as_ref(), pos, playing)
+                        .await
+                        .map_err(|e| format!("{e}"));
+                    let _ = tx.send(AsyncEvent::JamPolled(res));
                 });
             } else {
                 let tx = self.tx.clone();
@@ -1558,7 +1562,9 @@ impl LumifyMobileApp {
                     self.jam_status = Some(self.l("Jam'e katıldın!", "Joined Jam!").to_string());
                 }
                 AsyncEvent::JamPolled(Ok(Some(s))) => {
-                    self.sync_from_jam(&s);
+                    if !self.is_jam_host {
+                        self.sync_from_jam(&s);
+                    }
                     self.active_jam = Some(s);
                 }
                 AsyncEvent::JamPolled(Ok(None)) => {

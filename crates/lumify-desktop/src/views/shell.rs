@@ -2232,17 +2232,17 @@ fn format_release_notes_lines(raw: &str) -> Vec<(bool, String)> {
 
 fn current_version_notes(is_tr: bool) -> &'static str {
     if is_tr {
-        "### v1.4.0 Yenilikler\n\
-         - Lumify Android APK (Saf Rust — Telefon + Tablet): 4 sekmeli alt bar, Mini Oynatıcı, alt kenarı blurlu kapak & nabızlı ışık, dikey + yatay Tam Ekran Şarkı Sözü\n\
-         - Canlı Jam & Blend + tıklanabilir lumify://jam/... ve lumify://blend/... derin bağlantıları (Linux, Windows & Android)\n\
-         - Arka planda sessiz Ocak–Kasım dinleme verisi toplama (Kasım'da büyük sürpriz için hazır!)\n\
-         - Canlı Google & Discord Girişi (OAuth PKCE, temaya uyumlu monokrom ikonlar), 2 MB bulut avatar ve PC ↔ Android akıllı birleştirme senkronizasyonu"
+        "### v1.4.1 Yenilikler & Düzeltmeler\n\
+         - Canlı Jam Katılımcı Sayısı Düzeltmesi: Ev sahibi artık odaya katılan arkadaşlarını (● Jam · 2, 3...) 3 saniye içinde canlı olarak görüyor\n\
+         - Windows Google / Discord / Spotify OAuth Düzeltmesi: PowerShell Start-Process geçişiyle tarayıcıda localhost:3000 hatası tamamen giderildi\n\
+         - Doğrudan Aramadan Çalma & Kapak Senkronu: Aramadan direkt açılan şarkılarda kapak, sağ panel ve Discord Rich Presence anında yenileniyor\n\
+         - Lumify Android (Tablet & Telefon): Birebir masaüstü Tablet düzeni, 120Hz Şelale geçişleri, blurlu açılır menüler ve düzeltilmiş Google/Discord girişi"
     } else {
-        "### v1.4.0 Highlights\n\
-         - Lumify Android APK (100% Pure Rust — Phone & Tablet): 4-tab bottom nav, Mini-Player dock, blurred lower-edge cover + reactive glow, portrait & landscape Fullscreen Lyrics\n\
-         - Live Jam & Blend with clickable lumify://jam/... & lumify://blend/... deep links across Linux, Windows, and Android\n\
-         - Silent Jan–Nov listening telemetry collection ready for our big November surprise\n\
-         - Live Google & Discord OAuth PKCE (theme-adaptive monochrome logos), 2 MB cloud avatars, and non-destructive PC ↔ Android smart-merge sync"
+        "### v1.4.1 Highlights & Fixes\n\
+         - Live Jam Participant Count Fix: Hosts now see live listener counts (● Jam · 2, 3...) update in real time as friends join\n\
+         - Windows OAuth Fix (Google / Discord / Spotify): Replaced cmd start with PowerShell Start-Process so query parameters are never truncated to localhost:3000\n\
+         - Direct Search Cover & Presence Sync: Playing directly from Search now immediately hydrates covers and refreshes Discord Rich Presence\n\
+         - Lumify Android (Tablet & Phone): 1:1 Desktop Tablet layout, 120Hz Waterfall transitions, frosted blurred modals, and fixed Activity JNI OAuth"
     }
 }
 
