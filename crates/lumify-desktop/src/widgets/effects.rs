@@ -12,7 +12,9 @@ use iced::{
     Background, Border, Color, Element, Event, Font, Gradient, Length, Point, Radians, Rectangle,
     Renderer, Shadow, Size, Theme, Transformation, Vector, mouse, window,
 };
-use lumify_lyrics::{WordSpan, compute_word_spans, hop_state, word_hit, word_sung};
+use lumify_lyrics::{
+    WordSpan, compute_word_spans_for_line, hop_state, word_hit, word_sung,
+};
 use lumify_theme::{MaterialScheme, Rgba};
 
 use crate::style::{is_lite_renderer, to_iced};
@@ -1219,8 +1221,7 @@ pub struct KaraokeLyricLine<'a, Message> {
 impl<'a, Message: 'a> KaraokeLyricLine<'a, Message> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        line_text: &str,
-        line_start_sec: f32,
+        line: &lumify_core::SyncedLyricLine,
         next_line_sec: f32,
         rate: f32,
         time_sec: f32,
@@ -1235,12 +1236,13 @@ impl<'a, Message: 'a> KaraokeLyricLine<'a, Message> {
         accent_color: Rgba,
         outline_color: Rgba,
     ) -> Self {
-        let trimmed = line_text.trim();
+        let line_start_sec = line.timestamp_ms as f32 / 1000.0;
+        let trimmed = line.text.trim();
         let is_blank = trimmed.is_empty() || trimmed == "♪" || trimmed == "♫" || trimmed == "...";
         let (tokens, spans) = if is_blank {
             (Vec::new(), Vec::new())
         } else {
-            compute_word_spans(trimmed, line_start_sec, next_line_sec, rate)
+            compute_word_spans_for_line(line, next_line_sec, rate)
         };
         let mut words = Vec::with_capacity(tokens.len());
         let mut has_gap = Vec::with_capacity(tokens.len());
@@ -1308,7 +1310,7 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for KaraokeLyricL
             return layout::Node::new(Size::new(max_w, (self.font_size * 1.6).max(24.0)));
         }
 
-        let word_gap = (self.font_size * 0.28).max(4.0);
+        let word_gap = (self.font_size * 0.23).max(3.5);
         let unlim = layout::Limits::new(Size::ZERO, Size::new(max_w, f32::INFINITY));
 
         let mut raw_nodes = Vec::with_capacity(self.words.len());
@@ -1645,8 +1647,7 @@ fn draw_diamond(
 
 #[allow(clippy::too_many_arguments)]
 pub fn karaoke_lyric_line<'a, Message: 'a>(
-    line_text: &str,
-    line_start_sec: f32,
+    line: &lumify_core::SyncedLyricLine,
     next_line_sec: f32,
     rate: f32,
     time_sec: f32,
@@ -1662,8 +1663,7 @@ pub fn karaoke_lyric_line<'a, Message: 'a>(
     outline_color: Rgba,
 ) -> Element<'a, Message> {
     Element::new(KaraokeLyricLine::new(
-        line_text,
-        line_start_sec,
+        line,
         next_line_sec,
         rate,
         time_sec,

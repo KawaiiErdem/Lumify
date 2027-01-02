@@ -22,11 +22,12 @@ use lumify_i18n::Language;
 use lumify_lyrics::{active_line_at, fetch_lyrics_smart, parse_lrc, song_rate, translate_lyrics};
 use lumify_providers::{
     CURATED_MIXES, DISCOVER_CATEGORIES, authenticate_spotify_pkce, build_recommendation_queries,
-    demo_soundcheck_lrc, demo_soundcheck_track, ensure_rounded_cover_sync,
-    fetch_album_tracks_online, fetch_and_cache_cover, fetch_spotify_album_tracks,
-    find_local_audio_for_track, import_spotify_playlist, is_track_downloaded_on_disk,
-    open_url_in_browser, resolve_and_download_audio, resolve_lazy_track_ytm,
-    search_catalog_smart, search_online, search_spotify_albums_api,
+    build_supabase_oauth_url, demo_soundcheck_lrc, demo_soundcheck_track,
+    ensure_rounded_cover_sync, fetch_album_tracks_online, fetch_and_cache_cover,
+    fetch_spotify_album_tracks, find_local_audio_for_track, import_spotify_playlist,
+    is_track_downloaded_on_disk, open_url_in_browser, resolve_and_download_audio,
+    resolve_lazy_track_ytm, search_catalog_smart, search_online, search_spotify_albums_api,
+    validate_and_stage_avatar, validate_username,
 };
 use lumify_theme::{
     BackgroundSource, BlurLayout, ColorMode, FontChoice, ThemeConfig, ThemeStyle,
@@ -477,6 +478,8 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         }
     }
     let saved_fs_viz = settings.fullscreen_visualizer_mode % 4;
+    let init_prof_user = settings.profile.username.clone();
+    let init_prof_display = settings.profile.display_name.clone();
     let init_lyrics_loading = initial_track_idx.is_some() && init_lyrics.is_empty();
 
     let mut app = LumifyApp {
@@ -502,6 +505,11 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         last_logo_click: None,
         easter_egg_open: false,
         update_modal_open: false,
+        mini_player_mode: false,
+        profile_modal_open: false,
+        profile_username_input: init_prof_user,
+        profile_display_input: init_prof_display,
+        profile_status_msg: None,
         easter_blur_texture: None,
         window_size: (1340.0, 840.0),
         audio,
@@ -2624,6 +2632,147 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.springs.update_modal_fade.set_target(0.0);
             Task::none()
         }
+        Message::ToggleMiniPlayer => {
+            app.mini_player_mode = !app.mini_player_mode;
+            if app.mini_player_mode {
+                app.fullscreen_lyrics = false;
+                app.springs.fullscreen_fade.set_target(0.0);
+            }
+            let mini = app.mini_player_mode;
+            window::latest().then(move |opt| match opt {
+                Some(id) => {
+                    if mini {
+                        Task::batch([
+                            window::set_min_size(id, Some(iced::Size::new(340.0, 120.0))),
+                            window::resize(id, iced::Size::new(400.0, 138.0)),
+                            window::set_level(id, window::Level::AlwaysOnTop),
+                        ])
+                    } else {
+                        Task::batch([
+                            window::set_level(id, window::Level::Normal),
+                            window::set_min_size(id, Some(iced::Size::new(920.0, 620.0))),
+                            window::resize(id, iced::Size::new(1340.0, 840.0)),
+                        ])
+                    }
+                }
+                None => Task::none(),
+            })
+        }
+        Message::OpenProfileModal => {
+            app.profile_modal_open = true;
+            app.profile_username_input = app.settings.profile.username.clone();
+            app.profile_display_input = app.settings.profile.display_name.clone();
+            app.profile_status_msg = None;
+            app.springs.profile_modal_fade.set_target(1.0);
+            if !app.is_lite_effective() {
+                return window::latest().then(|opt| match opt {
+                    Some(id) => window::screenshot(id).map(Message::EasterBackdropCaptured),
+                    None => Task::none(),
+                });
+            }
+            Task::none()
+        }
+        Message::CloseProfileModal => {
+            app.profile_modal_open = false;
+            app.springs.profile_modal_fade.set_target(0.0);
+            Task::none()
+        }
+        Message::ProfileUsernameChanged(v) => {
+            app.profile_username_input = v;
+            Task::none()
+        }
+        Message::ProfileDisplayNameChanged(v) => {
+            app.profile_display_input = v;
+            Task::none()
+        }
+        Message::SaveProfileDetails => {
+            match validate_username(&app.profile_username_input) {
+                Ok(clean_user) => {
+                    app.settings.profile.username = clean_user.clone();
+                    app.settings.profile.display_name =
+                        app.profile_display_input.trim().chars().take(40).collect();
+                    app.profile_username_input = clean_user;
+                    app.profile_status_msg = Some(
+                        app.l("Profil kaydedildi!", "Profile saved!").to_string(),
+                    );
+                    app.mark_dirty();
+                }
+                Err(e) => {
+                    app.profile_status_msg = Some(format!("{e}"));
+                }
+            }
+            Task::none()
+        }
+        Message::PickProfileAvatar => Task::perform(
+            async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Profil Fotoğrafı Seç (Maks. 2 MB)")
+                    .add_filter("Görsel", &["png", "jpg", "jpeg", "webp"])
+                    .pick_file()
+                    .await
+                    .map(|f| f.path().to_path_buf())
+            },
+            Message::ProfileAvatarPicked,
+        ),
+        Message::ProfileAvatarPicked(Some(src)) => {
+            let prof_dir = LumifyStore::default_data_dir().join("profile");
+            match validate_and_stage_avatar(&src, &prof_dir) {
+                Ok(staged) => {
+                    app.settings.profile.avatar_path =
+                        Some(staged.to_string_lossy().to_string());
+                    app.profile_status_msg = Some(
+                        app.l(
+                            "Profil fotoğrafı güncellendi (2 MB güvenlik kontrolünden geçti).",
+                            "Profile photo updated (passed 2 MB security check).",
+                        )
+                        .to_string(),
+                    );
+                    app.mark_dirty();
+                }
+                Err(e) => {
+                    app.profile_status_msg = Some(format!("{e}"));
+                }
+            }
+            Task::none()
+        }
+        Message::ProfileAvatarPicked(None) => Task::none(),
+        Message::SignInSupabase(provider) => {
+            if app.settings.supabase_url.trim().is_empty() {
+                app.profile_status_msg = Some(
+                    app.l(
+                        "Bulut senkronizasyonu (Supabase) yapılandırması hazır — sunucu URL'si tanımlandığında Google/Discord girişi otomatik aktif olacak. Profil fotoğrafı ve kullanıcı adını şimdi yerel olarak kaydedebilirsin.",
+                        "Cloud sync (Supabase) is ready — Google/Discord login activates once your Supabase project URL is configured. You can save your avatar and username locally right now.",
+                    )
+                    .to_string(),
+                );
+            } else {
+                match build_supabase_oauth_url(&app.settings.supabase_url, &provider) {
+                    Ok(url) => {
+                        let _ = open_url_in_browser(&url);
+                        app.profile_status_msg = Some(
+                            app.l(
+                                "Tarayıcıda giriş ekranı açıldı...",
+                                "Sign-in page opened in your browser...",
+                            )
+                            .to_string(),
+                        );
+                    }
+                    Err(e) => {
+                        app.profile_status_msg = Some(format!("{e}"));
+                    }
+                }
+            }
+            Task::none()
+        }
+        Message::SignOutProfile => {
+            app.settings.profile.signed_in = false;
+            app.settings.profile.access_token = None;
+            app.profile_status_msg = Some(
+                app.l("Oturum kapatıldı.", "Signed out.").to_string(),
+            );
+            app.mark_dirty();
+            Task::none()
+        }
         Message::NoOp => Task::none(),
         Message::StartInAppUpdate => {
             if app.updating_in_progress {
@@ -3457,8 +3606,15 @@ fn theme(app: &LumifyApp) -> Theme {
 }
 
 fn view(app: &LumifyApp) -> Element<'_, Message> {
-    let foreground = if app.onboarding_active {
-        view_onboarding(app)
+    let foreground: Element<'_, Message> = if app.onboarding_active {
+        if app.profile_modal_open || app.springs.profile_modal_fade.value > 0.02 {
+            stack![view_onboarding(app), views::shell::view_profile_modal(app)]
+                .width(Fill)
+                .height(Fill)
+                .into()
+        } else {
+            view_onboarding(app)
+        }
     } else {
         view_shell(app)
     };

@@ -313,6 +313,16 @@ pub enum Message {
     StartInAppUpdate,
     OpenUpdateModal,
     CloseUpdateModal,
+    ToggleMiniPlayer,
+    OpenProfileModal,
+    CloseProfileModal,
+    ProfileUsernameChanged(String),
+    ProfileDisplayNameChanged(String),
+    SaveProfileDetails,
+    PickProfileAvatar,
+    ProfileAvatarPicked(Option<std::path::PathBuf>),
+    SignInSupabase(String),
+    SignOutProfile,
     NoOp,
     UpdateInstallFinished(Result<Option<PathBuf>, String>),
     ClearNotice,
@@ -350,6 +360,7 @@ pub struct SpringBank {
     pub logo_angle: Spring,
     pub easter_fade: Spring,
     pub update_modal_fade: Spring,
+    pub profile_modal_fade: Spring,
     pub lyrics_reveal: Spring,
     pub lyrics_scroll: Spring,
     pub onboarding_fade: Spring,
@@ -372,6 +383,7 @@ impl SpringBank {
             logo_angle: Spring::new(0.0, SpringConfig::FLUID),
             easter_fade: Spring::new(0.0, SpringConfig::FLUID),
             update_modal_fade: Spring::new(0.0, SpringConfig::FLUID),
+            profile_modal_fade: Spring::new(0.0, SpringConfig::FLUID),
             lyrics_reveal: Spring::new(1.0, SpringConfig::FLUID),
             lyrics_scroll: Spring::new(0.0, SpringConfig::GENTLE),
             onboarding_fade: Spring::new(1.0, SpringConfig::GENTLE),
@@ -401,6 +413,7 @@ impl SpringBank {
             || !self.logo_angle.is_settled()
             || !self.easter_fade.is_settled()
             || !self.update_modal_fade.is_settled()
+            || !self.profile_modal_fade.is_settled()
             || !self.lyrics_reveal.is_settled()
             || !self.lyrics_scroll.is_settled()
             || !self.onboarding_fade.is_settled()
@@ -421,6 +434,7 @@ impl SpringBank {
         self.logo_angle.step(dt, intensity);
         self.easter_fade.step(dt, intensity);
         self.update_modal_fade.step(dt, intensity);
+        self.profile_modal_fade.step(dt, intensity);
         self.lyrics_reveal.step(dt, intensity);
         self.lyrics_scroll.step(dt, intensity);
         self.onboarding_fade.step(dt, intensity);
@@ -455,6 +469,11 @@ pub struct LumifyApp {
     pub last_logo_click: Option<Instant>,
     pub easter_egg_open: bool,
     pub update_modal_open: bool,
+    pub mini_player_mode: bool,
+    pub profile_modal_open: bool,
+    pub profile_username_input: String,
+    pub profile_display_input: String,
+    pub profile_status_msg: Option<String>,
     pub easter_blur_texture: Option<WallpaperTexture>,
 
     pub window_size: (f32, f32),

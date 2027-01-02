@@ -19,9 +19,15 @@ Lumify shares 100% pure-Rust crates (`lumify-core`, `lumify-theme`, `lumify-lyri
 - **Fullscreen Lyrics (Mobile)**:
   - Triggered by tapping the lyrics preview or expand icon.
   - Supports **both vertical (portrait) AND horizontal (landscape)** rotation — the ONLY screen on phones allowed to rotate to landscape; all other phone views stay locked to portrait.
+  - **Landscape Layout**: Identical split-stage design to PC (left blurred cover + 3-band reactive visuals, right synced karaoke lyrics). Compact top bar: **Translate** and **Font (`Aa`)** are **icon-only**, remaining controls (`Efekt`, `Güç`, `Senkron`) use short labels, and **Cover Size** editor is omitted on phones.
+  - **Portrait Layout**: Compact header bar at the top with rounded cover art + title/artist melting downward with an audio-reactive blurred glow, full-height centered karaoke lyrics in the middle, and compact floating playback controls + icon-only lyric tools at the bottom.
+  - **Portrait ↔ Landscape Rotation Transition**: Smooth **GPU blur-morph veil** so orientation changes feel fluid rather than snapping.
 
 ## 2. Tablet Layout Specification
 - Keeps the full desktop three-column layout in **both landscape and portrait** orientations thanks to the larger viewport, with touch-friendly hit targets.
+
+## 3. Desktop Companion Feature (`v1.3.0`)
+- **Desktop Mini Player**: 1-click toggle into a compact, always-on-top floating mini-player window on Linux & Windows (cover art, title/artist, play/pause/prev/next, mini seek bar, and 1-click expand back to full workspace).
 
 ## 3. Cross-Device Account & Cloud Sync (PC ↔ Android)
 - Unified **Lumify Account** (`lumify-sync` crate) syncing liked tracks, custom playlists, listening history, theme preset/colors, per-track lyric offsets, and settings in real time between Linux/Windows desktop and Android.

@@ -133,9 +133,42 @@ impl PerformanceMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordTiming {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncedLyricLine {
     pub timestamp_ms: u64,
     pub text: String,
+    #[serde(default)]
+    pub words: Vec<WordTiming>,
+    #[serde(default = "default_true")]
+    pub is_synced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UserProfile {
+    #[serde(default)]
+    pub signed_in: bool,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub avatar_path: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub last_synced_at: Option<String>,
+    #[serde(default)]
+    pub access_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -221,18 +254,19 @@ impl EqPreset {
         }
     }
 
-    /// 5-band gains in dB: [60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz]
+    /// 5-band smooth mastering gains in dB: [60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz]
+    /// Carefully balanced to avoid muddiness and digital clipping.
     pub fn bands_db(self) -> [f32; 5] {
         match self {
             Self::Flat => [0.0, 0.0, 0.0, 0.0, 0.0],
-            Self::BassBoost => [6.5, 4.0, 0.0, 1.0, 2.0],
-            Self::DeepBass => [9.0, 5.5, -1.0, 0.5, 1.5],
-            Self::Vocal => [-2.0, 1.0, 4.5, 3.5, 1.0],
-            Self::Night => [2.5, 1.5, 0.0, -2.5, -4.0],
-            Self::Rock => [4.5, 2.0, -1.0, 3.5, 5.0],
-            Self::Electronic => [5.5, 3.0, 0.5, 2.5, 4.5],
-            Self::LoFi => [3.5, 2.5, 1.0, -3.5, -6.0],
-            Self::Acoustic => [2.0, 1.5, 2.0, 2.5, 3.0],
+            Self::BassBoost => [3.8, 2.0, -0.5, 0.8, 1.5],
+            Self::DeepBass => [5.0, 2.4, -1.2, 0.6, 1.8],
+            Self::Vocal => [-1.5, 0.5, 2.8, 2.4, 1.0],
+            Self::Night => [1.8, 1.0, 0.0, -1.8, -3.0],
+            Self::Rock => [3.0, 1.2, -0.8, 2.4, 3.2],
+            Self::Electronic => [4.0, 1.6, -0.4, 2.0, 3.2],
+            Self::LoFi => [2.2, 1.8, 0.6, -2.5, -4.5],
+            Self::Acoustic => [1.4, 1.0, 1.2, 1.8, 2.2],
             Self::Custom => [0.0, 0.0, 0.0, 0.0, 0.0],
         }
     }
@@ -273,8 +307,8 @@ impl EqSettings {
         if preset != EqPreset::Custom {
             self.bands_db = preset.bands_db();
             self.bass_boost_db = match preset {
-                EqPreset::BassBoost => 3.5,
-                EqPreset::DeepBass => 6.0,
+                EqPreset::BassBoost => 1.5,
+                EqPreset::DeepBass => 2.5,
                 _ => 0.0,
             };
         }
@@ -327,6 +361,12 @@ pub struct AppSettings {
     pub crossfade_secs: f32,
     #[serde(default = "default_audio_quality")]
     pub audio_quality: String,
+    #[serde(default)]
+    pub profile: UserProfile,
+    #[serde(default)]
+    pub supabase_url: String,
+    #[serde(default)]
+    pub supabase_anon_key: String,
 }
 
 fn default_effect_strength() -> f32 {
@@ -377,6 +417,9 @@ impl Default for AppSettings {
             normalize_volume: true,
             crossfade_secs: 0.0,
             audio_quality: default_audio_quality(),
+            profile: UserProfile::default(),
+            supabase_url: String::new(),
+            supabase_anon_key: String::new(),
         }
     }
 }

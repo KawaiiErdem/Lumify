@@ -1,4 +1,5 @@
 pub mod spotify_oauth;
+pub mod supabase_sync;
 
 use std::path::{Path, PathBuf};
 
@@ -6,6 +7,10 @@ pub use spotify_oauth::{
     SPOTIFY_REDIRECT_URI, SpotifyApiAlbum, SpotifyApiTrack, SpotifyAuthSession,
     authenticate_spotify_pkce, fetch_spotify_album_tracks_api, fetch_spotify_playlist_api,
     open_url_in_browser, search_spotify_albums_api, search_spotify_tracks_api,
+};
+pub use supabase_sync::{
+    CloudSyncPayload, MAX_AVATAR_BYTES, SupabaseAuthResult, build_supabase_oauth_url,
+    pull_cloud_sync_state, push_cloud_sync_state, validate_and_stage_avatar, validate_username,
 };
 
 use anyhow::{Context, Result, anyhow};

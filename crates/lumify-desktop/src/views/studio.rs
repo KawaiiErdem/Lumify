@@ -528,7 +528,60 @@ fn settings_audio_eq(app: &LumifyApp) -> Element<'_, Message> {
         preset_grid = preset_grid.push(r);
     }
 
-    let band_labels = ["60 Hz (Sub Bass)", "230 Hz (Bass)", "910 Hz (Mid)", "3.6 kHz (Vokal)", "14 kHz (Tiz)"];
+    let font = resolve_font(&cfg.font);
+    let band_labels = ["60 Hz (Sub)", "230 Hz (Bass)", "910 Hz (Mid)", "3.6 kHz (Vokal)", "14 kHz (Tiz)"];
+    let mut eq_bars = Row::new().spacing(12).align_y(Alignment::End).width(Fill);
+    for (idx, lbl) in band_labels.iter().enumerate() {
+        let db = eq.bands_db[idx].clamp(-12.0, 12.0);
+        let pct = ((db + 12.0) / 24.0).clamp(0.06, 1.0);
+        let bar_h = 12.0 + pct * 62.0;
+        let active_col = if eq.enabled {
+            scheme.primary
+        } else {
+            scheme.outline_variant
+        };
+        eq_bars = eq_bars.push(
+            column![
+                text(format!("{db:+.1}"))
+                    .size(11)
+                    .font(font_bold)
+                    .color(to_iced(if eq.enabled { scheme.primary } else { scheme.on_surface_variant })),
+                container(
+                    container(Space::new().width(Length::Fixed(16.0)).height(Length::Fixed(bar_h)))
+                        .width(Length::Fixed(16.0))
+                        .height(Length::Fixed(bar_h))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(to_iced(active_col))),
+                            border: Border {
+                                radius: 999.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(78.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::End)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(to_iced(scheme.surface_container_highest.with_alpha(0.55)))),
+                    border: Border {
+                        radius: 999.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                text(*lbl)
+                    .size(10)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+            ]
+            .spacing(4)
+            .align_x(Alignment::Center)
+            .width(Fill),
+        );
+    }
+
     let mut bands_col = Column::new().spacing(10).width(Fill);
     for (idx, lbl) in band_labels.iter().enumerate() {
         bands_col = bands_col.push(slider_row(
@@ -543,16 +596,36 @@ fn settings_audio_eq(app: &LumifyApp) -> Element<'_, Message> {
     column![
         section_card(
             app,
-            app.l("Ekolayzır & Hazır Bass Ayarları", "Equalizer & Bass Presets"),
+            app.l("Stüdyo Mastering Ekolayzır (Yumuşak Analog DSP)", "Studio Mastering Equalizer (Warm Soft-Clip DSP)"),
             column![
-                toggler(eq.enabled)
-                    .label(app.l("5-Bant Ekolayzırı Etkinleştir (Anlık DSP)", "Enable 5-Band Equalizer (Live DSP)"))
-                    .style(move |_, s| toggler_style(scheme, s))
-                    .on_toggle(Message::ToggleEqEnabled),
+                row![
+                    toggler(eq.enabled)
+                        .label(app.l("5-Bant Mastering Ekolayzırı Etkinleştir", "Enable 5-Band Mastering Equalizer"))
+                        .style(move |_, s| toggler_style(scheme, s))
+                        .on_toggle(Message::ToggleEqEnabled),
+                    Space::new().width(Fill),
+                    motion_button(text(app.l("Sıfırla", "Reset")).size(12).font(font_bold), scheme, g)
+                        .variant(ButtonVariant::Ghost { selected: false })
+                        .padding([6, 14])
+                        .radius(999.0)
+                        .on_press(Message::SelectEqPreset(EqPreset::Flat)),
+                ]
+                .align_y(Alignment::Center),
+                container(eq_bars)
+                    .padding([12, 16])
+                    .width(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(to_iced(scheme.surface_container.with_alpha(0.65)))),
+                        border: Border {
+                            radius: 16.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
                 preset_grid,
                 bands_col,
-                slider_row(app, app.l("Ekstra Bass Boost (dB)", "Extra Bass Boost (dB)"), eq.bass_boost_db, 0.0..=10.0, Message::SetBassBoost),
-                slider_row(app, app.l("Ön Yükseltme (Preamp dB)", "Preamp Gain (dB)"), eq.preamp_db, -6.0..=6.0, Message::SetPreamp),
+                slider_row(app, app.l("Sıcak Bass Derinliği (dB)", "Warm Bass Shelf (dB)"), eq.bass_boost_db, 0.0..=10.0, Message::SetBassBoost),
+                slider_row(app, app.l("Ön Kazanç (Preamp dB — otomatik koruma aktif)", "Preamp Gain (dB — auto headroom active)"), eq.preamp_db, -6.0..=6.0, Message::SetPreamp),
             ]
             .spacing(12),
         ),

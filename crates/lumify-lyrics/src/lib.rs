@@ -1,7 +1,7 @@
 use anyhow::Result;
-use lumify_core::SyncedLyricLine;
+use lumify_core::{SyncedLyricLine, WordTiming};
 
-/// Parses standard LRC timestamped lyrics (`[mm:ss.xx] line text`).
+/// Parses standard & Enhanced LRC (`[mm:ss.xx] <mm:ss.xx>word ...`) preserving real per-word timestamps!
 pub fn parse_lrc(input: &str) -> Vec<SyncedLyricLine> {
     let mut lines = Vec::new();
     for raw_line in input.lines() {
@@ -23,11 +23,13 @@ pub fn parse_lrc(input: &str) -> Vec<SyncedLyricLine> {
             cursor = &cursor[end_idx + 1..];
         }
 
-        let text = strip_inline_word_tags(cursor.trim());
+        let (text, words) = parse_inline_word_tags(cursor.trim());
         for ts in timestamps {
             lines.push(SyncedLyricLine {
                 timestamp_ms: ts,
                 text: text.clone(),
+                words: words.clone(),
+                is_synced: true,
             });
         }
     }
@@ -54,10 +56,14 @@ fn parse_timestamp_ms(tag: &str) -> Option<u64> {
     Some(mins * 60_000 + secs * 1_000 + millis)
 }
 
-/// Strips enhanced LRC inline word timestamps like `<00:12.34>` from display text.
-fn strip_inline_word_tags(raw: &str) -> String {
+/// Parses Enhanced LRC inline word timestamps `<00:12.34>word` into clean display text + real `WordTiming` entries.
+fn parse_inline_word_tags(raw: &str) -> (String, Vec<WordTiming>) {
     let mut out = String::with_capacity(raw.len());
+    let mut segments: Vec<(u64, String)> = Vec::new();
+    let mut cur_ts: Option<u64> = None;
+    let mut cur_word = String::new();
     let mut chars = raw.chars().peekable();
+
     while let Some(c) = chars.next() {
         if c == '<' {
             let mut buf = String::new();
@@ -69,7 +75,15 @@ fn strip_inline_word_tags(raw: &str) -> String {
                 }
                 buf.push(inner);
             }
-            if closed && parse_timestamp_ms(&buf).is_some() {
+            if closed && let Some(ms) = parse_timestamp_ms(&buf) {
+                if let Some(prev_ts) = cur_ts.take() {
+                    let w = cur_word.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !w.is_empty() {
+                        segments.push((prev_ts, w));
+                    }
+                    cur_word.clear();
+                }
+                cur_ts = Some(ms);
                 continue;
             }
             out.push('<');
@@ -79,9 +93,33 @@ fn strip_inline_word_tags(raw: &str) -> String {
             }
         } else {
             out.push(c);
+            if cur_ts.is_some() {
+                cur_word.push(c);
+            }
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    if let Some(prev_ts) = cur_ts {
+        let w = cur_word.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !w.is_empty() {
+            segments.push((prev_ts, w));
+        }
+    }
+
+    let mut words = Vec::with_capacity(segments.len());
+    for i in 0..segments.len() {
+        let (start_ms, ref text) = segments[i];
+        let end_ms = segments
+            .get(i + 1)
+            .map(|(n, _)| (*n).max(start_ms + 90))
+            .unwrap_or(start_ms + 450);
+        words.push(WordTiming {
+            start_ms,
+            end_ms,
+            text: text.clone(),
+        });
+    }
+    let clean_text = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    (clean_text, words)
 }
 
 /// Returns the active lyric index and line for a given playback position in milliseconds.
@@ -349,11 +387,51 @@ pub fn song_rate(lines: &[SyncedLyricLine]) -> f32 {
 }
 
 /// Realistic duration the singer actually spends singing `text` inside an available `room_secs` window.
+/// Prevents short lines like "I don't know" from stretching sluggishly across long instrumental gaps!
 pub fn sung_span(text: &str, room_secs: f32, rate: f32) -> f32 {
     let room = room_secs.max(0.35);
     let u = line_units(text);
-    let est = (u / rate.clamp(2.0, 9.0) + 0.25) * 1.22;
-    (room * 0.92).min(est).clamp(0.28, room)
+    let est = (u / rate.clamp(2.4, 8.5) + 0.22) * 1.15;
+    // Hard natural ceiling per syllable so short 2-4 word phrases finish crisply before silent gaps
+    let max_natural = (u * 0.42 + 0.75).max(0.65);
+    (room * 0.90).min(est).min(max_natural).clamp(0.28, room)
+}
+
+/// Computes per-word timing spans for a `SyncedLyricLine`, using REAL TTML / Enhanced LRC word
+/// timestamps whenever available and falling back to syllable-weighted estimation otherwise!
+pub fn compute_word_spans_for_line(
+    line: &SyncedLyricLine,
+    next_line_sec: f32,
+    rate: f32,
+) -> (Vec<LyricToken>, Vec<WordSpan>) {
+    if !line.words.is_empty() {
+        let mut tokens = Vec::with_capacity(line.words.len());
+        let mut spans = Vec::with_capacity(line.words.len());
+        for (idx, wt) in line.words.iter().enumerate() {
+            let trimmed = wt.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let is_adlib = trimmed.starts_with('(') || trimmed.ends_with(')');
+            let from_sec = wt.start_ms as f32 / 1000.0;
+            let to_sec = (wt.end_ms as f32 / 1000.0).max(from_sec + 0.08);
+            tokens.push(LyricToken {
+                text: trimmed.to_string(),
+                has_gap: idx > 0,
+                is_adlib,
+            });
+            spans.push(WordSpan {
+                from_sec,
+                to_sec,
+                is_adlib,
+            });
+        }
+        if !tokens.is_empty() {
+            return (tokens, spans);
+        }
+    }
+    let start_sec = line.timestamp_ms as f32 / 1000.0;
+    compute_word_spans(&line.text, start_sec, next_line_sec, rate)
 }
 
 /// Computes syllable-weighted per-word timing spans for a lyric line, matching `sekaipop`'s timing model.
@@ -684,6 +762,7 @@ fn response_to_lines(
         if non_empty.is_empty() {
             return Vec::new();
         }
+        // Mark unsynced plain lyrics honestly (`is_synced: false`) instead of fabricating drifting timestamps!
         let intro_ms: u64 = if duration_secs > 20 {
             ((duration_secs * 1000) / 14).clamp(4_000, 12_000)
         } else {
@@ -701,6 +780,8 @@ fn response_to_lines(
             .map(|(i, text)| SyncedLyricLine {
                 timestamp_ms: intro_ms + i as u64 * step_ms,
                 text: text.to_string(),
+                words: Vec::new(),
+                is_synced: false,
             })
             .collect();
     }
@@ -843,14 +924,28 @@ pub async fn fetch_lrclib(
     Ok(Vec::new())
 }
 
-/// Formats synced lyrics back to standard LRC text for local disk caching.
+/// Formats synced lyrics back to Enhanced LRC (preserving real word timestamps when present).
 pub fn format_lrc(lines: &[SyncedLyricLine]) -> String {
     let mut out = String::new();
     for line in lines {
         let mins = line.timestamp_ms / 60_000;
         let secs = (line.timestamp_ms % 60_000) / 1000;
         let centis = (line.timestamp_ms % 1000) / 10;
-        out.push_str(&format!("[{mins:02}:{secs:02}.{centis:02}]{}\n", line.text));
+        if !line.words.is_empty() {
+            out.push_str(&format!("[{mins:02}:{secs:02}.{centis:02}]"));
+            for (idx, w) in line.words.iter().enumerate() {
+                let wm = w.start_ms / 60_000;
+                let ws = (w.start_ms % 60_000) / 1000;
+                let wc = (w.start_ms % 1000) / 10;
+                if idx > 0 {
+                    out.push(' ');
+                }
+                out.push_str(&format!("<{wm:02}:{ws:02}.{wc:02}>{}", w.text));
+            }
+            out.push('\n');
+        } else {
+            out.push_str(&format!("[{mins:02}:{secs:02}.{centis:02}]{}\n", line.text));
+        }
     }
     out
 }
@@ -883,7 +978,17 @@ fn parse_ttml_time_ms(raw: &str) -> Option<u64> {
     }
 }
 
-/// Parses TTML XML (`<p begin="00:18.600">...</p>`) returned by Better Lyrics into synced lines.
+fn decode_xml_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+/// Parses TTML XML (`<p begin="00:18.600"><span begin="..." end="...">word</span></p>`)
+/// preserving REAL word-level timing spans whenever `<span>` tags carry `begin`/`end`!
 pub fn parse_ttml(xml: &str) -> Vec<SyncedLyricLine> {
     let mut lines = Vec::new();
     let mut rest = xml;
@@ -900,18 +1005,57 @@ pub fn parse_ttml(xml: &str) -> Vec<SyncedLyricLine> {
         let inner = &rest[..close_idx];
         rest = &rest[close_idx + 4..];
 
-        let begin_ms = attrs
-            .find("begin=\"")
-            .and_then(|i| {
-                let sub = &attrs[i + 7..];
-                let end = sub.find('"')?;
-                parse_ttml_time_ms(&sub[..end])
-            });
+        let begin_ms = attrs.find("begin=\"").and_then(|i| {
+            let sub = &attrs[i + 7..];
+            let end = sub.find('"')?;
+            parse_ttml_time_ms(&sub[..end])
+        });
         let Some(ts_ms) = begin_ms else {
             continue;
         };
 
-        // Strip inner XML tags (<span> etc.) and decode basic XML entities
+        // Extract real word-level <span begin="..." end="...">word</span> timings when present!
+        let mut words = Vec::new();
+        let mut span_rest = inner;
+        while let Some(sp_start) = span_rest.find("<span ") {
+            span_rest = &span_rest[sp_start + 6..];
+            let Some(sp_end) = span_rest.find('>') else {
+                break;
+            };
+            let sp_attrs = &span_rest[..sp_end];
+            span_rest = &span_rest[sp_end + 1..];
+            let Some(sp_close) = span_rest.find("</span>") else {
+                break;
+            };
+            let sp_inner = &span_rest[..sp_close];
+            span_rest = &span_rest[sp_close + 7..];
+
+            if let Some(wb) = sp_attrs.find("begin=\"").and_then(|i| {
+                let sub = &sp_attrs[i + 7..];
+                parse_ttml_time_ms(&sub[..sub.find('"')?])
+            }) {
+                let we = sp_attrs
+                    .find("end=\"")
+                    .and_then(|i| {
+                        let sub = &sp_attrs[i + 5..];
+                        parse_ttml_time_ms(&sub[..sub.find('"')?])
+                    })
+                    .unwrap_or(wb + 350);
+                let w_clean = decode_xml_entities(sp_inner)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !w_clean.is_empty() {
+                    words.push(WordTiming {
+                        start_ms: wb,
+                        end_ms: we.max(wb + 80),
+                        text: w_clean,
+                    });
+                }
+            }
+        }
+
+        // Strip inner XML tags to build clean line text
         let mut clean = String::with_capacity(inner.len());
         let mut in_tag = false;
         for ch in inner.chars() {
@@ -922,18 +1066,16 @@ pub fn parse_ttml(xml: &str) -> Vec<SyncedLyricLine> {
                 _ => {}
             }
         }
-        let decoded = clean
-            .replace("&amp;", "&")
-            .replace("&apos;", "'")
-            .replace("&#39;", "'")
-            .replace("&quot;", "\"")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">");
-        let text = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = decode_xml_entities(&clean)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         if !text.is_empty() {
             lines.push(SyncedLyricLine {
                 timestamp_ms: ts_ms,
                 text,
+                words,
+                is_synced: true,
             });
         }
     }
@@ -941,8 +1083,22 @@ pub fn parse_ttml(xml: &str) -> Vec<SyncedLyricLine> {
     lines
 }
 
+/// Verifies a parsed synced lyric list fits the playing audio's real duration (rejects wrong-speed cuts!).
+fn lines_fit_duration(lines: &[SyncedLyricLine], duration_secs: u64) -> bool {
+    if lines.is_empty() {
+        return false;
+    }
+    if duration_secs < 20 {
+        return true;
+    }
+    let last_sec = lines.last().map(|l| l.timestamp_ms as f64 / 1000.0).unwrap_or(0.0);
+    // Reject lyrics that overshoot the song by >12s OR end suspiciously early (<42% of song length)
+    last_sec <= duration_secs as f64 + 12.0 && last_sec >= (duration_secs as f64 * 0.42).min(45.0)
+}
+
 /// Queries Better Lyrics (`api.betterlyrics.org` / `lyrics-api.boidu.dev`).
-/// Works keyless for cached tracks and uses optional user-supplied `X-API-Key` when configured.
+/// Skips tempo-variant tracks (`Slowed`/`Sped Up`/`Nightcore`) so unscaled 1.0x lyrics NEVER
+/// hijack slowed/sped-up songs!
 pub async fn fetch_better_lyrics(
     track_name: &str,
     artist_name: &str,
@@ -950,12 +1106,16 @@ pub async fn fetch_better_lyrics(
     duration_secs: u64,
     api_key: Option<&str>,
 ) -> Option<Vec<SyncedLyricLine>> {
+    // CRITICAL: Never serve unscaled 1.0x Better Lyrics for Slowed / Sped Up / Nightcore tracks!
+    if is_tempo_variant(track_name) {
+        return None;
+    }
     let (artist, title) = split_artist_title(track_name, artist_name);
     if title.is_empty() || artist.is_empty() {
         return None;
     }
     let client = reqwest::Client::builder()
-        .user_agent("Lumify/1.2.0 (https://github.com/KawaiiErdem/Lumify)")
+        .user_agent("Lumify/1.3.0 (https://github.com/KawaiiErdem/Lumify)")
         .timeout(std::time::Duration::from_secs(4))
         .build()
         .ok()?;
@@ -994,7 +1154,7 @@ pub async fn fetch_better_lyrics(
         };
         if let Some(ttml) = val.get("ttml").and_then(|v| v.as_str()) {
             let parsed = parse_ttml(ttml);
-            if !parsed.is_empty() {
+            if lines_fit_duration(&parsed, duration_secs) {
                 return Some(parsed);
             }
         }
@@ -1004,7 +1164,7 @@ pub async fn fetch_better_lyrics(
             .and_then(|v| v.as_str())
         {
             let parsed = parse_lrc(lrc);
-            if !parsed.is_empty() {
+            if lines_fit_duration(&parsed, duration_secs) {
                 return Some(parsed);
             }
         }
@@ -1012,11 +1172,95 @@ pub async fn fetch_better_lyrics(
     None
 }
 
-/// Smart multi-tier lyrics fetcher:
-/// 1. Local disk cache (`cache_dir/lyrics/<hash>.lrc`) — 0ms instant hit
-/// 2. Better Lyrics (keyless cache-hit, or user-configured `X-API-Key`)
-/// 3. LRCLIB (exact variant first -> base title fallback)
-/// Automatically saves fetched synced lyrics to the local disk cache.
+/// Free NetEase Cloud Music (`music.163.com`) synced LRC fallback with strict duration check.
+pub async fn fetch_netease_lyrics(
+    track_name: &str,
+    artist_name: &str,
+    duration_secs: u64,
+) -> Option<Vec<SyncedLyricLine>> {
+    if is_tempo_variant(track_name) {
+        return None;
+    }
+    let (artist, title) = split_artist_title(track_name, artist_name);
+    if title.is_empty() {
+        return None;
+    }
+    let q = if artist.is_empty() {
+        title.clone()
+    } else {
+        format!("{artist} {title}")
+    };
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0")
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let search_url = reqwest::Url::parse_with_params(
+        "https://music.163.com/api/search/get/web",
+        &[("s", q.as_str()), ("type", "1"), ("limit", "5")],
+    )
+    .ok()?;
+    let resp = client
+        .get(search_url)
+        .header("Referer", "https://music.163.com/")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: serde_json::Value = resp.json().await.ok()?;
+    let songs = val.pointer("/result/songs")?.as_array()?;
+
+    // Pick the first song whose duration is within ±6s of the playing track
+    let mut best_id: Option<u64> = None;
+    for song in songs {
+        let Some(sid) = song.get("id").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let dur_s = song.get("duration").and_then(|v| v.as_u64()).unwrap_or(0) / 1000;
+        if duration_secs > 15 && dur_s > 15 && dur_s.abs_diff(duration_secs) > 6 {
+            continue;
+        }
+        let s_name = song.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let req_t = norm_tokens(&title);
+        let cand_t = norm_tokens(s_name);
+        if req_t.is_empty() || cand_t.is_empty() {
+            continue;
+        }
+        let hits = req_t.iter().filter(|w| cand_t.contains(w)).count();
+        if (hits as f32 / req_t.len().max(cand_t.len()) as f32) < 0.60 {
+            continue;
+        }
+        best_id = Some(sid);
+        break;
+    }
+    let song_id = best_id?;
+    let lrc_url = format!("https://music.163.com/api/song/lyric?id={song_id}&lv=1&tv=-1");
+    let lrc_resp = client
+        .get(&lrc_url)
+        .header("Referer", "https://music.163.com/")
+        .send()
+        .await
+        .ok()?;
+    if !lrc_resp.status().is_success() {
+        return None;
+    }
+    let lrc_val: serde_json::Value = lrc_resp.json().await.ok()?;
+    let raw_lrc = lrc_val.pointer("/lrc/lyric")?.as_str()?;
+    let parsed = parse_lrc(raw_lrc);
+    if lines_fit_duration(&parsed, duration_secs) {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+/// Smart multi-tier lyrics fetcher (v2 cache — automatically invalidates stale v1.2.0 caches!):
+/// 1. Local disk cache (`cache_dir/lyrics/v2_<hash>.lrc`) — 0ms instant hit, preserves real word timings
+/// 2. Better Lyrics (normal-speed tracks only, duration-verified; keyless cache-hit or optional `X-API-Key`)
+/// 3. LRCLIB (native Slowed/Sped-Up variant first -> base title fallback with strict sanity checks)
+/// 4. NetEase Cloud Music (`music.163.com`, duration-verified within ±6s)
 pub async fn fetch_lyrics_smart(
     track_name: &str,
     artist_name: &str,
@@ -1026,12 +1270,13 @@ pub async fn fetch_lyrics_smart(
     better_lyrics_api_key: Option<&str>,
 ) -> Result<Vec<SyncedLyricLine>> {
     let cache_key = format!(
-        "{}|{}|{}",
+        "v2|{}|{}|{}",
         track_name.trim().to_lowercase(),
         artist_name.trim().to_lowercase(),
-        duration_secs / 5
+        duration_secs / 4
     );
-    let cache_file = cache_dir.map(|dir| dir.join("lyrics").join(format!("{}.lrc", fnv1a_hex(&cache_key))));
+    let cache_file =
+        cache_dir.map(|dir| dir.join("lyrics").join(format!("v2_{}.lrc", fnv1a_hex(&cache_key))));
 
     if let Some(path) = &cache_file
         && let Ok(raw) = std::fs::read_to_string(path)
@@ -1048,12 +1293,20 @@ pub async fn fetch_lyrics_smart(
     {
         bl
     } else {
-        fetch_lrclib(track_name, artist_name, album_name, duration_secs)
+        let lrc = fetch_lrclib(track_name, artist_name, album_name, duration_secs)
             .await
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !lrc.is_empty() && lrc.iter().any(|l| l.is_synced) {
+            lrc
+        } else if let Some(ne) = fetch_netease_lyrics(track_name, artist_name, duration_secs).await {
+            ne
+        } else {
+            lrc
+        }
     };
 
     if !lines.is_empty()
+        && lines.iter().any(|l| l.is_synced)
         && let Some(path) = &cache_file
     {
         if let Some(parent) = path.parent() {
@@ -1173,8 +1426,18 @@ mod tests {
         assert!(arch >= 0.0 && arch <= 1.0);
 
         let lines = vec![
-            SyncedLyricLine { timestamp_ms: 1_000, text: "Line one".into() },
-            SyncedLyricLine { timestamp_ms: 4_000, text: "Line two".into() },
+            SyncedLyricLine {
+                timestamp_ms: 1_000,
+                text: "Line one".into(),
+                words: Vec::new(),
+                is_synced: true,
+            },
+            SyncedLyricLine {
+                timestamp_ms: 4_000,
+                text: "Line two".into(),
+                words: Vec::new(),
+                is_synced: true,
+            },
         ];
         assert!((lyrics_cursor(&lines, 2.0, 0.45) - 0.0).abs() < 1e-4);
         let climbing = lyrics_cursor(&lines, 3.80, 0.45);
@@ -1188,10 +1451,14 @@ mod tests {
             SyncedLyricLine {
                 timestamp_ms: 18_600,
                 text: "Sometimes I feel like I'm not into money and fame".into(),
+                words: Vec::new(),
+                is_synced: true,
             },
             SyncedLyricLine {
                 timestamp_ms: 23_000,
                 text: "Second line".into(),
+                words: Vec::new(),
+                is_synced: true,
             },
         ];
         // During instrumental intro (0s..18s), cursor MUST stay at -1.0 (waiting, NOT singing line 0!)
@@ -1204,15 +1471,23 @@ mod tests {
         // Once vocal starts (18.6s+), line 0 is active
         assert!((lyrics_cursor(&lines, 19.0, 0.45) - 0.0).abs() < 1e-4);
 
-        let ttml = r#"<tt><body><div><p begin="00:18.600" end="00:22.000"><span>Sometimes</span> &amp; forever</p><p begin="23.5s">Next line</p></div></body></tt>"#;
+        let ttml = r#"<tt><body><div><p begin="00:18.600" end="00:22.000"><span begin="00:18.600" end="00:19.400">Sometimes</span> <span begin="00:19.500" end="00:20.400">&amp; forever</span></p><p begin="23.5s">Next line</p></div></body></tt>"#;
         let parsed = parse_ttml(ttml);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].timestamp_ms, 18_600);
         assert_eq!(parsed[0].text, "Sometimes & forever");
+        assert_eq!(parsed[0].words.len(), 2);
+        assert_eq!(parsed[0].words[0].start_ms, 18_600);
+        assert_eq!(parsed[0].words[1].start_ms, 19_500);
         assert_eq!(parsed[1].timestamp_ms, 23_500);
 
         let roundtrip = parse_lrc(&format_lrc(&parsed));
         assert_eq!(roundtrip.len(), 2);
         assert_eq!(roundtrip[0].text, "Sometimes & forever");
+        assert_eq!(roundtrip[0].words.len(), 2);
+
+        // Short phrase "I don't know" followed by a 7-second gap MUST finish crisply (<2.3s), not crawl!
+        let short_span = sung_span("I don't know", 7.0, 3.2);
+        assert!(short_span < 2.3, "short phrase should not stretch across 7s gap: {short_span}");
     }
 }

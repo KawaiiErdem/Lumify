@@ -1,5 +1,6 @@
 use iced::widget::{
-    Column, Row, Space, column, container, image, mouse_area, row, shader, stack, text, text_input,
+    Column, Row, Space, column, container, image, mouse_area, rich_text, row, shader, span, stack,
+    text, text_input,
 };
 use iced::{Alignment, Background, Border, ContentFit, Element, Fill, Length};
 use lumify_core::{PlaybackStatus, RepeatMode, ShuffleMode, format_duration_ms};
@@ -56,6 +57,39 @@ fn wave_dots_loader<'a>(time: f32, color: Rgba, dot_sz: f32) -> Element<'a, Mess
     dots.into()
 }
 
+/// Renders an inactive lyric line with consistent parenthesized `(ad-lib)` styling (smaller & softer)
+/// so ad-libs NEVER pop back to full size before or after a line is sung!
+fn styled_inactive_lyric<'a>(
+    raw: &str,
+    font_size: f32,
+    font: iced::Font,
+    color: Rgba,
+) -> Element<'a, Message> {
+    let tokens = lumify_lyrics::tokenize_lyric_line(raw);
+    if tokens.is_empty() || !tokens.iter().any(|t| t.is_adlib) {
+        return text(raw.to_string()).size(font_size).font(font).into();
+    }
+    let mut spans: Vec<iced::widget::text::Span<'_, Message>> = Vec::with_capacity(tokens.len());
+    for (i, tok) in tokens.into_iter().enumerate() {
+        let mut s_txt = String::new();
+        if i > 0 && tok.has_gap {
+            s_txt.push(' ');
+        }
+        s_txt.push_str(&tok.text);
+        if tok.is_adlib {
+            spans.push(
+                span(s_txt)
+                    .size((font_size * 0.78).max(11.0))
+                    .font(font)
+                    .color(to_iced(color.with_alpha((color.a * 0.74).clamp(0.08, 0.9)))),
+            );
+        } else {
+            spans.push(span(s_txt).size(font_size).font(font));
+        }
+    }
+    rich_text(spans).into()
+}
+
 fn effective_glass(app: &LumifyApp) -> f32 {
     if app.is_lite_effective() {
         0.0
@@ -65,6 +99,10 @@ fn effective_glass(app: &LumifyApp) -> f32 {
 }
 
 pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
+    if app.mini_player_mode {
+        return view_mini_player(app);
+    }
+
     let scheme = app.active_scheme;
     let cfg = &app.theme_cfg;
     let fs_p = app.springs.fullscreen_fade.value.clamp(0.0, 1.0);
@@ -115,6 +153,10 @@ pub fn view_shell(app: &LumifyApp) -> Element<'_, Message> {
 
     if app.update_modal_open || app.springs.update_modal_fade.value > 0.02 {
         layers.push(view_update_modal(app));
+    }
+
+    if app.profile_modal_open || app.springs.profile_modal_fade.value > 0.02 {
+        layers.push(view_profile_modal(app));
     }
 
     if app.playlist_picker_track.is_some() {
@@ -346,16 +388,78 @@ fn view_top_bar(app: &LumifyApp) -> Element<'_, Message> {
     .radius(999.0)
     .on_press(Message::ToggleLyricsPanel);
 
+    let mini_btn = motion_button(
+        text(app.l("Mini", "Mini")).size(11).font(resolve_font_semibold(&cfg.font)),
+        scheme,
+        g,
+    )
+    .variant(ButtonVariant::Ghost { selected: false })
+    .padding([7, 11])
+    .radius(999.0)
+    .on_press(Message::ToggleMiniPlayer);
+
+    let profile_avatar_visual: Element<'_, Message> =
+        if let Some(av_path) = &app.settings.profile.avatar_path
+            && std::path::Path::new(av_path).is_file()
+        {
+            image(image::Handle::from_path(av_path))
+                .width(Length::Fixed(32.0))
+                .height(Length::Fixed(32.0))
+                .border_radius(999.0)
+                .content_fit(ContentFit::Cover)
+                .into()
+        } else {
+            let initial = app
+                .settings
+                .profile
+                .display_name
+                .chars()
+                .next()
+                .or_else(|| app.settings.profile.username.chars().next())
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "L".to_string());
+            container(
+                text(initial)
+                    .size(14)
+                    .font(resolve_font_semibold(&cfg.font))
+                    .color(to_iced(scheme.on_primary_container)),
+            )
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .center_x(Length::Fixed(32.0))
+            .center_y(Length::Fixed(32.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(to_iced(scheme.primary_container))),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
+        };
+
+    let profile_btn = motion_button(profile_avatar_visual, scheme, g)
+        .variant(ButtonVariant::Surface {
+            selected: app.profile_modal_open,
+        })
+        .padding(3)
+        .radius(999.0)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::OpenProfileModal);
+
     row![
         Space::new().width(Length::Fixed(72.0)),
         Space::new().width(Fill),
         home_btn,
         search_bar,
         Space::new().width(Fill),
+        mini_btn,
         eq_btn,
         lyrics_toggle,
+        profile_btn,
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Alignment::Center)
     .width(Fill)
     .into()
@@ -959,23 +1063,24 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
             };
 
             // CONSTANT headroom (18.0px) + CONSTANT font size (15.5px) on BOTH active & inactive lines:
-            // Only activate karaoke cursor when vocals have actually started (or within 0.45s lead-in)!
+            // Keep KaraokeLyricLine for nearby lines (`smooth_dist < 1.85`) -> ZERO horizontal shrink/snap!
             let vocals_started = app.active_lyric_index.is_some() || cursor_v > -0.55;
             let is_wave_approaching = vocals_started && cursor_dist > -0.02 && cursor_dist < 0.92;
-            let rendered_line: Element<'_, Message> = if focus > 0.03 || is_wave_approaching {
+            let rendered_line: Element<'_, Message> = if focus > 0.005 || is_wave_approaching || (vocals_started && smooth_dist < 1.85) {
                 let start_sec = line.timestamp_ms as f32 / 1000.0;
                 let next_sec = app
                     .lyrics
                     .get(i + 1)
                     .map(|n| n.timestamp_ms as f32 / 1000.0)
                     .unwrap_or_else(|| total_dur_sec.max(start_sec + 4.0));
-                let dim_col = scheme.on_surface.with_alpha(0.46 + (1.0 - focus) * 0.24);
-                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.14);
+                let active_dim = 0.46 + (1.0 - focus) * 0.24;
+                let dim_alpha = base_alpha + (active_dim - base_alpha) * focus;
+                let dim_col = scheme.on_surface.with_alpha(dim_alpha.clamp(0.10, 0.98));
+                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.14).with_alpha(reveal);
 
                 let mut item_col = Column::new().spacing(4).width(Fill);
                 item_col = item_col.push(karaoke_lyric_line(
-                    &line.text,
-                    start_sec,
+                    line,
                     next_sec,
                     lyric_rate,
                     lyric_t,
@@ -999,14 +1104,14 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
                         text(tr_line)
                             .size(12)
                             .font(lyrics_font)
-                            .color(to_iced(scheme.on_surface_variant.with_alpha(0.85))),
+                            .color(to_iced(scheme.on_surface_variant.with_alpha(0.85 * reveal))),
                     );
                 }
                 container(item_col).padding([0, 4]).width(Fill).into()
             } else {
                 let line_color = scheme.on_surface.with_alpha(base_alpha);
                 let mut item_col = Column::new().spacing(2);
-                item_col = item_col.push(text(&line.text).size(15.5).font(lyrics_font_bold));
+                item_col = item_col.push(styled_inactive_lyric(&line.text, 15.5, lyrics_font_bold, line_color));
                 if app.settings.lyrics_translate_enabled
                     && let Some(tr_line) = app.translated_lyrics.get(i)
                     && !tr_line.is_empty()
@@ -1732,7 +1837,8 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
         .padding([120, 36])
         .align_x(Alignment::Start);
 
-    if app.fullscreen_sync_open {
+    // Pinned Fine Sync bar (sits fixed directly under top_bar, NEVER scrolls off-screen!)
+    let pinned_sync_row: Option<Element<'_, Message>> = if app.fullscreen_sync_open {
         let cur_off = app.current_track_offset_ms();
         let sync_bar = container(
             row![
@@ -1773,10 +1879,12 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
             .spacing(8)
             .align_y(Alignment::Center),
         )
-        .padding([8, 14])
+        .padding([7, 14])
         .style(move |_| surface_card_style(scheme, cfg, g.max(0.45), true, app.is_lite_effective()));
-        fs_lyrics_col = fs_lyrics_col.push(sync_bar);
-    }
+        Some(row![Space::new().width(Fill), sync_bar].width(Fill).into())
+    } else {
+        None
+    };
 
     if app.lyrics.is_empty() {
         if app.lyrics_loading {
@@ -1820,20 +1928,22 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
 
             let vocals_started = app.active_lyric_index.is_some() || cursor_v > -0.55;
             let is_wave_approaching = vocals_started && cursor_dist > -0.02 && cursor_dist < 0.92;
-            let rendered: Element<'_, Message> = if focus > 0.03 || is_wave_approaching {
+            // Keep KaraokeLyricLine for nearby lines (`smooth_dist < 1.85`) so exiting lines NEVER shrink/snap!
+            let rendered: Element<'_, Message> = if focus > 0.005 || is_wave_approaching || (vocals_started && smooth_dist < 1.85) {
                 let start_sec = line.timestamp_ms as f32 / 1000.0;
                 let next_sec = app
                     .lyrics
                     .get(i + 1)
                     .map(|n| n.timestamp_ms as f32 / 1000.0)
                     .unwrap_or_else(|| total_dur_sec.max(start_sec + 4.0));
-                let dim_col = scheme.on_surface.with_alpha(0.42 + (1.0 - focus) * 0.28);
-                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.16);
+                let active_dim = 0.42 + (1.0 - focus) * 0.28;
+                let dim_alpha = base_alpha + (active_dim - base_alpha) * focus;
+                let dim_col = scheme.on_surface.with_alpha(dim_alpha.clamp(0.08, 1.0));
+                let lit_col = scheme.primary.lerp(scheme.on_surface, 0.16).with_alpha(reveal);
 
                 let mut block = Column::new().spacing(6).width(Fill);
                 block = block.push(karaoke_lyric_line(
-                    &line.text,
-                    start_sec,
+                    line,
                     next_sec,
                     lyric_rate,
                     lyric_t,
@@ -1857,14 +1967,14 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
                         text(tr_line)
                             .size(15)
                             .font(lyrics_font)
-                            .color(to_iced(scheme.on_surface_variant.with_alpha(0.88))),
+                            .color(to_iced(scheme.on_surface_variant.with_alpha(0.88 * reveal))),
                     );
                 }
                 block.into()
             } else {
                 let line_col = scheme.on_surface.with_alpha(base_alpha);
                 let mut block = Column::new().spacing(4);
-                block = block.push(text(&line.text).size(23.0).font(lyrics_font_bold));
+                block = block.push(styled_inactive_lyric(&line.text, 23.0, lyrics_font_bold, line_col));
                 if app.settings.lyrics_translate_enabled
                     && let Some(tr_line) = app.translated_lyrics.get(i)
                     && !tr_line.is_empty()
@@ -1904,23 +2014,24 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
         0.97 + 0.03 * ease,
     );
 
-    container(
-        column![
-            top_bar,
-            row![left_pane, right_pane]
-                .spacing(16)
-                .width(Fill)
-                .height(Fill)
-                .align_y(Alignment::Center),
-        ]
-        .spacing(12)
+    let mut fs_root = Column::new().spacing(10).width(Fill).height(Fill);
+    fs_root = fs_root.push(top_bar);
+    if let Some(sync_row) = pinned_sync_row {
+        fs_root = fs_root.push(sync_row);
+    }
+    fs_root = fs_root.push(
+        row![left_pane, right_pane]
+            .spacing(16)
+            .width(Fill)
+            .height(Fill)
+            .align_y(Alignment::Center),
+    );
+
+    container(fs_root)
+        .padding([20, 28])
         .width(Fill)
-        .height(Fill),
-    )
-    .padding([20, 28])
-    .width(Fill)
-    .height(Fill)
-    .into()
+        .height(Fill)
+        .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -2096,21 +2207,21 @@ fn format_release_notes_lines(raw: &str) -> Vec<(bool, String)> {
 
 fn current_version_notes(is_tr: bool) -> &'static str {
     if is_tr {
-        "### v1.1.5 Yenilikler\n\
-         - Yeni blurlu Uygulama İçi Güncelleme penceresi ve sürüm notları görünümü\n\
-         - Lumiya (L logosu) penceresinde dahili sürüm notları\n\
-         - Kısık seste bile tam dinamik arka plan renk/efekt tepkisi\n\
-         - Spotify bağlı kullanıcılarda albüm + şarkı araması ve Albümler görünümü\n\
-         - Slowed / Sped Up ve normal şarkılar için geliştirilmiş söz senkronu\n\
-         - Linux atomik kendi kendini güncelleme (ETXTBSY düzeltmesi)"
+        "### v1.3.0 Yenilikler\n\
+         - Sistematik şarkı sözü motoru: gerçek TTML & Enhanced LRC kelime zamanlaması, Slowed/Sped Up düzeltmesi, katı süre kilidi ve NetEase yedeği\n\
+         - Pürüzsüz söz geçişi (küçülme/sıçrama yok), tutarlı parantez içi (ad-lib) görünümü ve sabitlenmiş Hassas Senkron çubuğu\n\
+         - Bilgisayar Mini Oynatıcı (her zaman üstte kompakt pencere modu)\n\
+         - Yenilenen Stüdyo Mastering Ekolayzır (analog soft-clip DSP + canlı 5-bant grafik)\n\
+         - Sağ üst Profil butonu, 24-tap GPU blurlu Profil & Senkron penceresi (2 MB avatar kontrolü + @kullanıcıadı) ve Tanıtım hesap adımı\n\
+         - Tam genişlik duyarlı Albümler ızgarası + limitsiz GitHub güncelleme kontrolü"
     } else {
-        "### v1.1.5 Highlights\n\
-         - Frosted GPU-blurred In-App Update modal with release notes\n\
-         - Built-in release notes inside the Lumiya (L logo) modal\n\
-         - Pre-volume audio reactivity so ambient visuals pulse even at low volume\n\
-         - Spotify album & track search plus dedicated Albums view\n\
-         - Improved synced lyrics matching for Slowed / Sped Up and standard tracks\n\
-         - Atomic Linux self-updater (fixes ETXTBSY during live updates)"
+        "### v1.3.0 Highlights\n\
+         - Systemic lyrics engine: real TTML & Enhanced LRC word timings, Slowed/Sped Up fix, strict duration gate, and NetEase fallback\n\
+         - Zero-snap lyric transitions, consistent parenthesized (ad-lib) styling, and pinned Fine Sync bar\n\
+         - Desktop Mini Player (compact always-on-top floating mode)\n\
+         - Reworked Studio Mastering Equalizer (warm soft-clip DSP + live 5-band visualizer)\n\
+         - Top-right Profile avatar, 24-tap GPU-blurred Profile & Sync modal (2 MB magic-byte avatar check + @username), and Onboarding Account step\n\
+         - Full-width responsive Albums grid + rate-limit-free GitHub update checker"
     }
 }
 
@@ -2525,6 +2636,397 @@ fn view_update_modal(app: &LumifyApp) -> Element<'_, Message> {
                 }),
         )
         .on_press(Message::CloseUpdateModal)
+        .into()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Desktop Mini Player (Compact Always-on-Top Floating Mode)
+// ---------------------------------------------------------------------------
+
+fn view_mini_player(app: &LumifyApp) -> Element<'_, Message> {
+    let scheme = app.active_scheme;
+    let cfg = &app.theme_cfg;
+    let g = effective_glass(app);
+    let font = resolve_font(&cfg.font);
+    let font_bold = resolve_font_semibold(&cfg.font);
+    let current = app.current_track();
+    let is_loading = app.playback_status == PlaybackStatus::Buffering || app.resolving_track_id.is_some();
+
+    let (title, artist, cover_path) = match current {
+        Some(t) => (t.title.as_str(), t.artist.as_str(), t.cover_path.as_deref()),
+        None => ("Lumify", app.l("Dinlemeye hazır", "Ready to play"), None),
+    };
+
+    let cover: Element<'_, Message> = if let Some(p) = cover_path {
+        image(image::Handle::from_path(p))
+            .width(Length::Fixed(58.0))
+            .height(Length::Fixed(58.0))
+            .border_radius(12.0)
+            .content_fit(ContentFit::Cover)
+            .into()
+    } else {
+        container(
+            text("L")
+                .size(26)
+                .font(lumify_brand_font())
+                .color(to_iced(scheme.primary)),
+        )
+        .width(Length::Fixed(58.0))
+        .height(Length::Fixed(58.0))
+        .center_x(Length::Fixed(58.0))
+        .center_y(Length::Fixed(58.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(to_iced(scheme.primary_container))),
+            border: Border {
+                radius: 12.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
+    };
+
+    let progress_ratio = if app.duration_ms > 0 {
+        (app.position_ms as f32 / app.duration_ms as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let controls = row![
+        motion_button(
+            icon_canvas(IconKind::Previous, 16.0, scheme.on_surface),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Ghost { selected: false })
+        .padding(7)
+        .radius(999.0)
+        .on_press(Message::PrevTrack),
+        liquid_play_button(
+            app.springs.play_morph.value,
+            is_loading,
+            app.shader_time,
+            38.0,
+            scheme.primary,
+            scheme.tertiary,
+            scheme.on_primary,
+            Message::TogglePlayPause,
+        ),
+        motion_button(
+            icon_canvas(IconKind::Next, 16.0, scheme.on_surface),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Ghost { selected: false })
+        .padding(7)
+        .radius(999.0)
+        .on_press(Message::NextTrack),
+        motion_button(
+            icon_canvas(IconKind::Expand, 14.0, scheme.on_surface_variant),
+            scheme,
+            g,
+        )
+        .variant(ButtonVariant::Surface { selected: false })
+        .padding(7)
+        .radius(999.0)
+        .on_press(Message::ToggleMiniPlayer),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let card = container(
+        column![
+            row![
+                cover,
+                column![
+                    text(title)
+                        .size(14)
+                        .font(font_bold)
+                        .color(to_iced(scheme.on_surface)),
+                    text(artist)
+                        .size(11)
+                        .font(font)
+                        .color(to_iced(scheme.on_surface_variant)),
+                ]
+                .spacing(2)
+                .width(Fill),
+                controls,
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            expanding_slider(
+                0.0..=1.0,
+                progress_ratio,
+                Message::SeekToRatio,
+                scheme,
+                g,
+            ),
+        ]
+        .spacing(8)
+        .width(Fill),
+    )
+    .padding([12, 14])
+    .width(Fill)
+    .height(Fill)
+    .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective()));
+
+    container(card)
+        .padding(6)
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// Frosted GPU-Blurred Profile & Cloud Sync Modal (Supabase Ready + 2 MB Avatar)
+// ---------------------------------------------------------------------------
+
+pub fn view_profile_modal(app: &LumifyApp) -> Element<'_, Message> {
+    let scheme = app.active_scheme;
+    let cfg = &app.theme_cfg;
+    let g = effective_glass(app);
+    let fade = app.springs.profile_modal_fade.value.clamp(0.0, 1.0);
+    let font = resolve_font(&cfg.font);
+    let font_bold = resolve_font_semibold(&cfg.font);
+
+    let avatar_big: Element<'_, Message> = if let Some(av_path) = &app.settings.profile.avatar_path
+        && std::path::Path::new(av_path).is_file()
+    {
+        image(image::Handle::from_path(av_path))
+            .width(Length::Fixed(78.0))
+            .height(Length::Fixed(78.0))
+            .border_radius(999.0)
+            .content_fit(ContentFit::Cover)
+            .into()
+    } else {
+        let initial = app
+            .settings
+            .profile
+            .display_name
+            .chars()
+            .next()
+            .or_else(|| app.settings.profile.username.chars().next())
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "L".to_string());
+        container(
+            text(initial)
+                .size(32)
+                .font(lumify_brand_font())
+                .color(to_iced(scheme.on_primary_container)),
+        )
+        .width(Length::Fixed(78.0))
+        .height(Length::Fixed(78.0))
+        .center_x(Length::Fixed(78.0))
+        .center_y(Length::Fixed(78.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(to_iced(scheme.primary_container))),
+            border: Border {
+                radius: 999.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
+    };
+
+    let mut content = column![
+        row![
+            column![
+                text(app.l("LUMIFY PROFİL & SENKRON", "LUMIFY PROFILE & SYNC"))
+                    .size(10)
+                    .font(font_bold)
+                    .color(to_iced(scheme.primary.with_alpha(fade))),
+                text(if !app.settings.profile.display_name.is_empty() {
+                    app.settings.profile.display_name.as_str()
+                } else {
+                    app.l("Lumify Hesabın", "Your Lumify Profile")
+                })
+                .size(22)
+                .font(font_bold)
+                .color(to_iced(scheme.on_surface.with_alpha(fade))),
+            ]
+            .spacing(2)
+            .width(Fill),
+            motion_button(
+                icon_canvas(IconKind::Close, 14.0, scheme.on_surface),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface { selected: false })
+            .padding(8)
+            .radius(999.0)
+            .on_press(Message::CloseProfileModal),
+        ]
+        .align_y(Alignment::Start),
+        row![
+            avatar_big,
+            column![
+                motion_button(
+                    text(app.l("Fotoğraf Değiştir (Maks. 2 MB)", "Change Photo (Max 2 MB)"))
+                        .size(12)
+                        .font(font_bold),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Surface { selected: false })
+                .padding([8, 14])
+                .radius(999.0)
+                .on_press(Message::PickProfileAvatar),
+                text(app.l(
+                    "PNG, JPG veya WebP · PC ↔ Android senkron, Jam & Blend için.",
+                    "PNG, JPG, or WebP · Used for PC ↔ Android sync, Jam & Blend.",
+                ))
+                .size(11)
+                .font(font)
+                .color(to_iced(scheme.on_surface_variant)),
+            ]
+            .spacing(6)
+            .width(Fill),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center),
+        text(app.l("Görünen İsim", "Display Name"))
+            .size(12)
+            .font(font_bold)
+            .color(to_iced(scheme.on_surface_variant)),
+        text_input(
+            app.l("Örn: Kawaii", "e.g. Kawaii"),
+            &app.profile_display_input,
+        )
+        .on_input(Message::ProfileDisplayNameChanged)
+        .padding([8, 12])
+        .size(13)
+        .font(font)
+        .style(move |_, s| input_style(scheme, g, s)),
+        text(app.l("Kullanıcı Adı (@kullaniciadi — 3–24 karakter)", "Username (@handle — 3–24 chars)"))
+            .size(12)
+            .font(font_bold)
+            .color(to_iced(scheme.on_surface_variant)),
+        text_input(
+            app.l("kawaii_erdem", "kawaii_erdem"),
+            &app.profile_username_input,
+        )
+        .on_input(Message::ProfileUsernameChanged)
+        .on_submit(Message::SaveProfileDetails)
+        .padding([8, 12])
+        .size(13)
+        .font(font)
+        .style(move |_, s| input_style(scheme, g, s)),
+        row![
+            motion_button(
+                text(app.l("Profili Kaydet", "Save Profile"))
+                    .size(13)
+                    .font(font_bold),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Primary)
+            .padding([9, 18])
+            .radius(999.0)
+            .on_press(Message::SaveProfileDetails),
+            Space::new().width(Fill),
+            motion_button(
+                text(app.l("Google ile Giriş", "Sign in with Google"))
+                    .size(12)
+                    .font(font_bold),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface { selected: false })
+            .padding([9, 14])
+            .radius(999.0)
+            .on_press(Message::SignInSupabase("google".into())),
+            motion_button(
+                text(app.l("Discord", "Discord"))
+                    .size(12)
+                    .font(font_bold),
+                scheme,
+                g,
+            )
+            .variant(ButtonVariant::Surface { selected: false })
+            .padding([9, 14])
+            .radius(999.0)
+            .on_press(Message::SignInSupabase("discord".into())),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(9)
+    .width(Length::Fixed(480.0));
+
+    if let Some(msg) = &app.profile_status_msg {
+        content = content.push(
+            text(msg)
+                .size(12)
+                .font(font)
+                .color(to_iced(scheme.primary)),
+        );
+    }
+
+    let card = container(content)
+        .padding([24, 28])
+        .style(move |_| container::Style {
+            text_color: Some(to_iced(scheme.on_surface)),
+            background: Some(Background::Color(to_iced(
+                scheme.surface_container_high.with_alpha(0.95 * fade),
+            ))),
+            border: Border {
+                color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.34 * fade),
+                width: 1.3,
+                radius: 26.0.into(),
+            },
+            shadow: if is_lite_renderer() {
+                iced::Shadow::default()
+            } else {
+                iced::Shadow {
+                    color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.45 * fade),
+                    offset: iced::Vector::new(0.0, 16.0),
+                    blur_radius: 40.0,
+                }
+            },
+            snap: false,
+        });
+
+    let card_shield = mouse_area(card).on_press(Message::NoOp);
+    let positioned = column![
+        Space::new().height(Length::FillPortion(2)),
+        container(card_shield).center_x(Fill),
+        Space::new().height(Length::FillPortion(3)),
+    ]
+    .width(Fill)
+    .height(Fill);
+
+    if !is_lite_renderer() && !app.is_lite_effective() {
+        let blur_layer = shader(ModalBlurProgram {
+            fade,
+            surface_color: scheme.background,
+            primary_color: scheme.primary,
+            secondary_color: scheme.secondary,
+            snapshot: app
+                .easter_blur_texture
+                .clone()
+                .or_else(|| app.active_cover_texture.clone()),
+        })
+        .width(Fill)
+        .height(Fill);
+
+        mouse_area(stack![blur_layer, positioned].width(Fill).height(Fill))
+            .on_press(Message::CloseProfileModal)
+            .into()
+    } else {
+        mouse_area(
+            container(positioned)
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(to_iced(
+                        scheme.background.with_alpha(0.88 * fade),
+                    ))),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::CloseProfileModal)
         .into()
     }
 }

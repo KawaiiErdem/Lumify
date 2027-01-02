@@ -1,5 +1,27 @@
 # Lumify Changelog
 
+## v1.3.0
+### Systemic Lyrics & Karaoke Engine Overhaul
+- **Real Word-Level Timestamps**: Parses and preserves real per-word timestamps from TTML `<span>` and Enhanced LRC `<mm:ss.xx>` tags (including in the v2 local disk cache!).
+- **Slowed / Sped Up Sync Fix**: Prevented `fetch_better_lyrics` from serving unscaled 1.0x lyrics to `- Slowed`, `- Sped Up`, and `Nightcore` tracks; added strict duration validation across providers and free **NetEase (`music.163.com`)** fallback.
+- **Natural Word Pacing**: Short lines (like *"I don't know"*) followed by long pauses now finish naturally instead of dragging out slowly.
+- **Zero-Snap Transitions & Consistent `(ad-lib)` Style**: Eliminated the subtle shrink/snap when exiting the active lyric line and kept parenthesized `(ad-libs)` consistently styled before, during, and after singing.
+- **Pinned Fine Sync Bar**: Moved `Hassas Senkron` (`-500ms / -100ms / Reset / +100ms / +500ms`) directly under the fixed Fullscreen top bar so it never scrolls off-screen.
+
+### Desktop Mini Player & Responsive Albums
+- **Desktop Mini Player**: 1-click toggle into a compact `400×138` always-on-top floating mini-player with cover art, controls, expanding seek bar, and 1-click expand back to full workspace.
+- **Full-Width Responsive Albums Grid**: Albums grid now adapts column count dynamically to window width, filling the entire center stage cleanly.
+
+### Studio Mastering Equalizer Overhaul
+- **Warm Soft-Clip Mastering DSP**: Replaced harsh `Q=1.15` clipping presets with smooth `Q=0.72` mastering curves, automatic peak headroom protection, and transparent analog-style `tanh` soft limiting.
+- **Live 5-Band Visual Curve**: Added an interactive 5-band level visualizer bar display and 1-click Reset in Settings → Equalizer.
+
+### Lumify Profile, Cloud Sync Security & Updater Reliability
+- **Top-Right Profile Avatar & Frosted Modal**: Circular avatar button in the top-right corner opening a 24-tap GPU-blurred Profile modal with `@username` validation (`3–24` chars), 2 MB PNG/JPG/WebP magic-byte avatar upload check, and Google/Discord Supabase OAuth PKCE readiness.
+- **Onboarding Account Step**: Explains PC ↔ Android sync plus upcoming Jam & Blend (with optional local/account-free use).
+- **Hardened Supabase Schema & RLS Suite**: Added `supabase/schema.sql` (`FORCE ROW LEVEL SECURITY` on all tables, 2 MB avatar bucket cap blocking SVG/HTML) + `supabase/verify_rls.sql`.
+- **Rate-Limit-Free In-App Updater**: Added automatic GitHub web-redirect + raw `CHANGELOG.md` fallback so updates are always detected even if `api.github.com` hits HTTP 403 rate limits.
+
 ## v1.2.0
 ### Lyrics & Sync Overhaul
 - **Instrumental Intro Wait**: Fixed lyrics starting early during instrumental intros (e.g. `Sometimes`); cursor now holds smoothly at `-1.0` with a subtle 3-dot pulse until vocals actually enter.

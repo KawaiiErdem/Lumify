@@ -854,8 +854,12 @@ pub fn view_library(app: &LumifyApp) -> Element<'_, Message> {
                     .color(to_iced(scheme.on_surface_variant)),
             );
         } else {
+            // Responsive full-width Albums grid — fills the entire available center stage with ZERO empty right gap!
+            let right_panel_w = if app.settings.lyrics_panel_open { 340.0 } else { 0.0 };
+            let avail_w = (app.window_size.0 - 140.0 - right_panel_w).max(360.0);
+            let cols = ((avail_w + 14.0) / 182.0).floor().clamp(2.0, 10.0) as usize;
             let mut grid = Column::new().spacing(14).width(Fill);
-            for chunk in album_groups.chunks(4) {
+            for chunk in album_groups.chunks(cols) {
                 let mut r = Row::new().spacing(14).width(Fill);
                 for (alb_name, alb_artist, cov_path, count) in chunk {
                     let art_sz = 148.0_f32;

@@ -694,7 +694,21 @@ impl<S: Source> EqualizerSource<S> {
             return;
         };
         self.enabled = cfg.enabled || cfg.bass_boost_db.abs() > 0.05 || cfg.preamp_db.abs() > 0.05;
-        self.preamp_lin = 10.0_f32.powf(cfg.preamp_db.clamp(-12.0, 9.0) / 20.0);
+        // Automatic headroom protection prevents harsh digital clipping when boosting bass/treble!
+        let max_pos_boost = cfg
+            .bands_db
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max)
+            .max(0.0)
+            + cfg.bass_boost_db.clamp(0.0, 10.0) * 0.45;
+        let auto_headroom_db = if self.enabled {
+            -(max_pos_boost * 0.55).min(6.5)
+        } else {
+            0.0
+        };
+        let eff_preamp_db = (cfg.preamp_db.clamp(-12.0, 9.0) + auto_headroom_db).clamp(-15.0, 6.0);
+        self.preamp_lin = 10.0_f32.powf(eff_preamp_db / 20.0);
         let sr = self.cached_rate.max(8000.0);
         for (i, &freq) in BAND_FREQS.iter().enumerate() {
             let db = if cfg.enabled {
@@ -702,9 +716,10 @@ impl<S: Source> EqualizerSource<S> {
             } else {
                 0.0
             };
-            self.coeffs[i] = BiquadCoeffs::peaking(sr, freq, 1.15, db);
+            // Gentle mastering Q = 0.72 produces smooth, warm musical curves with zero ringing
+            self.coeffs[i] = BiquadCoeffs::peaking(sr, freq, 0.72, db);
         }
-        self.coeffs[5] = BiquadCoeffs::low_shelf(sr, 95.0, cfg.bass_boost_db.clamp(0.0, 12.0));
+        self.coeffs[5] = BiquadCoeffs::low_shelf(sr, 85.0, cfg.bass_boost_db.clamp(0.0, 10.0));
     }
 }
 
@@ -726,7 +741,14 @@ impl<S: Source> Iterator for EqualizerSource<S> {
             for b in 0..6 {
                 y = self.states[ch][b].process(y, &self.coeffs[b]);
             }
-            y.clamp(-0.98, 0.98)
+            // Transparent analog soft-limiter above 0.85 instead of harsh hard-clipping!
+            if y.abs() > 0.85 {
+                let sign = y.signum();
+                let excess = y.abs() - 0.85;
+                sign * (0.85 + 0.14 * (excess / 0.14).tanh())
+            } else {
+                y
+            }
         } else {
             sample
         };

@@ -473,6 +473,42 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
         .padding(18)
         .width(Length::Fixed(660.0))
         .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
+        // Lumify Account & Cloud Sync card (explains PC <-> Android sync + Jam & Blend!)
+        container(
+            row![
+                column![
+                    text(app.l("Lumify Hesabı & Cihazlar Arası Senkron", "Lumify Account & Cross-Device Sync"))
+                        .size(15)
+                        .font(font_bold)
+                        .color(to_iced(scheme.on_surface)),
+                    text(app.l(
+                        "Bilgisayar ve telefon arasında çalma listelerin, beğenilenlerin ve temaların senkron kalsın; yakında gelecek Jam (birlikte dinleme) ve Blend için profil fotoğrafı ve kullanıcı adını oluştur. İstersen hesapsız da devam edebilirsin.",
+                        "Keep your playlists, likes, and themes synced between PC and Android, and set up your avatar & username for upcoming Jam and Blend. Totally optional — you can continue without an account.",
+                    ))
+                    .size(12)
+                    .font(font)
+                    .color(to_iced(scheme.on_surface_variant)),
+                ]
+                .spacing(4)
+                .width(Fill),
+                motion_button(
+                    text(app.l("Profil / Giriş", "Profile / Sign In"))
+                        .size(12)
+                        .font(font_bold),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Surface { selected: false })
+                .padding([10, 16])
+                .radius(999.0)
+                .on_press(Message::OpenProfileModal),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .padding(18)
+        .width(Length::Fixed(660.0))
+        .style(move |_| surface_card_style(scheme, cfg, g, true, app.is_lite_effective())),
         // Clean Spotify Login: button ONLY at rest; clicking opens browser + shows instructions underneath!
         container(
             column![
