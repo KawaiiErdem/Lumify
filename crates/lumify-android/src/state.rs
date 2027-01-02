@@ -18,13 +18,14 @@ use lumify_core::{
 use lumify_i18n::Language;
 use lumify_lyrics::{active_line_at, fetch_lyrics_smart, translate_lyrics};
 use lumify_providers::{
-    BlendSession, CloudSyncPayload, DISCOVER_CATEGORIES, JamSession, SupabaseAuthResult,
-    SyncedTrackMeta, build_recommendation_queries, complete_mobile_pkce_oauth,
+    BlendSession, CloudSyncPayload, DISCOVER_CATEGORIES, JamSession, SpotifyApiAlbum,
+    SupabaseAuthResult, SyncedTrackMeta, build_recommendation_queries, complete_mobile_pkce_oauth,
     create_blend_session, create_jam_session, delete_jam_session, effective_supabase_config,
-    ensure_fresh_session, fetch_and_cache_cover, join_blend_session, join_jam_session,
-    merge_sync_payload, poll_jam_session, pull_cloud_sync_state, push_cloud_sync_state,
-    resolve_and_cache_audio_pure_rust, search_online, sign_out_supabase, start_mobile_pkce_oauth,
-    update_jam_state, upsert_cloud_profile, validate_username,
+    ensure_fresh_session, fetch_and_cache_cover, fetch_universal_album_tracks, join_blend_session,
+    join_jam_session, merge_sync_payload, poll_jam_session, pull_cloud_sync_state,
+    push_cloud_sync_state, resolve_and_cache_audio_pure_rust, search_albums_universal,
+    search_online, sign_out_supabase, start_mobile_pkce_oauth, update_jam_state,
+    upsert_cloud_profile, validate_username,
 };
 use lumify_theme::{MaterialScheme, Spring, SpringConfig, ThemeConfig, ThemeStyle};
 
@@ -66,6 +67,9 @@ pub enum AsyncEvent {
     RecommendationsLoaded(Vec<Track>),
     DiscoverLoaded(Vec<Track>),
     SearchResults(Vec<Track>),
+    AlbumsSearched(Vec<SpotifyApiAlbum>),
+    AlbumTracksOpened(Result<(String, Vec<Track>), String>),
+    PlayDeepLinkResolved(Option<Track>, u64),
     AudioReady {
         seq: u64,
         track: Track,
@@ -169,6 +173,8 @@ pub struct LumifyMobileApp {
     pub search_query: String,
     pub searching: bool,
     pub search_results: Vec<Track>,
+    pub search_albums: Vec<SpotifyApiAlbum>,
+    pub pending_seek_ms: Option<u64>,
     pub recommended: Vec<Track>,
     pub discover_category_idx: usize,
     pub discover_tracks: Vec<Track>,
@@ -352,6 +358,8 @@ impl LumifyMobileApp {
             search_query: String::new(),
             searching: false,
             search_results: Vec::new(),
+            search_albums: Vec::new(),
+            pending_seek_ms: None,
             recommended: Vec::new(),
             discover_category_idx: 0,
             discover_tracks: Vec::new(),
@@ -746,13 +754,60 @@ impl LumifyMobileApp {
         let q = self.search_query.trim().to_string();
         if q.is_empty() {
             self.search_results.clear();
+            self.search_albums.clear();
             return;
         }
         self.searching = true;
         let tx = self.tx.clone();
+        let q_alb = q.clone();
+        let tx_alb = self.tx.clone();
         self.rt.spawn(async move {
             if let Ok(res) = search_online(ProviderKind::YouTubeMusic, &q, 16).await {
                 let _ = tx.send(AsyncEvent::SearchResults(res));
+            }
+        });
+        self.rt.spawn(async move {
+            let albs = search_albums_universal(&q_alb, 12, None).await;
+            let _ = tx_alb.send(AsyncEvent::AlbumsSearched(albs));
+        });
+    }
+
+    pub fn open_online_album(&mut self, album_id: String) {
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let res = fetch_universal_album_tracks(&album_id, None)
+                .await
+                .map(|(name, _, trs)| (name, trs))
+                .map_err(|e| format!("{e}"));
+            let _ = tx.send(AsyncEvent::AlbumTracksOpened(res));
+        });
+    }
+
+    pub fn ensure_cover_url_loaded(&mut self, key: &str, url: Option<&str>) {
+        if self.cover_textures.contains_key(key) {
+            return;
+        }
+        let Some(u) = url.map(str::to_string) else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let kid = key.to_string();
+        let cover_dir = app_data_dir().join("cache").join("covers");
+        self.rt.spawn(async move {
+            if let Ok(path) = fetch_and_cache_cover(&u, &kid, &cover_dir).await
+                && let Ok(img) = image::open(&path)
+            {
+                let crisp = img.resize_to_fill(320, 320, image::imageops::FilterType::Triangle);
+                let rgba = crisp.to_rgba8();
+                let _ = tx.send(AsyncEvent::CoverLoaded {
+                    track_id: kid,
+                    w: rgba.width(),
+                    h: rgba.height(),
+                    rgba: rgba.into_raw(),
+                    bw: 1,
+                    bh: 1,
+                    blur_rgba: vec![0, 0, 0, 255],
+                });
             }
         });
     }
@@ -939,6 +994,45 @@ impl LumifyMobileApp {
                         )
                         .to_string(),
                     );
+                }
+            }
+            Some(LumifyDeepLink::Play {
+                title,
+                artist,
+                uri,
+                pos_secs,
+            }) => {
+                let q = format!("{} {}", artist.trim(), title.trim())
+                    .trim()
+                    .to_string();
+                if !q.is_empty() {
+                    let tx = self.tx.clone();
+                    self.rt.spawn(async move {
+                        let found = search_online(ProviderKind::YouTubeMusic, &q, 1)
+                            .await
+                            .ok()
+                            .and_then(|v| v.into_iter().next())
+                            .or_else(|| {
+                                if !uri.is_empty() {
+                                    Some(Track {
+                                        id: format!("dl:{}", title.to_lowercase()),
+                                        provider: ProviderKind::YouTubeMusic,
+                                        title,
+                                        artist,
+                                        album: String::new(),
+                                        duration_ms: 0,
+                                        source_uri: uri,
+                                        cover_path: None,
+                                        cover_url: None,
+                                        is_downloaded: false,
+                                        has_video: false,
+                                    })
+                                } else {
+                                    None
+                                }
+                            });
+                        let _ = tx.send(AsyncEvent::PlayDeepLinkResolved(found, pos_secs));
+                    });
                 }
             }
             None => {}
@@ -1413,6 +1507,51 @@ impl LumifyMobileApp {
                     }
                     self.search_results = list;
                 }
+                AsyncEvent::AlbumsSearched(albs) => {
+                    for a in albs.iter().take(10) {
+                        self.ensure_cover_url_loaded(&format!("alb_{}", a.id), a.cover_url.as_deref());
+                    }
+                    self.search_albums = albs;
+                }
+                AsyncEvent::AlbumTracksOpened(Ok((alb_name, trs))) => {
+                    if let Some(st) = self.store.as_mut() {
+                        let _ = st.upsert_tracks_preserving_local(&trs);
+                    }
+                    for t in &trs {
+                        self.ensure_cover_loaded(t);
+                        if !self.tracks.iter().any(|x| x.id == t.id) {
+                            self.tracks.push(t.clone());
+                        }
+                    }
+                    let pl_id = format!("alb:{alb_name}");
+                    let pl = Playlist {
+                        id: pl_id.clone(),
+                        name: alb_name,
+                        description: format!("{} {}", trs.len(), self.l("parça", "tracks")),
+                        track_ids: trs.iter().map(|t| t.id.clone()).collect(),
+                        cover_path: None,
+                    };
+                    self.playlists.retain(|p| p.id != pl.id);
+                    self.playlists.insert(0, pl);
+                    self.search_query.clear();
+                    self.search_results.clear();
+                    self.search_albums.clear();
+                    self.library_section = LibrarySection::Playlists;
+                    self.selected_playlist_id = Some(pl_id);
+                    self.select_tab(MobileTab::Library);
+                }
+                AsyncEvent::AlbumTracksOpened(Err(e)) => {
+                    self.notice = Some(e);
+                }
+                AsyncEvent::PlayDeepLinkResolved(Some(tr), pos_secs) => {
+                    self.pending_seek_ms = if pos_secs > 0 {
+                        Some(pos_secs * 1000)
+                    } else {
+                        None
+                    };
+                    self.play_track(tr, None);
+                }
+                AsyncEvent::PlayDeepLinkResolved(None, _) => {}
                 AsyncEvent::AudioReady { seq, track, result } => {
                     if seq != self.play_seq {
                         continue;
@@ -1422,6 +1561,11 @@ impl LumifyMobileApp {
                         Ok(path) => {
                             self.audio
                                 .play_uri(path.to_string_lossy().to_string(), track.duration_ms);
+                            if let Some(seek_ms) = self.pending_seek_ms.take() {
+                                self.position_ms = seek_ms;
+                                self.smooth_pos_secs = seek_ms as f32 / 1000.0;
+                                self.audio.seek(Duration::from_millis(seek_ms));
+                            }
                             self.playback_status = PlaybackStatus::Playing;
                         }
                         Err(err) => {

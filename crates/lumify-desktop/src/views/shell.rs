@@ -452,7 +452,11 @@ fn view_top_bar(app: &LumifyApp) -> Element<'_, Message> {
         .intensity(cfg.animation_intensity)
         .on_press(Message::OpenProfileModal);
 
-    let jam_label = if let Some(j) = &app.active_jam {
+    let show_live_jam_badge = app
+        .active_jam
+        .as_ref()
+        .is_some_and(|j| !app.auto_discord_jam || j.participant_count >= 2);
+    let jam_label = if show_live_jam_badge && let Some(j) = &app.active_jam {
         format!("● Jam · {}", j.participant_count)
     } else {
         app.l("Jam & Blend", "Jam & Blend").to_string()
@@ -465,7 +469,7 @@ fn view_top_bar(app: &LumifyApp) -> Element<'_, Message> {
         g,
     )
     .variant(ButtonVariant::Surface {
-        selected: app.active_jam.is_some() || app.jam_modal_open,
+        selected: show_live_jam_badge || app.jam_modal_open,
     })
     .padding([7, 13])
     .radius(999.0)
@@ -2232,17 +2236,15 @@ fn format_release_notes_lines(raw: &str) -> Vec<(bool, String)> {
 
 fn current_version_notes(is_tr: bool) -> &'static str {
     if is_tr {
-        "### v1.4.1 Yenilikler & Düzeltmeler\n\
-         - Canlı Jam Katılımcı Sayısı Düzeltmesi: Ev sahibi artık odaya katılan arkadaşlarını (● Jam · 2, 3...) 3 saniye içinde canlı olarak görüyor\n\
-         - Windows Google / Discord / Spotify OAuth Düzeltmesi: PowerShell Start-Process geçişiyle tarayıcıda localhost:3000 hatası tamamen giderildi\n\
-         - Doğrudan Aramadan Çalma & Kapak Senkronu: Aramadan direkt açılan şarkılarda kapak, sağ panel ve Discord Rich Presence anında yenileniyor\n\
-         - Lumify Android (Tablet & Telefon): Birebir masaüstü Tablet düzeni, 120Hz Şelale geçişleri, blurlu açılır menüler ve düzeltilmiş Google/Discord girişi"
+        "### v1.4.2 Yenilikler\n\
+         - Discord Rich Presence Butonları: Profilinde artık 'Lumify üzerinde oynat' ve 'Birlikte Dinle' butonları görünüyor — arkadaşların tek tıkla şarkıyı açabilir veya canlı Jam odana katılabilir\n\
+         - Otomatik Discord Birlikte Dinleme Odası: Giriş yapmışken müzik çaldığında Jam menüsünü açmana bile gerek kalmadan arka planda canlı oda hazır bekler\n\
+         - Evrensel Albüm & EP Arama (Spotify Gerekmeden!): Spotify bağlı olmasa bile tüm albümler ve EP'ler (örn. Tame Impala - EP, Currents vb.) gerçek yüksek çözünürlüklü kapaklarıyla ve tam şarkı listesiyle anında bulunur"
     } else {
-        "### v1.4.1 Highlights & Fixes\n\
-         - Live Jam Participant Count Fix: Hosts now see live listener counts (● Jam · 2, 3...) update in real time as friends join\n\
-         - Windows OAuth Fix (Google / Discord / Spotify): Replaced cmd start with PowerShell Start-Process so query parameters are never truncated to localhost:3000\n\
-         - Direct Search Cover & Presence Sync: Playing directly from Search now immediately hydrates covers and refreshes Discord Rich Presence\n\
-         - Lumify Android (Tablet & Phone): 1:1 Desktop Tablet layout, 120Hz Waterfall transitions, frosted blurred modals, and fixed Activity JNI OAuth"
+        "### v1.4.2 Highlights\n\
+         - Discord Rich Presence Buttons: Your Discord profile now features 'Lumify üzerinde oynat' (Play on Lumify) and 'Birlikte Dinle' (Listen Along) buttons\n\
+         - Zero-Click Discord Listen Along: Automatically provisions a silent live Jam session while listening so friends clicking 'Birlikte Dinle' join in real time\n\
+         - Universal Album & EP Search (Zero Auth Required!): Finds all studio albums and EPs (including self-titled EPs like Tame Impala - EP) with real high-res covers and full tracklists on Desktop & Android"
     }
 }
 

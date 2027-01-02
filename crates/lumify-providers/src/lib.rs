@@ -399,12 +399,423 @@ pub async fn fetch_spotify_album_tracks(
     album_id: &str,
     access_token: &str,
 ) -> Result<(String, Option<String>, Vec<Track>)> {
-    let (album_name, cover_url, items) = fetch_spotify_album_tracks_api(album_id, access_token).await?;
+    let raw_id = album_id.strip_prefix("sp:").unwrap_or(album_id);
+    let (album_name, cover_url, items) = fetch_spotify_album_tracks_api(raw_id, access_token).await?;
     let tracks = items
         .into_iter()
         .map(|sp| make_lazy_spotify_track(sp, &album_name))
         .collect();
     Ok((album_name, cover_url, tracks))
+}
+
+async fn search_deezer_albums_api(query: &str, limit: usize) -> Vec<SpotifyApiAlbum> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let lim = limit.clamp(1, 25).to_string();
+    let Ok(url) = reqwest::Url::parse_with_params(
+        "https://api.deezer.com/search/album",
+        &[("q", q), ("limit", lim.as_str())],
+    ) else {
+        return Vec::new();
+    };
+    let Ok(client) = crate::http_client_builder()
+        .user_agent("Lumify/1.4.2")
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+    else {
+        return Vec::new();
+    };
+    let Ok(resp) = client.get(url).send().await else {
+        return Vec::new();
+    };
+    let Ok(val) = resp.json::<serde_json::Value>().await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(items) = val.get("data").and_then(|v| v.as_array()) {
+        for item in items {
+            let id = item
+                .get("id")
+                .and_then(|v| v.as_u64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_string)))
+                .unwrap_or_default();
+            let name = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if id.is_empty() || name.is_empty() {
+                continue;
+            }
+            let artist = item
+                .get("artist")
+                .and_then(|a| a.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let cover_url = item
+                .get("cover_big")
+                .or_else(|| item.get("cover_medium"))
+                .and_then(|v| v.as_str())
+                .filter(|u| u.starts_with("https://"))
+                .map(str::to_string);
+            let total_tracks = item
+                .get("nb_tracks")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            out.push(SpotifyApiAlbum {
+                id: format!("dz:{id}"),
+                name,
+                artist,
+                cover_url,
+                total_tracks,
+            });
+        }
+    }
+    out
+}
+
+async fn search_itunes_albums_api(query: &str, limit: usize) -> Vec<SpotifyApiAlbum> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let lim = limit.clamp(1, 25).to_string();
+    let Ok(url) = reqwest::Url::parse_with_params(
+        "https://itunes.apple.com/search",
+        &[("term", q), ("entity", "album"), ("limit", lim.as_str())],
+    ) else {
+        return Vec::new();
+    };
+    let Ok(client) = crate::http_client_builder()
+        .user_agent("Lumify/1.4.2")
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+    else {
+        return Vec::new();
+    };
+    let Ok(resp) = client.get(url).send().await else {
+        return Vec::new();
+    };
+    let Ok(val) = resp.json::<serde_json::Value>().await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(items) = val.get("results").and_then(|v| v.as_array()) {
+        for item in items {
+            let id = item
+                .get("collectionId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n.to_string())
+                .unwrap_or_default();
+            let name = item
+                .get("collectionName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if id.is_empty() || name.is_empty() {
+                continue;
+            }
+            let artist = item
+                .get("artistName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let cover_url = item
+                .get("artworkUrl100")
+                .and_then(|v| v.as_str())
+                .filter(|u| u.starts_with("https://"))
+                .map(|u| u.replace("100x100bb", "600x600bb"));
+            let total_tracks = item
+                .get("trackCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            out.push(SpotifyApiAlbum {
+                id: format!("it:{id}"),
+                name,
+                artist,
+                cover_url,
+                total_tracks,
+            });
+        }
+    }
+    out
+}
+
+/// Universal zero-auth online Album & EP search combining **Spotify** (if connected), **Deezer**,
+/// and **Apple Music / iTunes** concurrently! Finds self-titled EPs (like *"Tame Impala - EP"*),
+/// full studio albums, and deluxe editions with real 500x500–600x600 cover art for EVERY user!
+pub async fn search_albums_universal(
+    query: &str,
+    limit: usize,
+    spotify_token: Option<&str>,
+) -> Vec<SpotifyApiAlbum> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let sp_fut = async {
+        if let Some(tok) = spotify_token.filter(|t| !t.trim().is_empty())
+            && let Ok(mut sp) = search_spotify_albums_api(q, tok, limit).await
+        {
+            for a in &mut sp {
+                if !a.id.starts_with("sp:") {
+                    a.id = format!("sp:{}", a.id);
+                }
+            }
+            sp
+        } else {
+            Vec::new()
+        }
+    };
+    let (sp_list, dz_list, it_list) = tokio::join!(
+        sp_fut,
+        search_deezer_albums_api(q, limit),
+        search_itunes_albums_api(q, limit),
+    );
+
+    let mut combined: Vec<SpotifyApiAlbum> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let norm_key = |a: &SpotifyApiAlbum| -> String {
+        let clean_name = a
+            .name
+            .trim()
+            .to_lowercase()
+            .trim_end_matches(" - single")
+            .trim()
+            .to_string();
+        let clean_artist = a
+            .artist
+            .split([',', '&'])
+            .next()
+            .unwrap_or(&a.artist)
+            .trim()
+            .to_lowercase();
+        format!("{clean_name}::{clean_artist}")
+    };
+
+    // Pass 1: Genuine multi-track albums & EPs (`total_tracks >= 2` or unknown 0)
+    for alb in sp_list
+        .iter()
+        .chain(dz_list.iter())
+        .chain(it_list.iter())
+        .filter(|a| a.total_tracks != 1 && !a.name.to_lowercase().ends_with(" - single"))
+    {
+        if seen.insert(norm_key(alb)) {
+            combined.push(alb.clone());
+            if combined.len() >= limit {
+                return combined;
+            }
+        }
+    }
+    // Pass 2: Singles fallback if fewer than `limit` albums matched
+    for alb in sp_list.into_iter().chain(dz_list).chain(it_list) {
+        if seen.insert(norm_key(&alb)) {
+            combined.push(alb);
+            if combined.len() >= limit {
+                break;
+            }
+        }
+    }
+    combined
+}
+
+/// Fetches the complete ordered tracklist & high-res cover for ANY universal album ID
+/// (`sp:<id>`, `dz:<id>`, or `it:<id>`) — zero Spotify auth required for `dz:` / `it:`!
+pub async fn fetch_universal_album_tracks(
+    album_id: &str,
+    spotify_token: Option<&str>,
+) -> Result<(String, Option<String>, Vec<Track>)> {
+    let id = album_id.trim();
+    if let Some(dz_id) = id.strip_prefix("dz:") {
+        let client = crate::http_client_builder()
+            .user_agent("Lumify/1.4.2")
+            .timeout(std::time::Duration::from_secs(12))
+            .build()?;
+        let resp = client
+            .get(format!("https://api.deezer.com/album/{dz_id}"))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("Albüm yüklenemedi (HTTP {})", resp.status()));
+        }
+        let val: serde_json::Value = resp.json().await?;
+        let album_name = val
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Album")
+            .trim()
+            .to_string();
+        let cover_url = val
+            .get("cover_big")
+            .or_else(|| val.get("cover_medium"))
+            .and_then(|v| v.as_str())
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_string);
+        let fallback_artist = val
+            .get("artist")
+            .and_then(|a| a.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let mut tracks = Vec::new();
+        if let Some(items) = val
+            .get("tracks")
+            .and_then(|t| t.get("data"))
+            .and_then(|d| d.as_array())
+        {
+            for item in items {
+                let tid = item
+                    .get("id")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.to_string())
+                    .unwrap_or_default();
+                let title = item
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if title.is_empty() {
+                    continue;
+                }
+                let artist = item
+                    .get("artist")
+                    .and_then(|a| a.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&fallback_artist)
+                    .to_string();
+                let dur_ms = item
+                    .get("duration")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    * 1000;
+                let q = format!("{artist} {title}");
+                let hash = fnv1a_hash(format!("dz:{tid}:{q}").as_bytes());
+                tracks.push(Track {
+                    id: format!("dz:{hash:016x}"),
+                    provider: ProviderKind::YouTubeMusic,
+                    title,
+                    artist,
+                    album: album_name.clone(),
+                    duration_ms: dur_ms,
+                    source_uri: format!("ytm-query:{q}"),
+                    cover_path: None,
+                    cover_url: cover_url.clone(),
+                    is_downloaded: false,
+                    has_video: false,
+                });
+            }
+        }
+        if tracks.is_empty() {
+            return Err(anyhow!("Albümde parça bulunamadı."));
+        }
+        return Ok((album_name, cover_url, tracks));
+    }
+
+    if let Some(it_id) = id.strip_prefix("it:") {
+        let client = crate::http_client_builder()
+            .user_agent("Lumify/1.4.2")
+            .timeout(std::time::Duration::from_secs(12))
+            .build()?;
+        let url = reqwest::Url::parse_with_params(
+            "https://itunes.apple.com/lookup",
+            &[("id", it_id), ("entity", "song"), ("limit", "60")],
+        )?;
+        let resp = client.get(url).send().await?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("Albüm yüklenemedi (HTTP {})", resp.status()));
+        }
+        let val: serde_json::Value = resp.json().await?;
+        let results = val
+            .get("results")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| anyhow!("Albüm yanıtı alınamadı"))?;
+        let mut album_name = String::from("Album");
+        let mut cover_url: Option<String> = None;
+        let mut fallback_artist = String::new();
+        let mut tracks = Vec::new();
+        for item in results {
+            let wtype = item.get("wrapperType").and_then(|v| v.as_str()).unwrap_or("");
+            if wtype == "collection" {
+                if let Some(n) = item.get("collectionName").and_then(|v| v.as_str()) {
+                    album_name = n.trim().to_string();
+                }
+                if let Some(a) = item.get("artistName").and_then(|v| v.as_str()) {
+                    fallback_artist = a.trim().to_string();
+                }
+                cover_url = item
+                    .get("artworkUrl100")
+                    .and_then(|v| v.as_str())
+                    .filter(|u| u.starts_with("https://"))
+                    .map(|u| u.replace("100x100bb", "600x600bb"));
+            } else if wtype == "track" {
+                let tid = item
+                    .get("trackId")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.to_string())
+                    .unwrap_or_default();
+                let title = item
+                    .get("trackName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if title.is_empty() {
+                    continue;
+                }
+                let artist = item
+                    .get("artistName")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&fallback_artist)
+                    .to_string();
+                let dur_ms = item
+                    .get("trackTimeMillis")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let item_cov = item
+                    .get("artworkUrl100")
+                    .and_then(|v| v.as_str())
+                    .filter(|u| u.starts_with("https://"))
+                    .map(|u| u.replace("100x100bb", "600x600bb"))
+                    .or_else(|| cover_url.clone());
+                let q = format!("{artist} {title}");
+                let hash = fnv1a_hash(format!("it:{tid}:{q}").as_bytes());
+                tracks.push(Track {
+                    id: format!("it:{hash:016x}"),
+                    provider: ProviderKind::YouTubeMusic,
+                    title,
+                    artist,
+                    album: album_name.clone(),
+                    duration_ms: dur_ms,
+                    source_uri: format!("ytm-query:{q}"),
+                    cover_path: None,
+                    cover_url: item_cov,
+                    is_downloaded: false,
+                    has_video: false,
+                });
+            }
+        }
+        if tracks.is_empty() {
+            return Err(anyhow!("Albümde parça bulunamadı."));
+        }
+        return Ok((album_name, cover_url, tracks));
+    }
+
+    let tok = spotify_token
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| anyhow!("Bu Spotify albümünü açmak için Spotify bağlı olmalıdır."))?;
+    fetch_spotify_album_tracks(id, tok).await
 }
 
 fn make_lazy_spotify_track(sp: SpotifyApiTrack, pl_name: &str) -> Track {

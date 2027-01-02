@@ -28,11 +28,11 @@ use lumify_providers::{
     create_blend_session, create_jam_session, delete_jam_session, demo_soundcheck_lrc,
     demo_soundcheck_track, download_and_stage_remote_avatar, effective_supabase_config,
     ensure_fresh_session, ensure_rounded_cover_sync, fetch_album_tracks_online,
-    fetch_and_cache_cover, fetch_spotify_album_tracks, find_local_audio_for_track,
+    fetch_and_cache_cover, fetch_universal_album_tracks, find_local_audio_for_track,
     import_spotify_playlist, is_track_downloaded_on_disk, join_blend_session, join_jam_session,
     merge_sync_payload, open_url_in_browser, poll_jam_session, pull_cloud_sync_state,
     push_cloud_sync_state, resolve_and_download_audio, resolve_lazy_track_ytm,
-    search_catalog_smart, search_online, search_spotify_albums_api, sign_out_supabase,
+    search_albums_universal, search_catalog_smart, search_online, sign_out_supabase,
     update_jam_state, upload_profile_avatar, upsert_cloud_profile, validate_and_stage_avatar,
     validate_username,
 };
@@ -602,6 +602,7 @@ fn boot(
         jam_busy: false,
         active_jam: None,
         is_jam_host: false,
+        auto_discord_jam: false,
         last_jam_sync: Instant::now(),
         active_blend: None,
         pending_deeplink: startup_deeplink.clone(),
@@ -626,6 +627,7 @@ fn boot(
         discover_category_idx: 0,
         search_results: Vec::new(),
         search_albums: Vec::new(),
+        search_album_covers: std::collections::HashMap::new(),
         loading_album_id: None,
         searching_online: true,
         resolving_track_id: None,
@@ -832,6 +834,58 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     tasks.push(Task::done(Message::HandleDeepLink(link)));
                 }
             }
+            // Auto-provision a silent Listen-Along Jam room when signed in & playing with Discord Presence enabled,
+            // so friends clicking "Birlikte Dinle" on the user's Discord profile can join live with zero manual setup!
+            if app.active_jam.is_none()
+                && !app.jam_busy
+                && app.settings.discord.enabled
+                && app.settings.profile.signed_in
+                && app.playback_status == PlaybackStatus::Playing
+                && let Some(uid) = app.settings.profile.user_id.clone()
+                && let Some(access_tok) = app.settings.profile.access_token.clone()
+            {
+                let (sb_url, sb_key) = effective_supabase_config(
+                    &app.settings.supabase_url,
+                    &app.settings.supabase_anon_key,
+                );
+                let host_name = if !app.settings.profile.display_name.trim().is_empty() {
+                    app.settings.profile.display_name.clone()
+                } else {
+                    app.settings.profile.username.clone()
+                };
+                let refresh_tok = app.settings.profile.refresh_token.clone();
+                let expires_at = app.settings.profile.token_expires_at;
+                let tr = app.current_track().cloned();
+                let pos = app.position_ms;
+                app.jam_busy = true;
+                tasks.push(Task::perform(
+                    async move {
+                        let (tok, _, _) = ensure_fresh_session(
+                            &sb_url,
+                            &sb_key,
+                            &access_tok,
+                            refresh_tok.as_deref(),
+                            expires_at,
+                        )
+                        .await
+                        .map_err(|e| format!("{e}"))?;
+                        create_jam_session(
+                            &sb_url,
+                            &sb_key,
+                            &tok,
+                            &uid,
+                            &host_name,
+                            tr.as_ref(),
+                            pos,
+                            true,
+                        )
+                        .await
+                        .map_err(|e| format!("{e}"))
+                    },
+                    Message::SilentJamCreated,
+                ));
+            }
+
             // Live Jam sync loop (host pushes every 3s; guest polls every 2.5s)
             if let Some(jam) = app.active_jam.clone()
                 && app.settings.profile.signed_in
@@ -1714,36 +1768,56 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                     results,
                 },
             );
-            if let Some(tok) = sp_tok.filter(|t| !t.trim().is_empty()) {
-                let alb_task = Task::perform(
-                    async move {
-                        search_spotify_albums_api(&q, &tok, 8)
-                            .await
-                            .unwrap_or_default()
-                    },
-                    Message::SpotifyAlbumsSearchCompleted,
-                );
-                Task::batch([track_task, alb_task])
-            } else {
-                app.search_albums.clear();
-                track_task
-            }
+            let alb_task = Task::perform(
+                async move {
+                    search_albums_universal(&q, 14, sp_tok.as_deref()).await
+                },
+                Message::SpotifyAlbumsSearchCompleted,
+            );
+            Task::batch([track_task, alb_task])
         }
         Message::SpotifyAlbumsSearchCompleted(albums) => {
+            let cover_dir = LumifyStore::default_data_dir().join("covers");
+            let mut tasks = Vec::new();
+            for alb in &albums {
+                if !app.search_album_covers.contains_key(&alb.id)
+                    && let Some(url) = alb.cover_url.clone()
+                {
+                    let aid = alb.id.clone();
+                    let dir = cover_dir.clone();
+                    tasks.push(Task::perform(
+                        async move {
+                            fetch_and_cache_cover(&url, &format!("alb_{aid}"), &dir)
+                                .await
+                                .ok()
+                                .map(|p| (aid, p))
+                        },
+                        |opt| match opt {
+                            Some((album_id, cover_path)) => Message::AlbumCoverDownloaded {
+                                album_id,
+                                cover_path,
+                            },
+                            None => Message::NoOp,
+                        },
+                    ));
+                }
+            }
             app.search_albums = albums;
+            if tasks.is_empty() {
+                Task::none()
+            } else {
+                Task::batch(tasks)
+            }
+        }
+        Message::AlbumCoverDownloaded {
+            album_id,
+            cover_path,
+        } => {
+            app.search_album_covers.insert(album_id, cover_path);
             Task::none()
         }
         Message::OpenSpotifyAlbum { id, name, cover_url: _ } => {
-            let Some(tok) = app.spotify_access_token.clone().filter(|t| !t.trim().is_empty()) else {
-                app.notice = Some(
-                    app.l(
-                        "Albümü açmak için Spotify bağlı olmalı.",
-                        "Connect Spotify to open this album.",
-                    )
-                    .to_string(),
-                );
-                return Task::none();
-            };
+            let sp_tok = app.spotify_access_token.clone();
             app.loading_album_id = Some(id.clone());
             app.notice = Some(format!(
                 "{}: {name}",
@@ -1751,7 +1825,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             ));
             Task::perform(
                 async move {
-                    fetch_spotify_album_tracks(&id, &tok)
+                    fetch_universal_album_tracks(&id, sp_tok.as_deref())
                         .await
                         .map_err(|e| format!("{e}"))
                 },
@@ -3366,12 +3440,29 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             let link = session.share_link();
             app.active_jam = Some(session);
             app.is_jam_host = true;
+            app.auto_discord_jam = false;
+            app.last_discord_key = (None, None, false);
             app.last_jam_sync = Instant::now();
             app.jam_status_msg = Some(format!(
                 "{} {link}",
                 app.l("Jam hazır! Link panoya kopyalandı:", "Jam live! Link copied:")
             ));
             iced::clipboard::write(link)
+        }
+        Message::SilentJamCreated(Ok(session)) => {
+            app.jam_busy = false;
+            if app.active_jam.is_none() {
+                app.active_jam = Some(session);
+                app.is_jam_host = true;
+                app.auto_discord_jam = true;
+                app.last_discord_key = (None, None, false);
+                app.last_jam_sync = Instant::now();
+            }
+            Task::none()
+        }
+        Message::SilentJamCreated(Err(_)) => {
+            app.jam_busy = false;
+            Task::none()
         }
         Message::JamCreated(Err(err)) => {
             app.jam_busy = false;
@@ -3453,10 +3544,14 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::JamPolled(Ok(Some(session))) => {
             if app.is_jam_host {
-                // Refresh host's live participant count & room metadata without altering host playback!
+                // Once a friend joins via Discord "Birlikte Dinle", promote the room to visible in the top bar!
+                if session.participant_count >= 2 {
+                    app.auto_discord_jam = false;
+                }
                 app.active_jam = Some(session);
                 Task::none()
             } else {
+                app.auto_discord_jam = false;
                 let sync_task = apply_jam_playback_sync(app, &session);
                 app.active_jam = Some(session);
                 sync_task
@@ -3714,7 +3809,60 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                         );
                     }
                 }
+                Some(LumifyDeepLink::Play {
+                    title,
+                    artist,
+                    uri,
+                    pos_secs,
+                }) => {
+                    let q = format!("{} {}", artist.trim(), title.trim())
+                        .trim()
+                        .to_string();
+                    let sp_tok = app.spotify_access_token.clone();
+                    if !q.is_empty() {
+                        return Task::perform(
+                            async move {
+                                let found = search_catalog_smart(&q, 1, sp_tok.as_deref())
+                                    .await
+                                    .ok()
+                                    .and_then(|v| v.into_iter().next())
+                                    .or_else(|| {
+                                        if !uri.is_empty() {
+                                            Some(Track {
+                                                id: format!("dl:{}", title.to_lowercase()),
+                                                provider: ProviderKind::YouTubeMusic,
+                                                title,
+                                                artist,
+                                                album: String::new(),
+                                                duration_ms: 0,
+                                                source_uri: uri,
+                                                cover_path: None,
+                                                cover_url: None,
+                                                is_downloaded: false,
+                                                has_video: false,
+                                            })
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                (found, pos_secs)
+                            },
+                            |(track, pos_secs)| Message::PlayDeepLinkResolved { track, pos_secs },
+                        );
+                    }
+                }
                 _ => {}
+            }
+            Task::none()
+        }
+        Message::PlayDeepLinkResolved { track, pos_secs } => {
+            if let Some(tr) = track {
+                app.pending_resume_seek_ms = if pos_secs > 0 {
+                    Some(pos_secs * 1000)
+                } else {
+                    None
+                };
+                return play_track_async(app, tr);
             }
             Task::none()
         }
@@ -4509,12 +4657,14 @@ fn apply_audio_snapshot(
     if key != app.last_discord_key {
         app.last_discord_key = key;
         let current = app.current_track().cloned();
-        app.discord_preview = app.discord.sync_now_playing(
+        let jam_code = app.active_jam.as_ref().map(|j| j.invite_code.as_str());
+        app.discord_preview = app.discord.sync_now_playing_with_jam(
             current.as_ref(),
             lyric_line.as_deref(),
             is_playing,
             app.position_ms,
             app.duration_ms,
+            jam_code,
         );
     }
 

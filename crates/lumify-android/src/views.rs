@@ -1637,17 +1637,102 @@ fn render_shared_center_content(
 
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let clip = stage_clip.intersect(ui.clip_rect());
-                if !app.search_query.trim().is_empty() && !app.search_results.is_empty() {
-                    waterfall_row(ui, app.waterfall_motion(0), veil_bg, clip, |ui| {
+                if !app.search_query.trim().is_empty()
+                    && (!app.search_results.is_empty() || !app.search_albums.is_empty())
+                {
+                    let mut wf = 0usize;
+                    if !app.search_albums.is_empty() {
+                        let albs = app.search_albums.clone();
+                        waterfall_row(ui, app.waterfall_motion(wf), veil_bg, clip, |ui| {
+                            ui.label(
+                                RichText::new(if is_tr { "Albümler" } else { "Albums" })
+                                    .size(18.0)
+                                    .strong(),
+                            );
+                        });
+                        wf += 1;
+                        ui.add_space(6.0);
+                        let mut clicked_alb = None;
+                        waterfall_row(ui, app.waterfall_motion(wf), veil_bg, clip, |ui| {
+                            egui::ScrollArea::horizontal()
+                                .id_salt("search_albums_shelf")
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for alb in &albs {
+                                            let resp = Frame::new()
+                                                .fill(with_alpha(
+                                                    to_c32(scheme.surface_container_high),
+                                                    0.86 - glass * 0.16,
+                                                ))
+                                                .corner_radius(CornerRadius::same(16))
+                                                .inner_margin(Margin::same(9))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(132.0);
+                                                    let (r, _) = ui.allocate_exact_size(
+                                                        Vec2::splat(132.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    draw_rounded_cover(
+                                                        ui,
+                                                        r,
+                                                        app.cover_textures
+                                                            .get(&format!("alb_{}", alb.id)),
+                                                        scheme,
+                                                        12.0,
+                                                    );
+                                                    ui.add_space(6.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&alb.name)
+                                                                .size(12.5)
+                                                                .strong()
+                                                                .color(to_c32(scheme.on_surface)),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    let sub = if alb.total_tracks > 0 {
+                                                        format!("{} · {}", alb.artist, alb.total_tracks)
+                                                    } else {
+                                                        alb.artist.clone()
+                                                    };
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(sub)
+                                                                .size(11.0)
+                                                                .color(to_c32(
+                                                                    scheme.on_surface_variant,
+                                                                )),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                })
+                                                .response
+                                                .interact(Sense::click());
+                                            if resp.clicked() {
+                                                clicked_alb = Some(alb.id.clone());
+                                            }
+                                            ui.add_space(8.0);
+                                        }
+                                    });
+                                });
+                        });
+                        if let Some(aid) = clicked_alb {
+                            app.open_online_album(aid);
+                        }
+                        wf += 1;
+                        ui.add_space(12.0);
+                    }
+
+                    waterfall_row(ui, app.waterfall_motion(wf), veil_bg, clip, |ui| {
                         ui.label(
-                            RichText::new(if is_tr { "Arama Sonuçları" } else { "Search Results" })
-                                .size(20.0)
+                            RichText::new(if is_tr { "Şarkılar" } else { "Songs" })
+                                .size(18.0)
                                 .strong(),
                         );
                     });
                     ui.add_space(8.0);
                     let res = app.search_results.clone();
-                    render_track_rows_waterfall(app, ui, &res, glass, 1, veil_bg, clip);
+                    render_track_rows_waterfall(app, ui, &res, glass, wf + 1, veil_bg, clip);
                     return;
                 }
 
@@ -3264,7 +3349,7 @@ fn render_lumiya_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, _glass: f
                         .color(to_c32(scheme.on_surface)),
                 );
                 ui.label(
-                    RichText::new("v1.4.1 · Pure Rust")
+                    RichText::new("v1.4.2 · Pure Rust")
                         .size(12.0)
                         .strong()
                         .color(to_c32(scheme.on_surface_variant)),
@@ -3278,7 +3363,7 @@ fn render_lumiya_modal(app: &mut LumifyMobileApp, ctx: &egui::Context, _glass: f
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new(if is_tr { "Sürüm Notları (v1.4.1)" } else { "Release Notes (v1.4.1)" })
+                            RichText::new(if is_tr { "Sürüm Notları (v1.4.2)" } else { "Release Notes (v1.4.2)" })
                                 .size(12.5)
                                 .strong()
                                 .color(to_c32(scheme.primary)),

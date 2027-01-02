@@ -5,7 +5,9 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use lumify_core::{DiscordConfig, Track};
+use lumify_core::{
+    DiscordConfig, Track, build_discord_listen_along_web_url, build_discord_play_web_url,
+};
 use serde_json::{Value, json};
 use tracing::{debug, info};
 
@@ -24,6 +26,7 @@ pub struct PresenceSnapshot {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub is_playing: bool,
+    pub buttons: Vec<(String, String)>,
 }
 
 /// Formats Discord fields to satisfy Discord's strict 2..=128 char requirement.
@@ -60,6 +63,8 @@ pub fn format_presence_payload(
     } else {
         field(artist)
     };
+    let play_url = build_discord_play_web_url(&track.title, artist, &track.source_uri);
+    let along_url = build_discord_listen_along_web_url(None, &track.title, artist, &track.source_uri, 0);
     PresenceSnapshot {
         details,
         state,
@@ -69,6 +74,10 @@ pub fn format_presence_payload(
         position_ms: 0,
         duration_ms: track.duration_ms,
         is_playing: true,
+        buttons: vec![
+            ("Lumify üzerinde oynat".to_string(), play_url),
+            ("Birlikte Dinle".to_string(), along_url),
+        ],
     }
 }
 
@@ -150,7 +159,7 @@ impl DiscordPresenceManager {
         let _ = self.tx.send(WorkerMsg::SetPresence(None));
     }
 
-    /// Non-blocking presence update (Vynz-grade coalesced IPC + live timestamps + paused indicator).
+    /// Non-blocking presence update (Vynz-grade coalesced IPC + live timestamps + paused indicator + clickable buttons).
     pub fn sync_now_playing(
         &mut self,
         track: Option<&Track>,
@@ -158,6 +167,18 @@ impl DiscordPresenceManager {
         is_playing: bool,
         position_ms: u64,
         duration_ms: u64,
+    ) -> Option<PresenceSnapshot> {
+        self.sync_now_playing_with_jam(track, active_lyric, is_playing, position_ms, duration_ms, None)
+    }
+
+    pub fn sync_now_playing_with_jam(
+        &mut self,
+        track: Option<&Track>,
+        active_lyric: Option<&str>,
+        is_playing: bool,
+        position_ms: u64,
+        duration_ms: u64,
+        jam_code: Option<&str>,
     ) -> Option<PresenceSnapshot> {
         if !self.config.enabled {
             if self.last_preview.take().is_some() {
@@ -182,6 +203,27 @@ impl DiscordPresenceManager {
             track.duration_ms
         };
         payload.is_playing = is_playing;
+        let artist_for_btn = if track.artist.trim().is_empty() {
+            "Lumify"
+        } else {
+            track.artist.as_str()
+        };
+        payload.buttons = vec![
+            (
+                "Lumify üzerinde oynat".to_string(),
+                build_discord_play_web_url(&track.title, artist_for_btn, &track.source_uri),
+            ),
+            (
+                "Birlikte Dinle".to_string(),
+                build_discord_listen_along_web_url(
+                    jam_code,
+                    &track.title,
+                    artist_for_btn,
+                    &track.source_uri,
+                    position_ms,
+                ),
+            ),
+        ];
 
         if !is_playing {
             let artist = if track.artist.trim().is_empty() {
@@ -205,6 +247,7 @@ impl DiscordPresenceManager {
                 || prev.state != payload.state
                 || prev.is_playing != payload.is_playing
                 || prev.cover_url != payload.cover_url
+                || prev.buttons != payload.buttons
         });
         if changed {
             self.last_preview = Some(payload.clone());
@@ -256,6 +299,26 @@ fn build_activity(p: &PresenceSnapshot, no_type: bool, plain: bool) -> Value {
             ts["end"] = json!(start + p.duration_ms as i64);
         }
         a["timestamps"] = ts;
+    }
+    if !plain && !p.buttons.is_empty() {
+        let btns: Vec<Value> = p
+            .buttons
+            .iter()
+            .take(2)
+            .filter(|(lbl, url)| {
+                !lbl.trim().is_empty() && url.starts_with("https://") && url.len() <= 512
+            })
+            .map(|(lbl, url)| {
+                let label: String = lbl.trim().chars().take(32).collect();
+                json!({
+                    "label": label,
+                    "url": url,
+                })
+            })
+            .collect();
+        if !btns.is_empty() {
+            a["buttons"] = Value::Array(btns);
+        }
     }
     a
 }
@@ -614,6 +677,9 @@ mod tests {
         assert_eq!(act["type"], 2);
         assert_eq!(act["status_display_type"], 2);
         assert!(act["timestamps"]["end"].as_i64().unwrap() > act["timestamps"]["start"].as_i64().unwrap());
+        assert_eq!(act["buttons"].as_array().unwrap().len(), 2);
+        assert_eq!(act["buttons"][0]["label"], "Lumify üzerinde oynat");
+        assert_eq!(act["buttons"][1]["label"], "Birlikte Dinle");
 
         let plain = build_activity(&with_lyric, false, true);
         assert_eq!(plain["type"], 2);

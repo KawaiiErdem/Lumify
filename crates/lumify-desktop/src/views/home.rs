@@ -412,36 +412,38 @@ fn view_search_results(app: &LumifyApp) -> Element<'_, Message> {
         let mut alb_row = Row::new().spacing(12).padding([2, 2]);
         for sp_alb in &app.search_albums {
             let art_sz = 124.0_f32;
-            let cov = container(
-                column![
-                    text("♪")
+            let cov: Element<'_, Message> = if let Some(path) = app.search_album_covers.get(&sp_alb.id) {
+                image(image::Handle::from_path(path))
+                    .width(Length::Fixed(art_sz))
+                    .height(Length::Fixed(art_sz))
+                    .border_radius(12.0)
+                    .content_fit(ContentFit::Cover)
+                    .into()
+            } else {
+                container(
+                    text("L")
                         .size(32)
                         .font(lumify_brand_font())
                         .color(to_iced(scheme.primary)),
-                    text("Spotify")
-                        .size(10)
-                        .font(font_bold)
-                        .color(to_iced(scheme.on_surface_variant)),
-                ]
-                .spacing(4)
-                .align_x(Alignment::Center),
-            )
-            .width(Length::Fixed(art_sz))
-            .height(Length::Fixed(art_sz))
-            .center_x(Length::Fixed(art_sz))
-            .center_y(Length::Fixed(art_sz))
-            .style(move |_| container::Style {
-                background: Some(Background::Gradient(iced::Gradient::Linear(
-                    iced::gradient::Linear::new(iced::Radians(2.35))
-                        .add_stop(0.0, to_iced(scheme.primary_container))
-                        .add_stop(1.0, to_iced(scheme.surface_container_highest)),
-                ))),
-                border: Border {
-                    radius: 12.0.into(),
+                )
+                .width(Length::Fixed(art_sz))
+                .height(Length::Fixed(art_sz))
+                .center_x(Length::Fixed(art_sz))
+                .center_y(Length::Fixed(art_sz))
+                .style(move |_| container::Style {
+                    background: Some(Background::Gradient(iced::Gradient::Linear(
+                        iced::gradient::Linear::new(iced::Radians(2.35))
+                            .add_stop(0.0, to_iced(scheme.primary_container))
+                            .add_stop(1.0, to_iced(scheme.surface_container_highest)),
+                    ))),
+                    border: Border {
+                        radius: 12.0.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            });
+                })
+                .into()
+            };
             let sub = if sp_alb.total_tracks > 0 {
                 format!("{} · {}", truncate_str(&sp_alb.artist, 14), sp_alb.total_tracks)
             } else {

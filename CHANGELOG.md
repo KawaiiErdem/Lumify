@@ -1,5 +1,11 @@
 # Lumify Changelog
 
+## v1.4.2
+### Discord Rich Presence Buttons & Universal Zero-Auth Album Search
+- **Discord `"Lumify üzerinde oynat"` & `"Birlikte Dinle"` Buttons**: Added interactive Rich Presence buttons backed by Lumify's HTTPS deep-link bridge (`lumify://play?...` & `lumify://jam/...`) so friends on Discord can play your current track or join your live Jam in one click!
+- **Zero-Click Auto Listen-Along Jam**: Signed-in Desktop listeners automatically keep a silent background Listen-Along Jam room synced while playing — when a friend clicks **"Birlikte Dinle"** on Discord, they join at the exact timestamp and **`● Jam · 2`** lights up automatically.
+- **Universal Online Album & EP Search (Desktop & Android)**: Combines Spotify (when connected), Deezer, and Apple Music / iTunes concurrently with **zero Spotify sign-in required** — finds every studio album and self-titled EP (such as *"Tame Impala - EP"*, *"Currents"*, *"The Slow Rush"*) with real 500×500–600×600 cover art and complete ordered tracklists.
+
 ## v1.4.1
 ### Live Jam, Windows OAuth & Android 1:1 Desktop Tablet Update
 - **Live Jam Participant Count on Host**: Fixed host Jam rooms staying at `● Jam · 1` after friends joined — `update_jam_state` now returns the live room representation so hosts see live listener counts (`● Jam · 2, 3...`) update automatically within 3 seconds.
