@@ -20,6 +20,42 @@ use crate::widgets::{
     smooth_vertical_scroll, spinning_logo, transform_box,
 };
 
+/// Smooth 3-dot wave indicator (used both while lyrics are loading AND during instrumental intros).
+fn wave_dots_loader<'a>(time: f32, color: Rgba, dot_sz: f32) -> Element<'a, Message> {
+    let mut dots = Row::new()
+        .spacing(dot_sz * 0.75)
+        .align_y(Alignment::Center);
+    for idx in 0..3 {
+        let phase = time * 4.6 - idx as f32 * 0.75;
+        let wave = phase.sin();
+        let lift = (wave * 0.5 + 0.5) * (dot_sz * 0.85);
+        let alpha = (0.42 + (wave * 0.5 + 0.5) * 0.58).clamp(0.35, 1.0);
+        let dot_col = color.with_alpha(alpha);
+        let dot = container(Space::new().width(Length::Fixed(dot_sz)).height(Length::Fixed(dot_sz)))
+            .width(Length::Fixed(dot_sz))
+            .height(Length::Fixed(dot_sz))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(to_iced(dot_col))),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        dots = dots.push(
+            container(dot)
+                .padding(iced::Padding {
+                    top: (dot_sz * 0.85 - lift).max(0.0),
+                    right: 0.0,
+                    bottom: lift.max(0.0),
+                    left: 0.0,
+                })
+                .height(Length::Fixed(dot_sz * 2.1)),
+        );
+    }
+    dots.into()
+}
+
 fn effective_glass(app: &LumifyApp) -> f32 {
     if app.is_lite_effective() {
         0.0
@@ -874,33 +910,46 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Alignment::Center);
 
-    // Sekaipop-exact single-line auto-fit karaoke lines + continuous 0.45s anticipatory cursor glide!
-    let _active_idx = app.active_lyric_index.unwrap_or(0);
+    // Single-line auto-fit karaoke lines + continuous 0.45s anticipatory cursor glide + intro wait!
     let lyric_t = app.effective_lyric_time_sec();
     let lyric_rate = app.lyrics_rate;
-    let cursor_v = app.lyrics_cursor_value().unwrap_or(0.0);
+    let cursor_v = app.lyrics_cursor_value().unwrap_or(-1.0);
+    let reveal = app.springs.lyrics_reveal.value.clamp(0.0, 1.0);
     let total_dur_sec = (app.duration_ms as f32 / 1000.0).max(lyric_t + 4.0);
     let mut lyrics_col = Column::new().spacing(12).width(Fill).padding([76, 10]);
 
     if app.lyrics.is_empty() {
-        lyrics_col = lyrics_col.push(
-            text(app.tr().no_lyrics_yet)
-                .size(13)
-                .font(lyrics_font)
-                .color(to_iced(scheme.on_surface_variant)),
-        );
+        if app.lyrics_loading {
+            lyrics_col = lyrics_col.push(
+                container(wave_dots_loader(app.shader_time, scheme.primary, 8.0))
+                    .padding([16, 4]),
+            );
+        } else {
+            lyrics_col = lyrics_col.push(
+                text(app.tr().no_lyrics_yet)
+                    .size(13)
+                    .font(lyrics_font)
+                    .color(to_iced(scheme.on_surface_variant)),
+            );
+        }
     } else {
+        if app.active_lyric_index.is_none() && cursor_v < -0.05 {
+            lyrics_col = lyrics_col.push(
+                container(wave_dots_loader(app.shader_time, scheme.primary.with_alpha(0.85), 7.0))
+                    .padding([2, 2]),
+            );
+        }
         for (i, line) in app.lyrics.iter().enumerate() {
             let focus = app.lyric_focus_at(i).clamp(0.0, 1.0);
             let cursor_dist = i as f32 - cursor_v;
             let smooth_dist = cursor_dist.abs();
 
-            // Continuous smooth curve for alpha & blur — ZERO abrupt snapping on line change!
-            let base_alpha = (0.98 - smooth_dist * 0.24).clamp(0.24, 0.98);
+            // Continuous smooth curve for alpha & blur + soft blur-in reveal on newly loaded lyrics!
+            let base_alpha = ((0.98 - smooth_dist * 0.24).clamp(0.24, 0.98) * reveal).clamp(0.04, 1.0);
             let base_blur = if !app.settings.lyrics_blur_inactive {
-                0.0
+                (1.0 - reveal) * 2.0
             } else {
-                ((smooth_dist - 1.0).max(0.0) * 0.72).clamp(0.0, 1.50)
+                ((smooth_dist - 1.0).max(0.0) * 0.72).clamp(0.0, 1.50) + (1.0 - reveal) * 2.2
             };
             let blur_r = base_blur * (1.0 - focus);
             let target_ratio = if app.duration_ms > 0 {
@@ -910,8 +959,9 @@ fn view_right_lyrics_panel(app: &LumifyApp) -> Element<'_, Message> {
             };
 
             // CONSTANT headroom (18.0px) + CONSTANT font size (15.5px) on BOTH active & inactive lines:
-            // Guarantees 0.0px vertical height shift when switching lines -> ZERO down-then-up dip & ZERO jitter!
-            let is_wave_approaching = cursor_dist > -0.02 && cursor_dist < 0.92;
+            // Only activate karaoke cursor when vocals have actually started (or within 0.45s lead-in)!
+            let vocals_started = app.active_lyric_index.is_some() || cursor_v > -0.55;
+            let is_wave_approaching = vocals_started && cursor_dist > -0.02 && cursor_dist < 0.92;
             let rendered_line: Element<'_, Message> = if focus > 0.03 || is_wave_approaching {
                 let start_sec = line.timestamp_ms as f32 / 1000.0;
                 let next_sec = app
@@ -1371,6 +1421,48 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
             .intensity(cfg.animation_intensity)
             .on_press(Message::CycleFsVizMode),
         motion_button(
+            text(format!(
+                "{}: {:.1}x",
+                app.l("Güç", "Strength"),
+                app.settings.fullscreen_effect_strength
+            ))
+            .size(12)
+            .font(font_bold),
+            scheme,
+            g.max(0.45),
+        )
+        .variant(ButtonVariant::Surface { selected: false })
+        .padding([8, 14])
+        .radius(999.0)
+        .morph_to(14.0)
+        .prism(cfg.prism_border)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::CycleFsEffectStrength),
+        motion_button(
+            text(format!(
+                "{}{}",
+                app.l("Senkron", "Sync"),
+                if app.current_track_offset_ms() != 0 {
+                    format!(" ({:+}ms)", app.current_track_offset_ms())
+                } else {
+                    String::new()
+                }
+            ))
+            .size(12)
+            .font(font_bold),
+            scheme,
+            g.max(0.45),
+        )
+        .variant(ButtonVariant::Surface {
+            selected: app.fullscreen_sync_open || app.current_track_offset_ms() != 0,
+        })
+        .padding([8, 14])
+        .radius(999.0)
+        .morph_to(14.0)
+        .prism(cfg.prism_border)
+        .intensity(cfg.animation_intensity)
+        .on_press(Message::ToggleFullscreenSyncPanel),
+        motion_button(
             text(if app.fullscreen_editor_open {
                 app.l("Kapak Boyutu: Açık", "Cover Size: On")
             } else {
@@ -1628,11 +1720,11 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
         .center_x(Length::Fixed(left_col_w))
         .center_y(Fill);
 
-    // Right column: Sekaipop-exact single-line auto-fit karaoke lines + continuous 0.45s cursor glide!
-    let _active_idx = app.active_lyric_index.unwrap_or(0);
+    // Right column: single-line auto-fit karaoke lines + intro wait + 3-dot wave loader + fine sync!
     let lyric_t = app.effective_lyric_time_sec();
     let lyric_rate = app.lyrics_rate;
-    let cursor_v = app.lyrics_cursor_value().unwrap_or(0.0);
+    let cursor_v = app.lyrics_cursor_value().unwrap_or(-1.0);
+    let reveal = app.springs.lyrics_reveal.value.clamp(0.0, 1.0);
     let total_dur_sec = (app.duration_ms as f32 / 1000.0).max(lyric_t + 4.0);
     let mut fs_lyrics_col = Column::new()
         .spacing(8)
@@ -1640,25 +1732,84 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
         .padding([120, 36])
         .align_x(Alignment::Start);
 
+    if app.fullscreen_sync_open {
+        let cur_off = app.current_track_offset_ms();
+        let sync_bar = container(
+            row![
+                text(app.l("Hassas Senkron:", "Fine Sync:"))
+                    .size(12)
+                    .font(font_bold)
+                    .color(to_iced(scheme.on_surface_variant)),
+                motion_button(text("-500ms").size(12).font(font_bold), scheme, g)
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding([5, 10])
+                    .radius(999.0)
+                    .on_press(Message::NudgeTrackLyricsOffset(-500)),
+                motion_button(text("-100ms").size(12).font(font_bold), scheme, g)
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding([5, 10])
+                    .radius(999.0)
+                    .on_press(Message::NudgeTrackLyricsOffset(-100)),
+                motion_button(
+                    text(format!("{cur_off:+}ms")).size(12).font(font_bold),
+                    scheme,
+                    g,
+                )
+                .variant(ButtonVariant::Primary)
+                .padding([5, 12])
+                .radius(999.0)
+                .on_press(Message::ResetTrackLyricsOffset),
+                motion_button(text("+100ms").size(12).font(font_bold), scheme, g)
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding([5, 10])
+                    .radius(999.0)
+                    .on_press(Message::NudgeTrackLyricsOffset(100)),
+                motion_button(text("+500ms").size(12).font(font_bold), scheme, g)
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding([5, 10])
+                    .radius(999.0)
+                    .on_press(Message::NudgeTrackLyricsOffset(500)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 14])
+        .style(move |_| surface_card_style(scheme, cfg, g.max(0.45), true, app.is_lite_effective()));
+        fs_lyrics_col = fs_lyrics_col.push(sync_bar);
+    }
+
     if app.lyrics.is_empty() {
-        fs_lyrics_col = fs_lyrics_col.push(
-            text(app.tr().no_lyrics_yet)
-                .size(20)
-                .font(lyrics_font)
-                .color(to_iced(scheme.on_surface_variant)),
-        );
+        if app.lyrics_loading {
+            fs_lyrics_col = fs_lyrics_col.push(
+                container(wave_dots_loader(app.shader_time, scheme.primary, 11.0))
+                    .padding([24, 6]),
+            );
+        } else {
+            fs_lyrics_col = fs_lyrics_col.push(
+                text(app.tr().no_lyrics_yet)
+                    .size(20)
+                    .font(lyrics_font)
+                    .color(to_iced(scheme.on_surface_variant)),
+            );
+        }
     } else {
+        if app.active_lyric_index.is_none() && cursor_v < -0.05 {
+            fs_lyrics_col = fs_lyrics_col.push(
+                container(wave_dots_loader(app.shader_time, scheme.primary.with_alpha(0.88), 10.0))
+                    .padding([4, 4]),
+            );
+        }
         for (i, line) in app.lyrics.iter().enumerate() {
             let focus = app.lyric_focus_at(i).clamp(0.0, 1.0);
             let cursor_dist = i as f32 - cursor_v;
             let smooth_dist = cursor_dist.abs();
 
-            // Continuous smooth distance alpha & blur — zero sudden snaps when active line advances!
-            let base_alpha = (1.0 - smooth_dist * 0.25).clamp(0.11, 1.0);
+            // Continuous smooth distance alpha & blur + soft blur-in reveal on newly loaded lyrics!
+            let base_alpha = ((1.0 - smooth_dist * 0.25).clamp(0.11, 1.0) * reveal).clamp(0.03, 1.0);
             let base_blur = if !app.settings.lyrics_blur_inactive {
-                0.0
+                (1.0 - reveal) * 2.4
             } else {
-                ((smooth_dist - 1.0).max(0.0) * 0.78).clamp(0.0, 2.0)
+                ((smooth_dist - 1.0).max(0.0) * 0.78).clamp(0.0, 2.0) + (1.0 - reveal) * 2.6
             };
             let blur_r = base_blur * (1.0 - focus);
             let target_ratio = if app.duration_ms > 0 {
@@ -1667,9 +1818,8 @@ fn view_fullscreen_lyrics(app: &LumifyApp, fs_progress: f32) -> Element<'_, Mess
                 0.0
             };
 
-            // CONSTANT headroom (24.0px) + CONSTANT font size (23.0px) across active & inactive:
-            // 0.0px layout height shift on line change -> ZERO down-then-up dip & ZERO jitter!
-            let is_wave_approaching = cursor_dist > -0.02 && cursor_dist < 0.92;
+            let vocals_started = app.active_lyric_index.is_some() || cursor_v > -0.55;
+            let is_wave_approaching = vocals_started && cursor_dist > -0.02 && cursor_dist < 0.92;
             let rendered: Element<'_, Message> = if focus > 0.03 || is_wave_approaching {
                 let start_sec = line.timestamp_ms as f32 / 1000.0;
                 let next_sec = app

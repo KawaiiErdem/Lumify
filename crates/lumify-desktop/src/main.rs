@@ -19,13 +19,14 @@ use lumify_core::{
 };
 use lumify_discord::DiscordPresenceManager;
 use lumify_i18n::Language;
-use lumify_lyrics::{active_line_at, fetch_lrclib, parse_lrc, song_rate, translate_lyrics};
+use lumify_lyrics::{active_line_at, fetch_lyrics_smart, parse_lrc, song_rate, translate_lyrics};
 use lumify_providers::{
     CURATED_MIXES, DISCOVER_CATEGORIES, authenticate_spotify_pkce, build_recommendation_queries,
-    demo_soundcheck_lrc, demo_soundcheck_track, ensure_rounded_cover_sync, fetch_and_cache_cover,
-    import_spotify_playlist, open_url_in_browser, resolve_and_download_audio,
-    resolve_lazy_track_ytm, search_catalog_smart, search_online,
-    search_spotify_albums_api, fetch_spotify_album_tracks,
+    demo_soundcheck_lrc, demo_soundcheck_track, ensure_rounded_cover_sync,
+    fetch_album_tracks_online, fetch_and_cache_cover, fetch_spotify_album_tracks,
+    find_local_audio_for_track, import_spotify_playlist, is_track_downloaded_on_disk,
+    open_url_in_browser, resolve_and_download_audio, resolve_lazy_track_ytm,
+    search_catalog_smart, search_online, search_spotify_albums_api,
 };
 use lumify_theme::{
     BackgroundSource, BlurLayout, ColorMode, FontChoice, ThemeConfig, ThemeStyle,
@@ -130,6 +131,7 @@ fn main() -> iced::Result {
     .theme(theme)
     .window(window::Settings {
         size: iced::Size::new(1340.0, 840.0),
+        min_size: Some(iced::Size::new(920.0, 620.0)),
         position: window::Position::Centered,
         icon: window::icon::from_file_data(APP_ICON_PNG, None).ok(),
         ..window::Settings::default()
@@ -446,16 +448,36 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         let l_artist = t.artist.clone();
         let l_album = t.album.clone();
         let l_dur = t.duration_ms / 1000;
+        let l_cache = LumifyStore::default_data_dir().join("cache");
+        let l_bl_key = settings.better_lyrics_api_key.clone();
         startup_tasks.push(Task::perform(
             async move {
-                let lines = fetch_lrclib(&l_title, &l_artist, &l_album, l_dur)
-                    .await
-                    .unwrap_or_default();
+                let lines = fetch_lyrics_smart(
+                    &l_title,
+                    &l_artist,
+                    &l_album,
+                    l_dur,
+                    Some(&l_cache),
+                    Some(&l_bl_key),
+                )
+                .await
+                .unwrap_or_default();
                 (l_id, lines)
             },
             |(track_id, lines)| Message::LyricsFetched { track_id, lines },
         ));
     }
+
+    // Reconcile `is_downloaded` against actual files on disk (shared across ALL playlists!)
+    let boot_cache_dir = LumifyStore::default_data_dir().join("cache");
+    let boot_dl_dir = settings.downloads_dir.as_ref().map(PathBuf::from);
+    for t in &mut tracks {
+        if t.source_uri != DEMO_SOUNDCHECK_URI {
+            t.is_downloaded = is_track_downloaded_on_disk(t, &boot_cache_dir, boot_dl_dir.as_deref());
+        }
+    }
+    let saved_fs_viz = settings.fullscreen_visualizer_mode % 4;
+    let init_lyrics_loading = initial_track_idx.is_some() && init_lyrics.is_empty();
 
     let mut app = LumifyApp {
         store,
@@ -538,8 +560,10 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         new_playlist_name: String::new(),
         discord_client_id_input,
         fullscreen_lyrics: false,
-        fs_viz_mode: 0,
+        fs_viz_mode: u32::from(saved_fs_viz),
         fullscreen_editor_open: false,
+        fullscreen_sync_open: false,
+        lyrics_loading: init_lyrics_loading,
         fullscreen_cover_size: 320.0,
         active_cover_texture: None,
         active_cover_luma: None,
@@ -1818,10 +1842,70 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SelectPlaylist(pid) => {
-            app.selected_playlist_id = pid;
+            app.selected_playlist_id = pid.clone();
             app.playlist_search.clear();
+            let mut tasks = Vec::new();
             if app.active_tab != NavTab::Library {
-                return update(app, Message::SelectTab(NavTab::Library));
+                tasks.push(update(app, Message::SelectTab(NavTab::Library)));
+            }
+            // If opening an Album view (`__album__:<name>`) that has < 2 tracks in local library,
+            // fetch its full tracklist online (Spotify -> Deezer -> Apple Music -> YouTube Music)!
+            if let Some(alb_name) = pid.as_deref().and_then(|s| s.strip_prefix("__album__:")) {
+                let local_count = app
+                    .tracks
+                    .iter()
+                    .filter(|t| t.album.trim().eq_ignore_ascii_case(alb_name))
+                    .count();
+                if local_count < 2 {
+                    let alb_owned = alb_name.to_string();
+                    let artist_hint = app
+                        .tracks
+                        .iter()
+                        .chain(app.search_results.iter())
+                        .chain(app.playback_queue.iter())
+                        .find(|t| t.album.trim().eq_ignore_ascii_case(alb_name))
+                        .map(|t| t.artist.clone());
+                    let sp_tok = app.spotify_access_token.clone();
+                    tasks.push(Task::perform(
+                        async move {
+                            let tracks = fetch_album_tracks_online(
+                                &alb_owned,
+                                artist_hint.as_deref(),
+                                sp_tok.as_deref(),
+                            )
+                            .await
+                            .unwrap_or_default();
+                            Message::AlbumTracksResolved {
+                                album_name: alb_owned,
+                                tracks,
+                            }
+                        },
+                        |m| m,
+                    ));
+                }
+            }
+            if tasks.is_empty() {
+                Task::none()
+            } else {
+                Task::batch(tasks)
+            }
+        }
+        Message::AlbumTracksResolved { album_name, tracks } => {
+            if tracks.is_empty() {
+                return Task::none();
+            }
+            let mut added = Vec::new();
+            for mut tr in tracks {
+                if tr.album.trim().is_empty() {
+                    tr.album = album_name.clone();
+                }
+                if !app.tracks.iter().any(|x| x.id == tr.id) {
+                    app.tracks.push(tr.clone());
+                    added.push(tr);
+                }
+            }
+            if !added.is_empty() {
+                return spawn_cover_fetches(&added);
             }
             Task::none()
         }
@@ -2024,7 +2108,58 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::CycleFsVizMode => {
             app.fs_viz_mode = (app.fs_viz_mode + 1) % 4;
+            app.settings.fullscreen_visualizer_mode = app.fs_viz_mode as u8;
+            app.mark_dirty();
             app.springs.press_pulse.impulse(5.0);
+            Task::none()
+        }
+        Message::CycleFsEffectStrength => {
+            let steps = [0.65_f32, 1.0, 1.45, 2.0, 2.6];
+            let cur = app.settings.fullscreen_effect_strength;
+            let next = steps
+                .iter()
+                .copied()
+                .find(|&s| s > cur + 0.08)
+                .unwrap_or(steps[0]);
+            app.settings.fullscreen_effect_strength = next;
+            app.mark_dirty();
+            app.springs.press_pulse.impulse(5.0);
+            Task::none()
+        }
+        Message::ToggleFullscreenSyncPanel => {
+            app.fullscreen_sync_open = !app.fullscreen_sync_open;
+            Task::none()
+        }
+        Message::NudgeTrackLyricsOffset(delta_ms) => {
+            if let Some(tid) = app.current_track().map(|t| t.id.clone()) {
+                let entry = app
+                    .settings
+                    .lyrics_track_offsets_ms
+                    .entry(tid)
+                    .or_insert(0);
+                *entry = (*entry + delta_ms).clamp(-10_000, 10_000);
+                app.mark_dirty();
+            } else {
+                app.settings.lyrics_offset_ms =
+                    (app.settings.lyrics_offset_ms + delta_ms).clamp(-10_000, 10_000);
+                app.mark_dirty();
+            }
+            let eff_ms = (app.effective_lyric_time_sec() * 1000.0) as u64;
+            app.active_lyric_index = active_line_at(&app.lyrics, eff_ms).map(|(i, _)| i);
+            Task::none()
+        }
+        Message::ResetTrackLyricsOffset => {
+            if let Some(tid) = app.current_track().map(|t| t.id.clone()) {
+                app.settings.lyrics_track_offsets_ms.remove(&tid);
+                app.mark_dirty();
+            }
+            let eff_ms = (app.effective_lyric_time_sec() * 1000.0) as u64;
+            app.active_lyric_index = active_line_at(&app.lyrics, eff_ms).map(|(i, _)| i);
+            Task::none()
+        }
+        Message::SetBetterLyricsApiKey(key) => {
+            app.settings.better_lyrics_api_key = key;
+            app.mark_dirty();
             Task::none()
         }
         Message::ToggleFullscreenEditor => {
@@ -2037,10 +2172,17 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         }
         Message::LyricsFetched { track_id, lines } => {
             if app.current_track().is_some_and(|t| t.id == track_id) {
+                app.lyrics_loading = false;
                 app.lyrics_rate = song_rate(&lines);
                 app.lyric_focus = vec![0.0; lines.len()];
                 app.lyrics = lines;
                 app.translated_lyrics.clear();
+                // Trigger soft blur/fade reveal when lyrics arrive!
+                if !app.lyrics.is_empty() {
+                    app.springs.lyrics_reveal.value = 0.0;
+                    app.springs.lyrics_reveal.velocity = 0.0;
+                    app.springs.lyrics_reveal.set_target(1.0);
+                }
                 let eff_ms = (app.effective_lyric_time_sec() * 1000.0) as u64;
                 app.active_lyric_index = active_line_at(&app.lyrics, eff_ms).map(|(i, _)| i);
                 if app.settings.lyrics_translate_enabled && !app.lyrics.is_empty() {
@@ -2884,29 +3026,54 @@ fn play_track_async_no_history(app: &mut LumifyApp, mut track: Track) -> Task<Me
         return Task::batch(tasks);
     }
 
-    // Fetch synced lyrics from LRCLIB asynchronously
+    // Fetch synced lyrics via smart chain (local disk cache -> Better Lyrics cache-hit -> LRCLIB)
     let l_id = track.id.clone();
     let l_title = track.title.clone();
     let l_artist = track.artist.clone();
     let l_album = track.album.clone();
     let l_dur = track.duration_ms / 1000;
+    let l_cache = LumifyStore::default_data_dir().join("cache");
+    let l_bl_key = app.settings.better_lyrics_api_key.clone();
     app.lyrics.clear();
     app.lyric_focus.clear();
+    app.lyrics_loading = true;
+    app.springs.lyrics_reveal.value = 0.0;
+    app.springs.lyrics_reveal.set_target(0.0);
     tasks.push(Task::perform(
         async move {
-            let lines = fetch_lrclib(&l_title, &l_artist, &l_album, l_dur)
-                .await
-                .unwrap_or_default();
+            let lines = fetch_lyrics_smart(
+                &l_title,
+                &l_artist,
+                &l_album,
+                l_dur,
+                Some(&l_cache),
+                Some(&l_bl_key),
+            )
+            .await
+            .unwrap_or_default();
             (l_id, lines)
         },
         |(track_id, lines)| Message::LyricsFetched { track_id, lines },
     ));
 
+    // Fast 0ms shared-storage check: if already downloaded/cached in ANY playlist, start playing immediately!
+    let cache_dir = LumifyStore::default_data_dir().join("cache");
+    let dl_dir = app.settings.downloads_dir.as_ref().map(PathBuf::from);
+    if let Some(instant_local) = find_local_audio_for_track(&track, &cache_dir, dl_dir.as_deref()) {
+        app.resolving_track_id = None;
+        app.audio.play_uri(instant_local, track.duration_ms);
+        if resume_ms > 0 {
+            app.audio.seek(Duration::from_millis(resume_ms));
+            app.pending_resume_seek_ms = None;
+        }
+        app.playback_status = PlaybackStatus::Playing;
+        app.springs.play_morph.set_target(1.0);
+        return Task::batch(tasks);
+    }
+
     // Resolve stream via yt-dlp to cached .m4a (abortable so switching tracks kills stale yt-dlp instantly!)
     app.resolving_track_id = Some(track.id.clone());
     app.playback_status = PlaybackStatus::Buffering;
-    let cache_dir = LumifyStore::default_data_dir().join("cache");
-    let dl_dir = app.settings.downloads_dir.as_ref().map(PathBuf::from);
     let t_clone = track.clone();
     let (dl_task, abort_handle) = Task::perform(
         async move {
@@ -3363,7 +3530,11 @@ fn view(app: &LumifyApp) -> Element<'_, Message> {
         anchor: live_anchor,
         blur_spread: app.theme_cfg.blur_spread,
         motion_speed: app.theme_cfg.blur_motion_speed,
-        music_reactivity: app.theme_cfg.music_reactivity,
+        music_reactivity: if fs_ease > 0.25 {
+            app.settings.fullscreen_effect_strength.clamp(0.4, 2.8)
+        } else {
+            app.theme_cfg.music_reactivity
+        },
         primary: app.active_scheme.primary,
         secondary: app.active_scheme.secondary,
         tertiary: app.active_scheme.tertiary,

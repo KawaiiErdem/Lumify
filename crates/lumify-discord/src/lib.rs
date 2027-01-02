@@ -270,15 +270,39 @@ fn run_discord_worker(
     let mut dirty = false;
     let mut backoff = BACKOFF_MIN;
     let mut last_try: Option<Instant> = None;
+    let mut last_sent_at: Option<Instant> = None;
+    let mut last_sent_track_key: Option<(String, String, bool)> = None;
     let mut no_type = false;
 
+    const LYRIC_MIN_INTERVAL: Duration = Duration::from_millis(4200);
+
     loop {
-        let waiting = config.enabled && conn.is_none() && dirty;
-        let ev = if waiting {
+        let track_changed = pending.as_ref().map(|p| {
+            (p.details.clone(), p.album.clone(), p.is_playing)
+        }) != last_sent_track_key;
+
+        let rate_wait = if dirty && conn.is_some() && !track_changed {
+            last_sent_at
+                .map(|t| LYRIC_MIN_INTERVAL.saturating_sub(t.elapsed()))
+                .unwrap_or_default()
+        } else {
+            Duration::ZERO
+        };
+
+        let waiting_reconnect = config.enabled && conn.is_none() && dirty;
+        let ev = if waiting_reconnect {
             let wait = last_try
                 .map(|t| backoff.saturating_sub(t.elapsed()))
                 .unwrap_or_default();
             match rx.recv_timeout(wait) {
+                Ok(e) => Some(e),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else if !rate_wait.is_zero() {
+            // Respect Discord's ~5 updates/20s RPC rate limit for lyric ticks while keeping
+            // track/play-pause changes instant and always delivering the LATEST lyric line!
+            match rx.recv_timeout(rate_wait) {
                 Ok(e) => Some(e),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -292,8 +316,8 @@ fn run_discord_worker(
 
         if let Some(first) = ev {
             apply_worker_msg(first, &mut config, &mut pending, &mut conn, &connected);
-            // Coalesce bursty track/lyric updates over 150ms (Vynz pattern!)
-            while let Ok(more) = rx.recv_timeout(Duration::from_millis(150)) {
+            // Coalesce bursty updates over 120ms so only the newest lyric/track is kept
+            while let Ok(more) = rx.recv_timeout(Duration::from_millis(120)) {
                 apply_worker_msg(more, &mut config, &mut pending, &mut conn, &connected);
             }
             dirty = true;
@@ -314,6 +338,17 @@ fn run_discord_worker(
         };
 
         if !dirty {
+            continue;
+        }
+
+        // Re-check rate limit after draining bursty messages (track switches still bypass immediately)
+        let cur_track_key = pending
+            .as_ref()
+            .map(|p| (p.details.clone(), p.album.clone(), p.is_playing));
+        if conn.is_some()
+            && cur_track_key == last_sent_track_key
+            && last_sent_at.is_some_and(|t| t.elapsed() < LYRIC_MIN_INTERVAL)
+        {
             continue;
         }
 
@@ -347,7 +382,11 @@ fn run_discord_worker(
             .unwrap_or(Value::Null);
 
         match c.set_activity(act) {
-            Ok(None) => dirty = false,
+            Ok(None) => {
+                dirty = false;
+                last_sent_at = Some(Instant::now());
+                last_sent_track_key = cur_track_key;
+            }
             Ok(Some(err)) => {
                 debug!("Discord rejected activity: {err}");
                 let type_err = !no_type && err.to_lowercase().contains("type");
@@ -356,7 +395,11 @@ fn run_discord_worker(
                     .map(|p| build_activity(p, no_type || type_err, !type_err))
                     .unwrap_or(Value::Null);
                 match c.set_activity(fallback) {
-                    Ok(None) => no_type |= type_err,
+                    Ok(None) => {
+                        no_type |= type_err;
+                        last_sent_at = Some(Instant::now());
+                        last_sent_track_key = cur_track_key;
+                    }
                     Ok(Some(e2)) => debug!("Discord rejected fallback activity: {e2}"),
                     Err(_) => {
                         conn = None;

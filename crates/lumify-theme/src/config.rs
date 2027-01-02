@@ -11,8 +11,9 @@ pub enum ThemeStyle {
     Material3,
     /// Apple-style optical refractive liquid glass with curved crystal rim & Fresnel shine.
     LiquidGlass,
-    /// Hybrid tactile Material + translucent liquid glass sheen.
-    LiquidMaterial,
+    /// Pure #000000 OLED black surface style for maximum contrast & zero backlight glow.
+    #[serde(alias = "LiquidMaterial")]
+    ExtraDark,
     /// Soft frosted matte translucent surfaces without heavy refraction.
     Frosted,
     /// Japanese manga ink & textured torn-paper aesthetic.
@@ -29,7 +30,7 @@ impl ThemeStyle {
     pub const ALL: &'static [Self] = &[
         Self::Material3,
         Self::LiquidGlass,
-        Self::LiquidMaterial,
+        Self::ExtraDark,
         Self::Frosted,
         Self::MangaPaper,
         Self::SakuraBlossom,
@@ -46,7 +47,7 @@ impl ThemeStyle {
             match self {
                 Self::Material3 => "Material 3",
                 Self::LiquidGlass => "Liquid Glass",
-                Self::LiquidMaterial => "Liquid Material",
+                Self::ExtraDark => "Extra Dark (OLED)",
                 Self::Frosted => "Buzlu Cam",
                 Self::MangaPaper => "Manga Kâğıdı",
                 Self::SakuraBlossom => "Sakura Yaprakları",
@@ -57,7 +58,7 @@ impl ThemeStyle {
             match self {
                 Self::Material3 => "Material 3",
                 Self::LiquidGlass => "Liquid Glass",
-                Self::LiquidMaterial => "Liquid Material",
+                Self::ExtraDark => "Extra Dark (OLED)",
                 Self::Frosted => "Frosted Glass",
                 Self::MangaPaper => "Manga Paper",
                 Self::SakuraBlossom => "Sakura Petals",
@@ -487,15 +488,14 @@ impl ThemeConfig {
                 self.border_width = 1.25;
                 self.corner_radius = 24.0;
             }
-            ThemeStyle::LiquidMaterial => {
-                self.glass_refraction = 0.56;
-                if !self.prism_border {
-                    self.glass_dispersion = 0.0;
-                }
-                self.glass_rim_glow = 0.64;
-                self.glass_opacity = 0.52;
-                self.border_width = 1.15;
-                self.corner_radius = 22.0;
+            ThemeStyle::ExtraDark => {
+                self.color_mode = ColorMode::Dark;
+                self.glass_refraction = 0.0;
+                self.glass_dispersion = 0.0;
+                self.glass_rim_glow = 0.14;
+                self.glass_opacity = 1.0;
+                self.border_width = 1.0;
+                self.corner_radius = 20.0;
             }
             ThemeStyle::Frosted => {
                 self.glass_refraction = 0.20;
@@ -539,11 +539,10 @@ impl ThemeConfig {
 
     pub fn target_glass_mix(&self) -> f32 {
         match self.style {
-            ThemeStyle::Material3 | ThemeStyle::MangaPaper => 0.0,
+            ThemeStyle::Material3 | ThemeStyle::MangaPaper | ThemeStyle::ExtraDark => 0.0,
             ThemeStyle::Velvet => 0.14,
             ThemeStyle::Frosted => 0.52,
             ThemeStyle::SakuraBlossom => 0.58,
-            ThemeStyle::LiquidMaterial => 0.72,
             ThemeStyle::LiquidGlass => 1.0,
             ThemeStyle::Custom => (self.glass_refraction * 0.65 + (1.0 - self.glass_opacity) * 0.45)
                 .clamp(0.0, 1.0),
@@ -573,7 +572,18 @@ impl ThemeConfig {
             )
         };
 
-        if self.style == ThemeStyle::Velvet && self.color_mode == ColorMode::Dark {
+        if self.style == ThemeStyle::ExtraDark {
+            // Pure #000000 OLED black surfaces with crisp subtle dark-zinc borders
+            s.background = crate::color::Rgba::rgb(0.0, 0.0, 0.0);
+            s.surface = crate::color::Rgba::rgb(0.0, 0.0, 0.0);
+            s.surface_container_low = crate::color::Rgba::rgb(0.0, 0.0, 0.0);
+            s.surface_container = crate::color::Rgba::rgb(0.035, 0.035, 0.038);
+            s.surface_container_high = crate::color::Rgba::rgb(0.065, 0.065, 0.070);
+            s.surface_container_highest = crate::color::Rgba::rgb(0.105, 0.105, 0.112);
+            s.on_surface = crate::color::Rgba::rgb(0.96, 0.96, 0.97);
+            s.on_surface_variant = crate::color::Rgba::rgb(0.64, 0.64, 0.68);
+            s.outline_variant = crate::color::Rgba::rgb(0.16, 0.16, 0.18);
+        } else if self.style == ThemeStyle::Velvet && self.color_mode == ColorMode::Dark {
             let velvet_bg = crate::color::Rgba::rgb(0.032, 0.028, 0.038);
             let velvet_surf = crate::color::Rgba::rgb(0.068, 0.058, 0.074);
             s.background = velvet_bg.lerp(s.background, 0.42);

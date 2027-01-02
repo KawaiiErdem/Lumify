@@ -401,14 +401,25 @@ pub fn compute_word_spans(
     (tokens, spans)
 }
 
-/// Smooth continuous lyric index cursor that begins gliding toward the next line `lead_sec` (default 0.45s) early.
+/// Smooth continuous lyric index cursor that holds at `-1.0` during instrumental intros
+/// and begins gliding toward the next line `lead_sec` (default 0.45s) early.
 pub fn lyrics_cursor(lines: &[SyncedLyricLine], t_sec: f32, lead_sec: f32) -> f32 {
     if lines.is_empty() {
-        return 0.0;
+        return -1.0;
     }
     let first_t = lines[0].timestamp_ms as f32 / 1000.0;
     if t_sec < first_t {
-        return 0.0;
+        if first_t <= 0.6 {
+            return 0.0;
+        }
+        let eff_lead = lead_sec.min(first_t * 0.45).max(0.05);
+        let climb_start = first_t - eff_lead;
+        if t_sec <= climb_start {
+            return -1.0;
+        }
+        let u = ((t_sec - climb_start) / eff_lead).clamp(0.0, 1.0);
+        let smooth = u * u * (3.0 - 2.0 * u);
+        return -1.0 + smooth;
     }
     let t_ms = (t_sec.max(0.0) * 1000.0) as u64;
     let idx = lines.partition_point(|l| l.timestamp_ms <= t_ms);
@@ -673,8 +684,14 @@ fn response_to_lines(
         if non_empty.is_empty() {
             return Vec::new();
         }
+        let intro_ms: u64 = if duration_secs > 20 {
+            ((duration_secs * 1000) / 14).clamp(4_000, 12_000)
+        } else {
+            2_500
+        };
+        let usable_ms = (duration_secs * 1000).saturating_sub(intro_ms);
         let step_ms = if duration_secs > 10 {
-            ((duration_secs * 1000) / non_empty.len() as u64).clamp(2200, 6000)
+            (usable_ms / non_empty.len() as u64).clamp(2200, 6000)
         } else {
             3500
         };
@@ -682,7 +699,7 @@ fn response_to_lines(
             .into_iter()
             .enumerate()
             .map(|(i, text)| SyncedLyricLine {
-                timestamp_ms: i as u64 * step_ms,
+                timestamp_ms: intro_ms + i as u64 * step_ms,
                 text: text.to_string(),
             })
             .collect();
@@ -826,6 +843,228 @@ pub async fn fetch_lrclib(
     Ok(Vec::new())
 }
 
+/// Formats synced lyrics back to standard LRC text for local disk caching.
+pub fn format_lrc(lines: &[SyncedLyricLine]) -> String {
+    let mut out = String::new();
+    for line in lines {
+        let mins = line.timestamp_ms / 60_000;
+        let secs = (line.timestamp_ms % 60_000) / 1000;
+        let centis = (line.timestamp_ms % 1000) / 10;
+        out.push_str(&format!("[{mins:02}:{secs:02}.{centis:02}]{}\n", line.text));
+    }
+    out
+}
+
+fn fnv1a_hex(input: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in input.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn parse_ttml_time_ms(raw: &str) -> Option<u64> {
+    let s = raw.trim().trim_end_matches('s');
+    if s.contains(':') {
+        let parts: Vec<&str> = s.split(':').collect();
+        match parts.as_slice() {
+            [m, sec] => parse_timestamp_ms(&format!("{m}:{sec}")),
+            [h, m, sec] => {
+                let hours: u64 = h.trim().parse().ok()?;
+                let base = parse_timestamp_ms(&format!("{m}:{sec}"))?;
+                Some(hours * 3_600_000 + base)
+            }
+            _ => None,
+        }
+    } else {
+        let secs: f64 = s.parse().ok()?;
+        Some((secs.max(0.0) * 1000.0).round() as u64)
+    }
+}
+
+/// Parses TTML XML (`<p begin="00:18.600">...</p>`) returned by Better Lyrics into synced lines.
+pub fn parse_ttml(xml: &str) -> Vec<SyncedLyricLine> {
+    let mut lines = Vec::new();
+    let mut rest = xml;
+    while let Some(p_start) = rest.find("<p ") {
+        rest = &rest[p_start + 3..];
+        let Some(tag_end) = rest.find('>') else {
+            break;
+        };
+        let attrs = &rest[..tag_end];
+        rest = &rest[tag_end + 1..];
+        let Some(close_idx) = rest.find("</p>") else {
+            break;
+        };
+        let inner = &rest[..close_idx];
+        rest = &rest[close_idx + 4..];
+
+        let begin_ms = attrs
+            .find("begin=\"")
+            .and_then(|i| {
+                let sub = &attrs[i + 7..];
+                let end = sub.find('"')?;
+                parse_ttml_time_ms(&sub[..end])
+            });
+        let Some(ts_ms) = begin_ms else {
+            continue;
+        };
+
+        // Strip inner XML tags (<span> etc.) and decode basic XML entities
+        let mut clean = String::with_capacity(inner.len());
+        let mut in_tag = false;
+        for ch in inner.chars() {
+            match ch {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => clean.push(ch),
+                _ => {}
+            }
+        }
+        let decoded = clean
+            .replace("&amp;", "&")
+            .replace("&apos;", "'")
+            .replace("&#39;", "'")
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">");
+        let text = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            lines.push(SyncedLyricLine {
+                timestamp_ms: ts_ms,
+                text,
+            });
+        }
+    }
+    lines.sort_by_key(|l| l.timestamp_ms);
+    lines
+}
+
+/// Queries Better Lyrics (`api.betterlyrics.org` / `lyrics-api.boidu.dev`).
+/// Works keyless for cached tracks and uses optional user-supplied `X-API-Key` when configured.
+pub async fn fetch_better_lyrics(
+    track_name: &str,
+    artist_name: &str,
+    album_name: &str,
+    duration_secs: u64,
+    api_key: Option<&str>,
+) -> Option<Vec<SyncedLyricLine>> {
+    let (artist, title) = split_artist_title(track_name, artist_name);
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/1.2.0 (https://github.com/KawaiiErdem/Lumify)")
+        .timeout(std::time::Duration::from_secs(4))
+        .build()
+        .ok()?;
+
+    let dur_str = duration_secs.to_string();
+    for base in [
+        "https://api.betterlyrics.org/getLyrics",
+        "https://lyrics-api.boidu.dev/getLyrics",
+    ] {
+        let mut params = vec![("s", title.as_str()), ("a", artist.as_str())];
+        if duration_secs > 10 {
+            params.push(("d", dur_str.as_str()));
+        }
+        if !album_name.is_empty()
+            && album_name != "YouTube Music"
+            && album_name != "SoundCloud"
+            && album_name != "Spotify"
+        {
+            params.push(("al", album_name));
+        }
+        let Ok(url) = reqwest::Url::parse_with_params(base, &params) else {
+            continue;
+        };
+        let mut req = client.get(url);
+        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            req = req.header("X-API-Key", key);
+        }
+        let Ok(resp) = req.send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(val) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        if let Some(ttml) = val.get("ttml").and_then(|v| v.as_str()) {
+            let parsed = parse_ttml(ttml);
+            if !parsed.is_empty() {
+                return Some(parsed);
+            }
+        }
+        if let Some(lrc) = val
+            .get("lrc")
+            .or_else(|| val.get("syncedLyrics"))
+            .and_then(|v| v.as_str())
+        {
+            let parsed = parse_lrc(lrc);
+            if !parsed.is_empty() {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
+/// Smart multi-tier lyrics fetcher:
+/// 1. Local disk cache (`cache_dir/lyrics/<hash>.lrc`) — 0ms instant hit
+/// 2. Better Lyrics (keyless cache-hit, or user-configured `X-API-Key`)
+/// 3. LRCLIB (exact variant first -> base title fallback)
+/// Automatically saves fetched synced lyrics to the local disk cache.
+pub async fn fetch_lyrics_smart(
+    track_name: &str,
+    artist_name: &str,
+    album_name: &str,
+    duration_secs: u64,
+    cache_dir: Option<&std::path::Path>,
+    better_lyrics_api_key: Option<&str>,
+) -> Result<Vec<SyncedLyricLine>> {
+    let cache_key = format!(
+        "{}|{}|{}",
+        track_name.trim().to_lowercase(),
+        artist_name.trim().to_lowercase(),
+        duration_secs / 5
+    );
+    let cache_file = cache_dir.map(|dir| dir.join("lyrics").join(format!("{}.lrc", fnv1a_hex(&cache_key))));
+
+    if let Some(path) = &cache_file
+        && let Ok(raw) = std::fs::read_to_string(path)
+    {
+        let parsed = parse_lrc(&raw);
+        if !parsed.is_empty() {
+            return Ok(parsed);
+        }
+    }
+
+    let lines = if let Some(bl) =
+        fetch_better_lyrics(track_name, artist_name, album_name, duration_secs, better_lyrics_api_key)
+            .await
+    {
+        bl
+    } else {
+        fetch_lrclib(track_name, artist_name, album_name, duration_secs)
+            .await
+            .unwrap_or_default()
+    };
+
+    if !lines.is_empty()
+        && let Some(path) = &cache_file
+    {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, format_lrc(&lines));
+    }
+
+    Ok(lines)
+}
+
 /// Translates synced lyric lines to `target_lang` (e.g. `"tr"`, `"en"`, `"ja"`, `"ko"`...)
 /// while preserving 1:1 line indices for synchronized display.
 pub async fn translate_lyrics(
@@ -941,5 +1180,39 @@ mod tests {
         let climbing = lyrics_cursor(&lines, 3.80, 0.45);
         assert!(climbing > 0.1 && climbing < 0.95);
         assert!((lyrics_cursor(&lines, 4.1, 0.45) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn intro_wait_holds_cursor_before_first_line_and_ttml_parses() {
+        let lines = vec![
+            SyncedLyricLine {
+                timestamp_ms: 18_600,
+                text: "Sometimes I feel like I'm not into money and fame".into(),
+            },
+            SyncedLyricLine {
+                timestamp_ms: 23_000,
+                text: "Second line".into(),
+            },
+        ];
+        // During instrumental intro (0s..18s), cursor MUST stay at -1.0 (waiting, NOT singing line 0!)
+        assert!((lyrics_cursor(&lines, 0.5, 0.45) - (-1.0)).abs() < 1e-4);
+        assert!((lyrics_cursor(&lines, 15.0, 0.45) - (-1.0)).abs() < 1e-4);
+        assert!(active_line_at(&lines, 15_000).is_none());
+        // Right before vocal entry (18.4s), cursor glides smoothly from -1.0 -> 0.0
+        let approaching = lyrics_cursor(&lines, 18.4, 0.45);
+        assert!(approaching > -0.95 && approaching < 0.0);
+        // Once vocal starts (18.6s+), line 0 is active
+        assert!((lyrics_cursor(&lines, 19.0, 0.45) - 0.0).abs() < 1e-4);
+
+        let ttml = r#"<tt><body><div><p begin="00:18.600" end="00:22.000"><span>Sometimes</span> &amp; forever</p><p begin="23.5s">Next line</p></div></body></tt>"#;
+        let parsed = parse_ttml(ttml);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].timestamp_ms, 18_600);
+        assert_eq!(parsed[0].text, "Sometimes & forever");
+        assert_eq!(parsed[1].timestamp_ms, 23_500);
+
+        let roundtrip = parse_lrc(&format_lrc(&parsed));
+        assert_eq!(roundtrip.len(), 2);
+        assert_eq!(roundtrip[0].text, "Sometimes & forever");
     }
 }

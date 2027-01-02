@@ -189,6 +189,10 @@ pub enum Message {
         cover_url: Option<String>,
     },
     SpotifyAlbumTracksLoaded(Result<(String, Option<String>, Vec<Track>), String>),
+    AlbumTracksResolved {
+        album_name: String,
+        tracks: Vec<Track>,
+    },
     RefreshRecommendations,
     SpotifyImportInputChanged(String),
     ImportSpotifyPlaylist,
@@ -230,6 +234,11 @@ pub enum Message {
     ToggleLyricsPanel,
     ToggleFullscreenLyrics,
     CycleFsVizMode,
+    CycleFsEffectStrength,
+    ToggleFullscreenSyncPanel,
+    NudgeTrackLyricsOffset(i32),
+    ResetTrackLyricsOffset,
+    SetBetterLyricsApiKey(String),
     ToggleFullscreenEditor,
     SetFullscreenCoverSize(f32),
     LyricsFetched {
@@ -341,6 +350,7 @@ pub struct SpringBank {
     pub logo_angle: Spring,
     pub easter_fade: Spring,
     pub update_modal_fade: Spring,
+    pub lyrics_reveal: Spring,
     pub lyrics_scroll: Spring,
     pub onboarding_fade: Spring,
     pub studio_fade: Spring,
@@ -362,6 +372,7 @@ impl SpringBank {
             logo_angle: Spring::new(0.0, SpringConfig::FLUID),
             easter_fade: Spring::new(0.0, SpringConfig::FLUID),
             update_modal_fade: Spring::new(0.0, SpringConfig::FLUID),
+            lyrics_reveal: Spring::new(1.0, SpringConfig::FLUID),
             lyrics_scroll: Spring::new(0.0, SpringConfig::GENTLE),
             onboarding_fade: Spring::new(1.0, SpringConfig::GENTLE),
             studio_fade: Spring::new(1.0, SpringConfig::GENTLE),
@@ -390,6 +401,7 @@ impl SpringBank {
             || !self.logo_angle.is_settled()
             || !self.easter_fade.is_settled()
             || !self.update_modal_fade.is_settled()
+            || !self.lyrics_reveal.is_settled()
             || !self.lyrics_scroll.is_settled()
             || !self.onboarding_fade.is_settled()
             || !self.studio_fade.is_settled()
@@ -409,6 +421,7 @@ impl SpringBank {
         self.logo_angle.step(dt, intensity);
         self.easter_fade.step(dt, intensity);
         self.update_modal_fade.step(dt, intensity);
+        self.lyrics_reveal.step(dt, intensity);
         self.lyrics_scroll.step(dt, intensity);
         self.onboarding_fade.step(dt, intensity);
         self.studio_fade.step(dt, intensity);
@@ -509,6 +522,8 @@ pub struct LumifyApp {
     pub fullscreen_lyrics: bool,
     pub fs_viz_mode: u32,
     pub fullscreen_editor_open: bool,
+    pub fullscreen_sync_open: bool,
+    pub lyrics_loading: bool,
     pub fullscreen_cover_size: f32,
     pub active_cover_texture: Option<WallpaperTexture>,
     pub active_cover_luma: Option<f32>,
@@ -585,8 +600,15 @@ impl LumifyApp {
     }
 
     /// Smooth monotonic playback clock in seconds with user's lyrics offset applied.
+    pub fn current_track_offset_ms(&self) -> i32 {
+        self.current_track()
+            .and_then(|t| self.settings.lyrics_track_offsets_ms.get(&t.id).copied())
+            .unwrap_or(0)
+    }
+
     pub fn effective_lyric_time_sec(&self) -> f32 {
-        (self.smooth_pos_secs + self.settings.lyrics_offset_ms as f32 / 1000.0).max(0.0)
+        let total_ms = self.settings.lyrics_offset_ms + self.current_track_offset_ms();
+        (self.smooth_pos_secs + total_ms as f32 / 1000.0).max(0.0)
     }
 
     /// Continuous floating-point cursor (`sekaipop` style) for buttery upward-gliding lyrics viewport.

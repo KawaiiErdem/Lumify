@@ -6,6 +6,8 @@ pub enum ProviderKind {
     YouTubeMusic,
     SoundCloud,
     SpotifyPremium,
+    Deezer,
+    AppleMusic,
 }
 
 impl ProviderKind {
@@ -14,12 +16,22 @@ impl ProviderKind {
             Self::Local => "Yerel",
             Self::YouTubeMusic => "YouTube Music",
             Self::SoundCloud => "SoundCloud",
-            Self::SpotifyPremium => "Spotify Premium",
+            Self::SpotifyPremium => "Spotify",
+            Self::Deezer => "Deezer",
+            Self::AppleMusic => "Apple Music",
         }
     }
 
     pub fn supports_offline_download(self) -> bool {
-        matches!(self, Self::YouTubeMusic | Self::SoundCloud | Self::Local)
+        matches!(
+            self,
+            Self::YouTubeMusic
+                | Self::SoundCloud
+                | Self::Deezer
+                | Self::AppleMusic
+                | Self::SpotifyPremium
+                | Self::Local
+        )
     }
 }
 
@@ -301,12 +313,24 @@ pub struct AppSettings {
     pub lyrics_translate_lang: String,
     #[serde(default)]
     pub lyrics_offset_ms: i32,
+    #[serde(default)]
+    pub lyrics_track_offsets_ms: std::collections::HashMap<String, i32>,
+    #[serde(default)]
+    pub better_lyrics_api_key: String,
+    #[serde(default)]
+    pub fullscreen_visualizer_mode: u8,
+    #[serde(default = "default_effect_strength")]
+    pub fullscreen_effect_strength: f32,
     #[serde(default = "default_true")]
     pub normalize_volume: bool,
     #[serde(default)]
     pub crossfade_secs: f32,
     #[serde(default = "default_audio_quality")]
     pub audio_quality: String,
+}
+
+fn default_effect_strength() -> f32 {
+    1.45
 }
 
 fn default_language() -> String {
@@ -318,7 +342,7 @@ fn default_true() -> bool {
 }
 
 fn default_audio_quality() -> String {
-    "Yüksek (256 kbps)".to_string()
+    "En Yüksek (Opus/FLAC)".to_string()
 }
 
 impl Default for AppSettings {
@@ -346,6 +370,10 @@ impl Default for AppSettings {
             lyrics_translate_enabled: false,
             lyrics_translate_lang: default_language(),
             lyrics_offset_ms: 0,
+            lyrics_track_offsets_ms: std::collections::HashMap::new(),
+            better_lyrics_api_key: String::new(),
+            fullscreen_visualizer_mode: 0,
+            fullscreen_effect_strength: default_effect_strength(),
             normalize_volume: true,
             crossfade_secs: 0.0,
             audio_quality: default_audio_quality(),

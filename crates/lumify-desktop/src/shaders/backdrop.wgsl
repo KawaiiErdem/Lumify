@@ -296,7 +296,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let bass = u.audio_bands.x;
             let mid = u.audio_bands.y;
             let treble = u.audio_bands.z;
-            let react = clamp(u.music_reactivity, 0.25, 1.5);
+            let react = clamp(u.music_reactivity, 0.25, 2.8);
             let wb = exp(-pow((in.uv.y - 0.16) / 0.29, 2.0));
             let wm = exp(-pow((in.uv.y - 0.50) / 0.26, 2.0));
             let wt = exp(-pow((in.uv.y - 0.84) / 0.29, 2.0));
@@ -324,11 +324,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let t_anim = u.time * (0.25 + u.motion_speed * 0.65);
             var mask: f32;
             if (u.blur_layout == 8u) {
-                // Mode 0: 3-Bant Perde — silky feathered curtain gently breathing rightward by band
-                let edge_x = base_edge + local_band * react * 0.052;
+                // Mode 0: 3-Bant Perde — silky feathered curtain breathing rightward by band & effect strength
+                let edge_x = base_edge + local_band * react * 0.082;
                 mask = 1.0 - smoothstep(edge_x - 0.11, edge_x + 0.058, in.uv.x);
             } else if (u.blur_layout == 9u) {
-                // Mode 1: Spektrum — clean feathered left cover + short smooth right-edge ticks
+                // Mode 1: Spektrum — clean feathered left cover + reactive right-edge spectrum ticks
                 let base_mask = 1.0 - smoothstep(base_edge - 0.09, base_edge + 0.025, in.uv.x);
                 let bars = 28.0;
                 let bar_id = floor(in.uv.y * bars);
@@ -339,24 +339,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 let bwt = exp(-pow((bar_y - 0.84) / 0.28, 2.0));
                 let bval = (bwb * bass + bwm * mid + bwt * treble) / max(bwb + bwm + bwt, 0.001);
                 let harm = 0.70 + 0.30 * sin(bar_id * 1.85 + t_anim * 4.0);
-                let bar_reach = 0.010 + clamp(bval * harm * react * 0.048, 0.0, 0.055);
+                let bar_reach = 0.012 + clamp(bval * harm * react * 0.068, 0.0, 0.095);
                 let in_y = smoothstep(0.18, 0.34, bar_local) * (1.0 - smoothstep(0.66, 0.82, bar_local));
                 let in_x = smoothstep(base_edge - 0.02, base_edge + 0.005, in.uv.x)
                     * (1.0 - smoothstep(base_edge + bar_reach - 0.014, base_edge + bar_reach + 0.006, in.uv.x));
                 mask = clamp(max(base_mask, in_x * in_y * (0.55 + bval * 0.35)), 0.0, 1.0);
             } else if (u.blur_layout == 10u) {
                 // Mode 2: Aurora Dalga — silky wide-feathered vertical wave (zero hard seam!)
-                let wave = sin(in.uv.y * 6.8 - t_anim * 2.0) * 0.014 + cos(in.uv.y * 4.1 + t_anim * 1.2) * 0.010;
-                let edge_x = base_edge + local_band * react * 0.044 + wave * (0.55 + local_band * 0.85);
+                let wave = sin(in.uv.y * 6.8 - t_anim * 2.0) * 0.016 + cos(in.uv.y * 4.1 + t_anim * 1.2) * 0.012;
+                let edge_x = base_edge + local_band * react * 0.070 + wave * (0.55 + local_band * 1.05);
                 mask = 1.0 - smoothstep(edge_x - 0.11, edge_x + 0.062, in.uv.x);
             } else {
                 // Mode 3: Sakin — ultra-clean wide-feathered calm backdrop
                 mask = 1.0 - smoothstep(base_edge - 0.11, base_edge + 0.055, in.uv.x);
             }
 
-            let soft_rim = exp(-pow((in.uv.x - base_edge) / 0.055, 2.0)) * local_band * 0.22;
+            let soft_rim = exp(-pow((in.uv.x - base_edge) / 0.055, 2.0)) * local_band * react * 0.26;
             color = mix(u.surface_color.rgb, left_tinted, mask);
-            color = mix(color, glow_tint, clamp(soft_rim, 0.0, 0.28));
+            color = mix(color, glow_tint, clamp(soft_rim, 0.0, 0.38));
             let fs_mix = clamp(u.audio_bands.w, 0.0, 1.0);
             color = mix(u.surface_color.rgb, color, fs_mix);
         } else {

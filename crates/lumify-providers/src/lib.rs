@@ -438,32 +438,38 @@ pub async fn resolve_lazy_track_ytm(mut track: Track, cover_cache_dir: &Path) ->
 pub fn describe_providers(spotify_connected: bool) -> Vec<ProviderDescriptor> {
     vec![
         ProviderDescriptor {
-            kind: ProviderKind::Local,
-            available: true,
-            requires_login: false,
-            status_summary: "Aktif - FLAC, MP3, OGG, WAV, M4A tarama ve oynatma".into(),
+            kind: ProviderKind::SpotifyPremium,
+            available: spotify_connected,
+            requires_login: true,
+            status_summary: if spotify_connected {
+                "Bağlı - Şarkı/albüm arama ve çalma listesi aktarımı aktif".into()
+            } else {
+                "Bağlı değil - OAuth ile Spotify hesabını bağla".into()
+            },
         },
         ProviderDescriptor {
             kind: ProviderKind::YouTubeMusic,
             available: true,
             requires_login: false,
-            status_summary: "Aktif - Ücretsiz arama, akış ve çevrimdışı indirme".into(),
+            status_summary: "Aktif - Ücretsiz arama, yüksek kaliteli akış ve çevrimdışı indirme".into(),
         },
         ProviderDescriptor {
             kind: ProviderKind::SoundCloud,
             available: true,
             requires_login: false,
-            status_summary: "Aktif - Ücretsiz arama, akış ve çevrimdışı indirme".into(),
+            status_summary: "Aktif - Bağımsız sanatçılar, remixler ve ücretsiz akış".into(),
         },
         ProviderDescriptor {
-            kind: ProviderKind::SpotifyPremium,
-            available: spotify_connected,
-            requires_login: true,
-            status_summary: if spotify_connected {
-                "Spotify Premium bağlı".into()
-            } else {
-                "İsteğe bağlı - Spotify Premium hesabı bağlanabilir".into()
-            },
+            kind: ProviderKind::Deezer,
+            available: true,
+            requires_login: false,
+            status_summary: "Aktif - Ücretsiz katalog, albüm listeleri ve yüksek çözünürlüklü kapaklar".into(),
+        },
+        ProviderDescriptor {
+            kind: ProviderKind::AppleMusic,
+            available: true,
+            requires_login: false,
+            status_summary: "Aktif - iTunes / Apple Music albüm & parça arama kataloğu".into(),
         },
     ]
 }
@@ -493,6 +499,263 @@ pub fn demo_soundcheck_lrc() -> &'static str {
 [00:17.50]Discord üzerinde anlık şarkı sözleri senkronize akar
 [00:22.00]YouTube Music, SoundCloud ve Spotify listelerin tek yerde
 "
+}
+
+/// Searches Deezer's free public catalog API (no API key required) for tracks & album metadata.
+pub async fn search_deezer(query: &str, limit: usize) -> Result<Vec<Track>> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lim = limit.clamp(1, 20).to_string();
+    let url = reqwest::Url::parse_with_params(
+        "https://api.deezer.com/search",
+        &[("q", q), ("limit", lim.as_str())],
+    )?;
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/1.2.0")
+        .timeout(std::time::Duration::from_secs(7))
+        .build()?;
+    let resp = client.get(url).send().await?;
+    if !resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let val: serde_json::Value = resp.json().await?;
+    let mut out = Vec::new();
+    if let Some(items) = val.get("data").and_then(|v| v.as_array()) {
+        for item in items {
+            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if title.is_empty() {
+                continue;
+            }
+            let artist = item
+                .pointer("/artist/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Deezer")
+                .trim()
+                .to_string();
+            let album = item
+                .pointer("/album/title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let duration_ms = item
+                .get("duration")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(180)
+                * 1000;
+            let cover_url = item
+                .pointer("/album/cover_big")
+                .or_else(|| item.pointer("/album/cover_medium"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let dz_id = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+            let hash = fnv1a_hash(format!("dz:{dz_id}:{artist}:{title}").as_bytes());
+            out.push(Track {
+                id: format!("dz:{hash:016x}"),
+                provider: ProviderKind::Deezer,
+                title: title.to_string(),
+                artist: artist.clone(),
+                album,
+                duration_ms: duration_ms.max(30_000),
+                source_uri: format!("ytm-query:{artist} {title}"),
+                cover_path: None,
+                cover_url,
+                is_downloaded: false,
+                has_video: false,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Searches Apple Music / iTunes free public catalog API (no API key required).
+pub async fn search_apple_music(query: &str, limit: usize) -> Result<Vec<Track>> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lim = limit.clamp(1, 20).to_string();
+    let url = reqwest::Url::parse_with_params(
+        "https://itunes.apple.com/search",
+        &[
+            ("term", q),
+            ("media", "music"),
+            ("entity", "song"),
+            ("limit", lim.as_str()),
+        ],
+    )?;
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/1.2.0")
+        .timeout(std::time::Duration::from_secs(7))
+        .build()?;
+    let resp = client.get(url).send().await?;
+    if !resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let val: serde_json::Value = resp.json().await?;
+    let mut out = Vec::new();
+    if let Some(items) = val.get("results").and_then(|v| v.as_array()) {
+        for item in items {
+            let title = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if title.is_empty() {
+                continue;
+            }
+            let artist = item
+                .get("artistName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Apple Music")
+                .trim()
+                .to_string();
+            let album = item
+                .get("collectionName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let duration_ms = item
+                .get("trackTimeMillis")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(180_000);
+            let cover_url = item
+                .get("artworkUrl100")
+                .and_then(|v| v.as_str())
+                .map(|u| u.replace("100x100bb", "600x600bb"));
+            let it_id = item.get("trackId").and_then(|v| v.as_u64()).unwrap_or(0);
+            let hash = fnv1a_hash(format!("am:{it_id}:{artist}:{title}").as_bytes());
+            out.push(Track {
+                id: format!("am:{hash:016x}"),
+                provider: ProviderKind::AppleMusic,
+                title: title.to_string(),
+                artist: artist.clone(),
+                album,
+                duration_ms: duration_ms.max(30_000),
+                source_uri: format!("ytm-query:{artist} {title}"),
+                cover_path: None,
+                cover_url,
+                is_downloaded: false,
+                has_video: false,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Fetches all tracks for an album by name from Spotify (if connected), Deezer, Apple Music, or YouTube Music
+/// so opening ANY album page NEVER shows an empty 0-track list!
+pub async fn fetch_album_tracks_online(
+    album_name: &str,
+    artist_hint: Option<&str>,
+    spotify_token: Option<&str>,
+) -> Result<Vec<Track>> {
+    let alb = album_name.trim();
+    if alb.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = match artist_hint.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(art) => format!("{art} {alb}"),
+        None => alb.to_string(),
+    };
+
+    // 1. Spotify Web API if connected
+    if let Some(tok) = spotify_token.filter(|t| !t.trim().is_empty())
+        && let Ok(albums) = search_spotify_albums_api(&query, tok, 3).await
+        && let Some(first) = albums.into_iter().next()
+        && let Ok((_name, _cov, tracks)) = fetch_spotify_album_tracks(&first.id, tok).await
+        && !tracks.is_empty()
+    {
+        return Ok(tracks);
+    }
+
+    // 2. Deezer public album API (free, full album tracklist + 500x500 covers!)
+    let client = reqwest::Client::builder()
+        .user_agent("Lumify/1.2.0")
+        .timeout(std::time::Duration::from_secs(7))
+        .build()?;
+    if let Ok(url) = reqwest::Url::parse_with_params(
+        "https://api.deezer.com/search/album",
+        &[("q", query.as_str()), ("limit", "3")],
+    ) && let Ok(resp) = client.get(url).send().await
+        && resp.status().is_success()
+        && let Ok(val) = resp.json::<serde_json::Value>().await
+        && let Some(alb_obj) = val
+            .get("data")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+        && let Some(dz_alb_id) = alb_obj.get("id").and_then(|v| v.as_u64())
+    {
+        let cov = alb_obj
+            .get("cover_big")
+            .or_else(|| alb_obj.get("cover_medium"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let alb_title = alb_obj
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or(alb)
+            .to_string();
+        let tracks_url = format!("https://api.deezer.com/album/{dz_alb_id}/tracks");
+        if let Ok(tr_resp) = client.get(&tracks_url).send().await
+            && tr_resp.status().is_success()
+            && let Ok(tr_val) = tr_resp.json::<serde_json::Value>().await
+            && let Some(items) = tr_val.get("data").and_then(|v| v.as_array())
+        {
+            let mut out = Vec::new();
+            for item in items {
+                let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if title.is_empty() {
+                    continue;
+                }
+                let artist = item
+                    .pointer("/artist/name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Deezer")
+                    .trim()
+                    .to_string();
+                let dur = item.get("duration").and_then(|v| v.as_u64()).unwrap_or(180) * 1000;
+                let id_num = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                let hash = fnv1a_hash(format!("dz:{id_num}:{artist}:{title}").as_bytes());
+                out.push(Track {
+                    id: format!("dz:{hash:016x}"),
+                    provider: ProviderKind::Deezer,
+                    title: title.to_string(),
+                    artist: artist.clone(),
+                    album: alb_title.clone(),
+                    duration_ms: dur.max(30_000),
+                    source_uri: format!("ytm-query:{artist} {title}"),
+                    cover_path: None,
+                    cover_url: cov.clone(),
+                    is_downloaded: false,
+                    has_video: false,
+                });
+            }
+            if !out.is_empty() {
+                return Ok(out);
+            }
+        }
+    }
+
+    // 3. Apple Music / iTunes fallback
+    if let Ok(mut am) = search_apple_music(&query, 12).await {
+        for t in &mut am {
+            if t.album.is_empty() {
+                t.album = alb.to_string();
+            }
+        }
+        if !am.is_empty() {
+            return Ok(am);
+        }
+    }
+
+    // 4. YouTube Music fallback
+    let mut ytm = search_online(ProviderKind::YouTubeMusic, &query, 10).await?;
+    for t in &mut ytm {
+        if t.album.is_empty() || t.album == "YouTube Music" {
+            t.album = alb.to_string();
+        }
+    }
+    Ok(ytm)
 }
 
 /// Smart catalog search: when Spotify is connected (`spotify_token` is Some), fetches songs directly
@@ -905,7 +1168,7 @@ pub async fn ensure_yt_dlp(cache_dir: &Path) -> Result<PathBuf> {
 }
 
 fn find_playable_output(target_dir: &Path, stem: &str) -> Option<String> {
-    for ext in ["m4a", "mp4", "mp3", "ogg", "flac", "wav"] {
+    for ext in ["m4a", "flac", "mp4", "mp3", "ogg", "wav"] {
         let p = target_dir.join(format!("{stem}.{ext}"));
         if let Ok(meta) = std::fs::metadata(&p)
             && meta.len() > 4096
@@ -916,7 +1179,62 @@ fn find_playable_output(target_dir: &Path, stem: &str) -> Option<String> {
     None
 }
 
-/// Resolves an online track to a playable local `.m4a` (or native `.mp3`/`.ogg`) file.
+/// Checks ALL shared local locations (downloads folder + stream cache, by both `track.id` hash
+/// AND `Artist - Title` filename) so any downloaded track plays instantaneously (0ms) across
+/// every playlist and never falsely claims "downloaded" if missing from disk!
+pub fn find_local_audio_for_track(
+    track: &Track,
+    cache_dir: &Path,
+    downloads_dir: Option<&Path>,
+) -> Option<String> {
+    if track.provider == ProviderKind::Local {
+        let p = Path::new(&track.source_uri);
+        if p.is_file() {
+            return Some(track.source_uri.clone());
+        }
+        return None;
+    }
+    if track.source_uri == "lumify://demo-soundcheck" {
+        return Some(track.source_uri.clone());
+    }
+
+    let id_stem = format!("{:016x}", fnv1a_hash(track.id.as_bytes()));
+    let name_stem = sanitize_filename(&format!("{} - {}", track.artist, track.title));
+    let dl_dir = downloads_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cache_dir.join("downloads"));
+    let streams_dir = cache_dir.join("streams");
+
+    for dir in [&dl_dir, &streams_dir] {
+        if let Some(found) = find_playable_output(dir, &name_stem) {
+            return Some(found);
+        }
+        if let Some(found) = find_playable_output(dir, &id_stem) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Returns true ONLY when the track actually has a verified playable file in `downloads_dir`.
+pub fn is_track_downloaded_on_disk(
+    track: &Track,
+    cache_dir: &Path,
+    downloads_dir: Option<&Path>,
+) -> bool {
+    if track.provider == ProviderKind::Local {
+        return Path::new(&track.source_uri).is_file();
+    }
+    let dl_dir = downloads_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cache_dir.join("downloads"));
+    let id_stem = format!("{:016x}", fnv1a_hash(track.id.as_bytes()));
+    let name_stem = sanitize_filename(&format!("{} - {}", track.artist, track.title));
+    find_playable_output(&dl_dir, &name_stem).is_some()
+        || find_playable_output(&dl_dir, &id_stem).is_some()
+}
+
+/// Resolves an online track to a playable high-quality local `.m4a` (or native `.flac`/`.mp3`/`.ogg`) file.
 pub async fn resolve_and_download_audio(
     track: &Track,
     cache_dir: &Path,
@@ -927,10 +1245,11 @@ pub async fn resolve_and_download_audio(
         return Ok(track.source_uri.clone());
     }
 
+    let dl_dir = downloads_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cache_dir.join("downloads"));
     let target_dir = if save_offline {
-        downloads_dir
-            .map(PathBuf::from)
-            .unwrap_or_else(|| cache_dir.join("downloads"))
+        dl_dir.clone()
     } else {
         cache_dir.join("streams")
     };
@@ -942,28 +1261,37 @@ pub async fn resolve_and_download_audio(
     } else {
         format!("{:016x}", fnv1a_hash(track.id.as_bytes()))
     };
-    let final_path = target_dir.join(format!("{stem}.m4a"));
 
-    if let Ok(meta) = tokio::fs::metadata(&final_path).await
-        && meta.len() > 4096
+    // 0ms SHARED STORAGE HIT: if ANY playlist already downloaded or cached this song, reuse it instantly!
+    if !save_offline
+        && let Some(existing) = find_local_audio_for_track(track, cache_dir, downloads_dir)
     {
-        return Ok(final_path.to_string_lossy().to_string());
+        return Ok(existing);
     }
 
-    // Also reuse stream cache if saving offline and it was already streamed
-    let stream_cache_path = cache_dir
-        .join("streams")
-        .join(format!("{:016x}.m4a", fnv1a_hash(track.id.as_bytes())));
     if save_offline
-        && let Ok(meta) = tokio::fs::metadata(&stream_cache_path).await
-        && meta.len() > 4096
-        && tokio::fs::copy(&stream_cache_path, &final_path).await.is_ok()
+        && let Some(existing_dl) = find_playable_output(&dl_dir, &stem)
     {
-        return Ok(final_path.to_string_lossy().to_string());
+        return Ok(existing_dl);
     }
 
-    // If this is a lazy Spotify-imported track (`ytm-query:...`), resolve its official YouTube Music
-    // stream URL seamlessly on demand before downloading!
+    // Reuse stream cache if saving offline and it was already streamed (zero re-download!)
+    let id_stem = format!("{:016x}", fnv1a_hash(track.id.as_bytes()));
+    if save_offline
+        && let Some(cached_stream) = find_playable_output(&cache_dir.join("streams"), &id_stem)
+    {
+        let ext = Path::new(&cached_stream)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("m4a");
+        let dest = target_dir.join(format!("{stem}.{ext}"));
+        if tokio::fs::copy(&cached_stream, &dest).await.is_ok() {
+            return Ok(dest.to_string_lossy().to_string());
+        }
+    }
+
+    // If this is a lazy Spotify / Deezer / Apple Music track (`ytm-query:...`), resolve its official
+    // YouTube Music stream URL seamlessly on demand before downloading!
     let resolved_uri = if let Some(query) = track.source_uri.strip_prefix("ytm-query:") {
         let found = search_online(ProviderKind::YouTubeMusic, query, 1).await?;
         found
@@ -978,15 +1306,14 @@ pub async fn resolve_and_download_audio(
     let output_template = target_dir.join(format!("{stem}.%(ext)s"));
     let yt_dlp_bin = ensure_yt_dlp(cache_dir).await?;
     info!(
-        "Resolving audio for {} via {} -> {}",
+        "Resolving high-quality audio for {} via {} -> {}",
         track.title,
         yt_dlp_bin.display(),
-        final_path.display()
+        target_dir.display()
     );
 
-    // Fast path: `android,mweb` client skips slow JS signature decryption and downloads native
-    // `.m4a`/`.mp4` directly (zero ffmpeg needed, ~2x faster startup!).
-    // `kill_on_drop` terminates stale downloads immediately when switching songs.
+    // High-quality fast path: sort by highest audio bitrate (`-S abr`), prefer native high-bitrate
+    // M4A/AAC/OGG/MP3 (>=128kbps, avoiding 48/64kbps low-quality fallbacks like 139/599!).
     let mut cmd_fast = Command::new(&yt_dlp_bin);
     configure_hidden_command(&mut cmd_fast);
     cmd_fast.kill_on_drop(true).args([
@@ -996,8 +1323,10 @@ pub async fn resolve_and_download_audio(
         "--no-part",
         "--extractor-args",
         "youtube:player_client=android,mweb",
+        "-S",
+        "abr,ext:m4a",
         "-f",
-        "bestaudio[ext=m4a]/bestaudio[ext=mp4]/140/bestaudio[ext=mp3]/bestaudio[ext=ogg]",
+        "bestaudio[ext=m4a][abr>=128]/bestaudio[ext=m4a]/bestaudio[ext=mp4][abr>=128]/bestaudio[ext=ogg]/bestaudio[ext=mp3]/140/bestaudio[ext=mp4]",
         "--concurrent-fragments",
         "8",
         "--socket-timeout",
@@ -1019,7 +1348,7 @@ pub async fn resolve_and_download_audio(
         return Ok(found);
     }
 
-    // Fallback 1 (zero ffmpeg required): try default client selection for native m4a/mp3/ogg.
+    // Fallback 1 (zero ffmpeg required): default client sorted by highest audio bitrate.
     let mut cmd_native = Command::new(&yt_dlp_bin);
     configure_hidden_command(&mut cmd_native);
     cmd_native.kill_on_drop(true).args([
@@ -1027,8 +1356,10 @@ pub async fn resolve_and_download_audio(
         "--no-cache-dir",
         "--force-ipv4",
         "--no-part",
+        "-S",
+        "abr,ext:m4a",
         "-f",
-        "140/bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio[ext=mp3]/bestaudio[ext=ogg]",
+        "bestaudio[ext=m4a][abr>=128]/140/bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio[ext=ogg]/bestaudio[ext=mp3]",
         "--concurrent-fragments",
         "8",
         "--socket-timeout",

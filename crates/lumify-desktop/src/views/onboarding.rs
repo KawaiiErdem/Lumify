@@ -221,7 +221,7 @@ fn step_appearance(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
     let style_list = [
         ThemeStyle::Material3,
         ThemeStyle::LiquidGlass,
-        ThemeStyle::LiquidMaterial,
+        ThemeStyle::ExtraDark,
         ThemeStyle::Frosted,
         ThemeStyle::MangaPaper,
         ThemeStyle::SakuraBlossom,

@@ -443,7 +443,7 @@ pub fn view_settings(app: &LumifyApp) -> Element<'_, Message> {
 
     let tabs = [
         (app.l("Ekolayzır", "Equalizer"), SettingsTab::AudioEq),
-        (app.l("AI & Spotify", "AI & Spotify"), SettingsTab::Algorithm),
+        (app.l("Platformlar", "Platforms"), SettingsTab::Algorithm),
         (app.l("Sözler", "Lyrics"), SettingsTab::Lyrics),
         (app.l("Performans", "Performance"), SettingsTab::Performance),
         (app.l("Dil & Diğer", "Language & More"), SettingsTab::Integrations),
@@ -581,15 +581,66 @@ fn settings_algorithm(app: &LumifyApp) -> Element<'_, Message> {
     let font = resolve_font(&cfg.font);
     let font_bold = resolve_font_semibold(&cfg.font);
 
+    let mut providers_col = Column::new().spacing(8).width(Fill);
+    for p in lumify_providers::describe_providers(app.settings.spotify.connected) {
+        let badge_txt = if p.available {
+            app.l("Aktif", "Active")
+        } else {
+            app.l("Bağlı Değil", "Disconnected")
+        };
+        providers_col = providers_col.push(
+            row![
+                column![
+                    text(p.kind.display_name())
+                        .size(13)
+                        .font(font_bold)
+                        .color(to_iced(scheme.on_surface)),
+                    text(p.status_summary)
+                        .size(11)
+                        .font(font)
+                        .color(to_iced(scheme.on_surface_variant)),
+                ]
+                .spacing(2)
+                .width(Fill),
+                container(
+                    text(badge_txt)
+                        .size(11)
+                        .font(font_bold)
+                        .color(to_iced(if p.available {
+                            scheme.on_primary_container
+                        } else {
+                            scheme.on_surface_variant
+                        })),
+                )
+                .padding([4, 10])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(to_iced(if p.available {
+                        scheme.primary_container
+                    } else {
+                        scheme.surface_container_highest
+                    }))),
+                    border: Border {
+                        radius: 999.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+    }
+
     column![
         section_card(
             app,
-            app.l("Öneri Algoritması & AI Akıllı Karıştırma", "Recommendations & AI Smart Mix"),
+            app.l("Müzik Platformları (5)", "Music Platforms (5)"),
+            providers_col,
+        ),
+        section_card(
+            app,
+            app.l("Öneriler & Dinleme Geçmişi", "Recommendations & History"),
             column![
-                toggler(app.settings.ai_smart_mix)
-                    .label(app.l("AI Akıllı Karıştırma (Zevkine uygun bilmediğin şarkıları araya ekle)", "AI Smart Mix (Blend tailored discoveries into playback)"))
-                    .style(move |_, s| toggler_style(scheme, s))
-                    .on_toggle(Message::ToggleAiSmartMix),
                 toggler(app.settings.auto_play_similar)
                     .label(app.l("Sıra bitince benzer parçaları otomatik çal", "Auto-play similar tracks when queue ends"))
                     .style(move |_, s| toggler_style(scheme, s))
@@ -794,6 +845,22 @@ fn settings_lyrics(app: &LumifyApp) -> Element<'_, Message> {
                     -2000.0..=2000.0,
                     |v| Message::SetLyricsOffset(v.round() as i32),
                 ),
+                text(app.l(
+                    "Better Lyrics API Anahtarı (İsteğe Bağlı — önbellekteki şarkılar anahtarsız çalışır)",
+                    "Better Lyrics API Key (Optional — cached songs work without a key)",
+                ))
+                .size(12)
+                .font(font)
+                .color(to_iced(scheme.on_surface_variant)),
+                text_input(
+                    app.l("X-API-Key (boş bırakılabilir)", "X-API-Key (optional)"),
+                    &app.settings.better_lyrics_api_key,
+                )
+                .on_input(Message::SetBetterLyricsApiKey)
+                .padding([8, 12])
+                .size(13)
+                .font(font)
+                .style(move |_, s| input_style(scheme, g, s)),
             ]
             .spacing(12),
         ),
