@@ -491,17 +491,67 @@ fn step_sources(app: &LumifyApp, fade: f32) -> Element<'_, Message> {
                 ]
                 .spacing(4)
                 .width(Fill),
-                motion_button(
-                    text(app.l("Profil / Giriş", "Profile / Sign In"))
-                        .size(12)
-                        .font(font_bold),
-                    scheme,
-                    g,
-                )
-                .variant(ButtonVariant::Surface { selected: false })
-                .padding([10, 16])
-                .radius(999.0)
-                .on_press(Message::OpenProfileModal),
+                if app.settings.profile.signed_in {
+                    row![
+                        text(format!("● @{}", app.settings.profile.username))
+                            .size(12)
+                            .font(font_bold)
+                            .color(to_iced(scheme.primary)),
+                        motion_button(
+                            text(app.l("Profil", "Profile"))
+                                .size(12)
+                                .font(font_bold),
+                            scheme,
+                            g,
+                        )
+                        .variant(ButtonVariant::Surface { selected: false })
+                        .padding([9, 14])
+                        .radius(999.0)
+                        .on_press(Message::OpenProfileModal),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                } else {
+                    row![
+                        motion_button(
+                            text(if app.supabase_auth_busy {
+                                app.l("Bekleniyor...", "Waiting...")
+                            } else {
+                                "Google"
+                            })
+                            .size(12)
+                            .font(font_bold),
+                            scheme,
+                            g,
+                        )
+                        .variant(ButtonVariant::Primary)
+                        .padding([9, 14])
+                        .radius(999.0)
+                        .on_press(Message::SignInSupabase("google".into())),
+                        motion_button(
+                            text("Discord").size(12).font(font_bold),
+                            scheme,
+                            g,
+                        )
+                        .variant(ButtonVariant::Surface { selected: false })
+                        .padding([9, 14])
+                        .radius(999.0)
+                        .on_press(Message::SignInSupabase("discord".into())),
+                        motion_button(
+                            text(app.l("Profil", "Profile"))
+                                .size(12)
+                                .font(font_bold),
+                            scheme,
+                            g,
+                        )
+                        .variant(ButtonVariant::Surface { selected: false })
+                        .padding([9, 14])
+                        .radius(999.0)
+                        .on_press(Message::OpenProfileModal),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                }
             ]
             .spacing(12)
             .align_y(Alignment::Center),

@@ -21,12 +21,15 @@ use lumify_discord::DiscordPresenceManager;
 use lumify_i18n::Language;
 use lumify_lyrics::{active_line_at, fetch_lyrics_smart, parse_lrc, song_rate, translate_lyrics};
 use lumify_providers::{
-    CURATED_MIXES, DISCOVER_CATEGORIES, authenticate_spotify_pkce, build_recommendation_queries,
-    build_supabase_oauth_url, demo_soundcheck_lrc, demo_soundcheck_track,
-    ensure_rounded_cover_sync, fetch_album_tracks_online, fetch_and_cache_cover,
-    fetch_spotify_album_tracks, find_local_audio_for_track, import_spotify_playlist,
-    is_track_downloaded_on_disk, open_url_in_browser, resolve_and_download_audio,
-    resolve_lazy_track_ytm, search_catalog_smart, search_online, search_spotify_albums_api,
+    CURATED_MIXES, CloudSyncPayload, DISCOVER_CATEGORIES, SyncedTrackMeta,
+    authenticate_spotify_pkce, authenticate_supabase_oauth, build_recommendation_queries,
+    demo_soundcheck_lrc, demo_soundcheck_track, download_and_stage_remote_avatar,
+    effective_supabase_config, ensure_fresh_session, ensure_rounded_cover_sync,
+    fetch_album_tracks_online, fetch_and_cache_cover, fetch_spotify_album_tracks,
+    find_local_audio_for_track, import_spotify_playlist, is_track_downloaded_on_disk,
+    merge_sync_payload, open_url_in_browser, pull_cloud_sync_state, push_cloud_sync_state,
+    resolve_and_download_audio, resolve_lazy_track_ytm, search_catalog_smart, search_online,
+    search_spotify_albums_api, sign_out_supabase, upload_profile_avatar, upsert_cloud_profile,
     validate_and_stage_avatar, validate_username,
 };
 use lumify_theme::{
@@ -35,8 +38,8 @@ use lumify_theme::{
 
 use crate::shaders::BackdropProgram;
 use crate::state::{
-    HomeFilter, LumifyApp, Message, NavTab, OnboardingStep, SearchTarget, SettingsTab, SpringBank,
-    StudioTab, VerifySuiteState, load_wallpaper_texture,
+    CloudSyncOutcome, HomeFilter, LumifyApp, Message, NavTab, OnboardingStep, SearchTarget,
+    SettingsTab, SpringBank, StudioTab, VerifySuiteState, load_wallpaper_texture,
 };
 use crate::style::{
     extract_dominant_color_hex, image_average_luma, resolve_font, set_lite_renderer, to_iced,
@@ -510,6 +513,9 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
         profile_username_input: init_prof_user,
         profile_display_input: init_prof_display,
         profile_status_msg: None,
+        supabase_auth_busy: false,
+        cloud_sync_busy: false,
+        cloud_sync_dirty_since: None,
         easter_blur_texture: None,
         window_size: (1340.0, 840.0),
         audio,
@@ -622,6 +628,10 @@ fn boot(is_lite_runtime: bool, verify_dir: Option<PathBuf>) -> (LumifyApp, Task<
 
     let heal_task = pump_metadata_resolves(&mut app);
     startup_tasks.push(heal_task);
+
+    if app.settings.profile.signed_in && app.settings.profile.user_id.is_some() {
+        startup_tasks.push(Task::done(Message::SyncCloudNow));
+    }
 
     (app, Task::batch(startup_tasks))
 }
@@ -756,6 +766,15 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             }
             if let Some(snap) = app.audio.try_snapshot() {
                 tasks.push(apply_audio_snapshot(app, snap));
+            }
+            if app.settings.profile.signed_in
+                && !app.cloud_sync_busy
+                && app
+                    .cloud_sync_dirty_since
+                    .is_some_and(|ts| ts.elapsed().as_secs() >= 12)
+            {
+                app.cloud_sync_dirty_since = None;
+                tasks.push(spawn_cloud_push(app));
             }
             Task::batch(tasks)
         }
@@ -1213,6 +1232,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 }
             }
             app.springs.press_pulse.impulse(5.0);
+            app.mark_dirty();
             Task::none()
         }
         Message::DownloadTrackOffline(track) => {
@@ -2029,6 +2049,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             app.playlists.insert(0, pl);
             app.new_playlist_name.clear();
             app.show_create_playlist = false;
+            app.mark_dirty();
             Task::none()
         }
         Message::DeletePlaylist(pid) => {
@@ -2039,6 +2060,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             if app.selected_playlist_id.as_deref() == Some(pid.as_str()) {
                 app.selected_playlist_id = None;
             }
+            app.mark_dirty();
             Task::none()
         }
         Message::OpenPlaylistPicker(track) => {
@@ -2066,6 +2088,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 }
             }
             app.playlist_picker_track = None;
+            app.mark_dirty();
             Task::none()
         }
         Message::RemoveTrackFromPlaylist {
@@ -2078,6 +2101,7 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 if let Some(st) = app.store.as_mut() {
                     let _ = st.upsert_playlist(&cloned);
                 }
+                app.mark_dirty();
             }
             Task::none()
         }
@@ -2688,19 +2712,67 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
         Message::SaveProfileDetails => {
             match validate_username(&app.profile_username_input) {
                 Ok(clean_user) => {
-                    app.settings.profile.username = clean_user.clone();
-                    app.settings.profile.display_name =
+                    let clean_display: String =
                         app.profile_display_input.trim().chars().take(40).collect();
-                    app.profile_username_input = clean_user;
-                    app.profile_status_msg = Some(
-                        app.l("Profil kaydedildi!", "Profile saved!").to_string(),
-                    );
+                    app.settings.profile.username = clean_user.clone();
+                    app.settings.profile.display_name = clean_display.clone();
+                    app.profile_username_input = clean_user.clone();
                     app.mark_dirty();
+                    if app.settings.profile.signed_in
+                        && let (Some(uid), Some(tok)) = (
+                            app.settings.profile.user_id.clone(),
+                            app.settings.profile.access_token.clone(),
+                        )
+                    {
+                        let (sb_url, sb_key) = effective_supabase_config(
+                            &app.settings.supabase_url,
+                            &app.settings.supabase_anon_key,
+                        );
+                        let av_url = app.settings.profile.avatar_url.clone();
+                        app.profile_status_msg = Some(
+                            app.l("Profil buluta kaydediliyor...", "Saving profile to cloud...")
+                                .to_string(),
+                        );
+                        return Task::perform(
+                            async move {
+                                upsert_cloud_profile(
+                                    &sb_url,
+                                    &sb_key,
+                                    &tok,
+                                    &uid,
+                                    &clean_user,
+                                    &clean_display,
+                                    av_url.as_deref(),
+                                )
+                                .await
+                                .map_err(|e| format!("{e}"))
+                            },
+                            Message::CloudProfileSaved,
+                        );
+                    }
+                    app.profile_status_msg = Some(
+                        app.l("Profil yerel olarak kaydedildi!", "Profile saved locally!")
+                            .to_string(),
+                    );
                 }
                 Err(e) => {
                     app.profile_status_msg = Some(format!("{e}"));
                 }
             }
+            Task::none()
+        }
+        Message::CloudProfileSaved(Ok(())) => {
+            app.profile_status_msg = Some(
+                app.l(
+                    "Profil buluta güvenle kaydedildi!",
+                    "Profile saved securely to cloud!",
+                )
+                .to_string(),
+            );
+            Task::none()
+        }
+        Message::CloudProfileSaved(Err(err)) => {
+            app.profile_status_msg = Some(err);
             Task::none()
         }
         Message::PickProfileAvatar => Task::perform(
@@ -2720,6 +2792,50 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                 Ok(staged) => {
                     app.settings.profile.avatar_path =
                         Some(staged.to_string_lossy().to_string());
+                    app.mark_dirty();
+                    if app.settings.profile.signed_in
+                        && let (Some(uid), Some(tok)) = (
+                            app.settings.profile.user_id.clone(),
+                            app.settings.profile.access_token.clone(),
+                        )
+                    {
+                        let (sb_url, sb_key) = effective_supabase_config(
+                            &app.settings.supabase_url,
+                            &app.settings.supabase_anon_key,
+                        );
+                        let uname = app.settings.profile.username.clone();
+                        let dname = app.settings.profile.display_name.clone();
+                        app.profile_status_msg = Some(
+                            app.l(
+                                "Fotoğraf buluta yükleniyor (2 MB doğrulandı)...",
+                                "Uploading photo to cloud (2 MB verified)...",
+                            )
+                            .to_string(),
+                        );
+                        return Task::perform(
+                            async move {
+                                let pub_url = upload_profile_avatar(
+                                    &sb_url, &sb_key, &tok, &uid, &staged,
+                                )
+                                .await
+                                .map_err(|e| format!("{e}"))?;
+                                if !uname.is_empty() {
+                                    let _ = upsert_cloud_profile(
+                                        &sb_url,
+                                        &sb_key,
+                                        &tok,
+                                        &uid,
+                                        &uname,
+                                        &dname,
+                                        Some(&pub_url),
+                                    )
+                                    .await;
+                                }
+                                Ok(pub_url)
+                            },
+                            Message::CloudAvatarUploaded,
+                        );
+                    }
                     app.profile_status_msg = Some(
                         app.l(
                             "Profil fotoğrafı güncellendi (2 MB güvenlik kontrolünden geçti).",
@@ -2727,7 +2843,6 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
                         )
                         .to_string(),
                     );
-                    app.mark_dirty();
                 }
                 Err(e) => {
                     app.profile_status_msg = Some(format!("{e}"));
@@ -2736,41 +2851,245 @@ fn update(app: &mut LumifyApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ProfileAvatarPicked(None) => Task::none(),
+        Message::CloudAvatarUploaded(Ok(pub_url)) => {
+            app.settings.profile.avatar_url = Some(pub_url);
+            app.profile_status_msg = Some(
+                app.l(
+                    "Profil fotoğrafı tüm cihazların için buluta yüklendi!",
+                    "Profile photo uploaded to cloud for all your devices!",
+                )
+                .to_string(),
+            );
+            app.mark_dirty();
+            Task::none()
+        }
+        Message::CloudAvatarUploaded(Err(err)) => {
+            app.profile_status_msg = Some(err);
+            Task::none()
+        }
         Message::SignInSupabase(provider) => {
-            if app.settings.supabase_url.trim().is_empty() {
+            if app.supabase_auth_busy {
+                return Task::none();
+            }
+            app.supabase_auth_busy = true;
+            app.profile_status_msg = Some(
+                app.l(
+                    "Tarayıcıda güvenli giriş ekranı açıldı, onay bekleniyor...",
+                    "Secure sign-in opened in your browser, waiting for confirmation...",
+                )
+                .to_string(),
+            );
+            let (sb_url, sb_key) = effective_supabase_config(
+                &app.settings.supabase_url,
+                &app.settings.supabase_anon_key,
+            );
+            let local_u = app.settings.profile.username.clone();
+            let local_d = app.settings.profile.display_name.clone();
+            let prof_dir = LumifyStore::default_data_dir().join("profile");
+            Task::perform(
+                async move {
+                    let res = authenticate_supabase_oauth(
+                        &sb_url, &sb_key, &provider, &local_u, &local_d,
+                    )
+                    .await
+                    .map_err(|e| format!("{e}"))?;
+                    let cached_av = if let Some(av_url) = res.avatar_url.as_deref() {
+                        download_and_stage_remote_avatar(av_url, &prof_dir)
+                            .await
+                            .ok()
+                    } else {
+                        None
+                    };
+                    Ok((res, cached_av))
+                },
+                Message::SupabaseAuthFinished,
+            )
+        }
+        Message::SupabaseAuthFinished(Ok((res, cached_avatar))) => {
+            app.supabase_auth_busy = false;
+            app.settings.profile.signed_in = true;
+            app.settings.profile.user_id = Some(res.user_id);
+            app.settings.profile.email = res.email;
+            app.settings.profile.access_token = Some(res.access_token);
+            app.settings.profile.refresh_token = res.refresh_token;
+            app.settings.profile.token_expires_at = res.expires_at;
+            app.settings.profile.username = res.username.clone();
+            app.settings.profile.display_name = res.display_name.clone();
+            app.settings.profile.auth_provider = Some(res.provider);
+            if let Some(av_url) = res.avatar_url {
+                app.settings.profile.avatar_url = Some(av_url);
+            }
+            if let Some(local_av) = cached_avatar {
+                app.settings.profile.avatar_path = Some(local_av.to_string_lossy().to_string());
+            }
+            app.profile_username_input = res.username;
+            app.profile_display_input = res.display_name;
+            app.profile_status_msg = Some(
+                app.l(
+                    "Giriş başarılı! Kitaplığın bulutla eşitleniyor...",
+                    "Signed in! Syncing your library with cloud...",
+                )
+                .to_string(),
+            );
+            app.persist_all();
+            update(app, Message::SyncCloudNow)
+        }
+        Message::SupabaseAuthFinished(Err(err)) => {
+            app.supabase_auth_busy = false;
+            app.profile_status_msg = Some(err);
+            Task::none()
+        }
+        Message::SyncCloudNow => {
+            if app.cloud_sync_busy || !app.settings.profile.signed_in {
+                return Task::none();
+            }
+            let Some(uid) = app.settings.profile.user_id.clone() else {
+                return Task::none();
+            };
+            let access_tok = app
+                .settings
+                .profile
+                .access_token
+                .clone()
+                .unwrap_or_default();
+            let refresh_tok = app.settings.profile.refresh_token.clone();
+            let expires_at = app.settings.profile.token_expires_at;
+            let (sb_url, sb_key) = effective_supabase_config(
+                &app.settings.supabase_url,
+                &app.settings.supabase_anon_key,
+            );
+            app.cloud_sync_busy = true;
+            Task::perform(
+                async move {
+                    let (fresh_at, fresh_rt, new_exp) = ensure_fresh_session(
+                        &sb_url,
+                        &sb_key,
+                        &access_tok,
+                        refresh_tok.as_deref(),
+                        expires_at,
+                    )
+                    .await
+                    .map_err(|e| format!("{e}"))?;
+                    let remote_payload =
+                        pull_cloud_sync_state(&sb_url, &sb_key, &fresh_at, &uid)
+                            .await
+                            .map_err(|e| format!("{e}"))?;
+                    Ok(CloudSyncOutcome {
+                        access_token: fresh_at,
+                        refresh_token: fresh_rt,
+                        expires_at: new_exp,
+                        remote_payload,
+                    })
+                },
+                Message::CloudSyncPulled,
+            )
+        }
+        Message::CloudSyncPulled(Ok(outcome)) => {
+            app.settings.profile.access_token = Some(outcome.access_token);
+            if outcome.refresh_token.is_some() {
+                app.settings.profile.refresh_token = outcome.refresh_token;
+            }
+            app.settings.profile.token_expires_at = outcome.expires_at;
+
+            let mut newly_added_tracks: Vec<Track> = Vec::new();
+            if let Some(remote) = outcome.remote_payload {
+                let (merged_likes, merged_pls, new_tracks, merged_offsets) = merge_sync_payload(
+                    &app.liked_ids,
+                    &app.playlists,
+                    &app.tracks,
+                    &app.settings.lyrics_track_offsets_ms,
+                    &remote,
+                );
+                app.liked_ids = merged_likes.clone();
+                app.playlists = merged_pls.clone();
+                app.settings.lyrics_track_offsets_ms = merged_offsets;
+                if !new_tracks.is_empty() {
+                    if let Some(store) = app.store.as_mut() {
+                        let _ = store.upsert_tracks_preserving_local(&new_tracks);
+                    }
+                    for t in &new_tracks {
+                        app.tracks.push(t.clone());
+                    }
+                    newly_added_tracks = new_tracks;
+                }
+                if let Some(store) = app.store.as_mut() {
+                    for lid in &merged_likes {
+                        let _ = store.ensure_liked(lid);
+                    }
+                    for pl in &merged_pls {
+                        let _ = store.upsert_playlist(pl);
+                    }
+                }
+            }
+            app.persist_all();
+            let mut tasks = vec![spawn_cloud_push(app)];
+            if !newly_added_tracks.is_empty() {
+                tasks.push(spawn_cover_fetches(&newly_added_tracks));
+            }
+            Task::batch(tasks)
+        }
+        Message::CloudSyncPulled(Err(err)) => {
+            app.cloud_sync_busy = false;
+            if app.profile_modal_open {
+                app.profile_status_msg = Some(err);
+            }
+            Task::none()
+        }
+        Message::CloudSyncPushed(Ok(())) => {
+            app.cloud_sync_busy = false;
+            app.cloud_sync_dirty_since = None;
+            let now_label = format!("UTC {}", chrono_like_hm());
+            app.settings.profile.last_synced_at = Some(now_label);
+            if app.profile_modal_open {
                 app.profile_status_msg = Some(
                     app.l(
-                        "Bulut senkronizasyonu (Supabase) yapılandırması hazır — sunucu URL'si tanımlandığında Google/Discord girişi otomatik aktif olacak. Profil fotoğrafı ve kullanıcı adını şimdi yerel olarak kaydedebilirsin.",
-                        "Cloud sync (Supabase) is ready — Google/Discord login activates once your Supabase project URL is configured. You can save your avatar and username locally right now.",
+                        "Bulut senkronizasyonu tamamlandı! (PC ↔ Android hazır)",
+                        "Cloud sync complete! (PC ↔ Android ready)",
                     )
                     .to_string(),
                 );
-            } else {
-                match build_supabase_oauth_url(&app.settings.supabase_url, &provider) {
-                    Ok(url) => {
-                        let _ = open_url_in_browser(&url);
-                        app.profile_status_msg = Some(
-                            app.l(
-                                "Tarayıcıda giriş ekranı açıldı...",
-                                "Sign-in page opened in your browser...",
-                            )
-                            .to_string(),
-                        );
-                    }
-                    Err(e) => {
-                        app.profile_status_msg = Some(format!("{e}"));
-                    }
-                }
+            }
+            app.persist_all();
+            Task::none()
+        }
+        Message::CloudSyncPushed(Err(err)) => {
+            app.cloud_sync_busy = false;
+            if app.profile_modal_open {
+                app.profile_status_msg = Some(err);
             }
             Task::none()
         }
         Message::SignOutProfile => {
-            app.settings.profile.signed_in = false;
-            app.settings.profile.access_token = None;
-            app.profile_status_msg = Some(
-                app.l("Oturum kapatıldı.", "Signed out.").to_string(),
+            let old_tok = app.settings.profile.access_token.take();
+            let (sb_url, sb_key) = effective_supabase_config(
+                &app.settings.supabase_url,
+                &app.settings.supabase_anon_key,
             );
-            app.mark_dirty();
+            app.settings.profile.signed_in = false;
+            app.settings.profile.user_id = None;
+            app.settings.profile.email = None;
+            app.settings.profile.refresh_token = None;
+            app.settings.profile.token_expires_at = 0;
+            app.settings.profile.auth_provider = None;
+            app.settings.profile.last_synced_at = None;
+            app.cloud_sync_busy = false;
+            app.cloud_sync_dirty_since = None;
+            app.profile_status_msg = Some(
+                app.l(
+                    "Oturum kapatıldı (yerel müziklerin güvende).",
+                    "Signed out (your local library is safe).",
+                )
+                .to_string(),
+            );
+            app.persist_all();
+            if let Some(tok) = old_tok {
+                return Task::perform(
+                    async move {
+                        sign_out_supabase(&sb_url, &sb_key, &tok).await;
+                    },
+                    |_| Message::NoOp,
+                );
+            }
             Task::none()
         }
         Message::NoOp => Task::none(),
@@ -3701,4 +4020,68 @@ fn view(app: &LumifyApp) -> Element<'_, Message> {
     .height(Fill);
 
     stack![backdrop, foreground].width(Fill).height(Fill).into()
+}
+
+fn spawn_cloud_push(app: &mut LumifyApp) -> Task<Message> {
+    let Some(uid) = app.settings.profile.user_id.clone() else {
+        app.cloud_sync_busy = false;
+        return Task::none();
+    };
+    let access_tok = app
+        .settings
+        .profile
+        .access_token
+        .clone()
+        .unwrap_or_default();
+    let refresh_tok = app.settings.profile.refresh_token.clone();
+    let expires_at = app.settings.profile.token_expires_at;
+    let (sb_url, sb_key) =
+        effective_supabase_config(&app.settings.supabase_url, &app.settings.supabase_anon_key);
+
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let payload = CloudSyncPayload {
+        liked_track_ids: app.liked_ids.clone(),
+        playlists: app.playlists.clone(),
+        tracks: app.tracks.iter().map(SyncedTrackMeta::from).collect(),
+        playlists_json: String::new(),
+        theme_toml: app.theme_cfg.to_toml().unwrap_or_default(),
+        language: app.settings.language.clone(),
+        lyrics_offset_ms: app.settings.lyrics_offset_ms,
+        lyrics_track_offsets_ms: app.settings.lyrics_track_offsets_ms.clone(),
+        updated_at_epoch: now_epoch,
+    };
+
+    app.cloud_sync_busy = true;
+    Task::perform(
+        async move {
+            let (fresh_at, _fresh_rt, _new_exp) = ensure_fresh_session(
+                &sb_url,
+                &sb_key,
+                &access_tok,
+                refresh_tok.as_deref(),
+                expires_at,
+            )
+            .await
+            .map_err(|e| format!("{e}"))?;
+            push_cloud_sync_state(&sb_url, &sb_key, &fresh_at, &uid, &payload)
+                .await
+                .map_err(|e| format!("{e}"))
+        },
+        Message::CloudSyncPushed,
+    )
+}
+
+fn chrono_like_hm() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mins_today = (secs % 86_400) / 60;
+    let h = mins_today / 60;
+    let m = mins_today % 60;
+    format!("{h:02}:{m:02}")
 }

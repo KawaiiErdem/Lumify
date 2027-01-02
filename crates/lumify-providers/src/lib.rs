@@ -9,8 +9,12 @@ pub use spotify_oauth::{
     open_url_in_browser, search_spotify_albums_api, search_spotify_tracks_api,
 };
 pub use supabase_sync::{
-    CloudSyncPayload, MAX_AVATAR_BYTES, SupabaseAuthResult, build_supabase_oauth_url,
-    pull_cloud_sync_state, push_cloud_sync_state, validate_and_stage_avatar, validate_username,
+    CloudSyncPayload, DEFAULT_SUPABASE_PUBLISHABLE_KEY, DEFAULT_SUPABASE_URL, MAX_AVATAR_BYTES,
+    SUPABASE_REDIRECT_URI, SupabaseAuthResult, SyncedTrackMeta, authenticate_supabase_oauth,
+    build_supabase_oauth_url, download_and_stage_remote_avatar, effective_supabase_config,
+    ensure_fresh_session, merge_sync_payload, pull_cloud_sync_state, push_cloud_sync_state,
+    sign_out_supabase, upload_profile_avatar, upsert_cloud_profile, validate_and_stage_avatar,
+    validate_username,
 };
 
 use anyhow::{Context, Result, anyhow};

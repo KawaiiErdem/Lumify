@@ -581,12 +581,12 @@ fn generate_code_verifier() -> String {
     out
 }
 
-fn pkce_code_challenge(verifier: &str) -> String {
+pub(crate) fn pkce_code_challenge(verifier: &str) -> String {
     let digest = sha256(verifier.as_bytes());
     base64url_no_pad(&digest)
 }
 
-fn base64url_no_pad(data: &[u8]) -> String {
+pub(crate) fn base64url_no_pad(data: &[u8]) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity((data.len() * 4).div_ceil(3));
     for chunk in data.chunks(3) {

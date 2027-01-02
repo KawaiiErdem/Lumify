@@ -1,5 +1,12 @@
 # Lumify Changelog
 
+## v1.3.1
+### Live Lumify Account, OAuth PKCE & Cross-Device Cloud Sync
+- **Live Google & Discord Sign-In (PKCE)**: Full one-click browser OAuth 2.0 PKCE login (`127.0.0.1:43822/auth/callback` with automatic implicit-fragment fallback and `/favicon.ico` protection) directly from the Profile Modal and Onboarding screen.
+- **2 MB Cloud Avatar Upload & Cache-Busted Sync**: Local magic-byte + 2 MB validation (`PNG / JPEG / WebP` only) paired with live upload to Supabase Storage (`avatars/<uid>/avatar.<ext>`) and automatic download caching across devices.
+- **Smart-Merge Cross-Device Sync (PC ↔ Android Ready)**: Non-destructive union sync for liked tracks, playlists, track metadata, and per-track lyric sync offsets — never overwrites local downloads or offline covers, with automatic startup sync, 12-second debounced background push, and manual **Sync Now** button.
+- **Automatic Session Refresh & Zero-Downtime Reliability**: Transparent refresh-token rotation before expiry so sessions stay signed in smoothly, local-first offline resilience, and an automated 3-day Supabase keep-alive health check workflow.
+
 ## v1.3.0
 ### Systemic Lyrics & Karaoke Engine Overhaul
 - **Real Word-Level Timestamps**: Parses and preserves real per-word timestamps from TTML `<span>` and Enhanced LRC `<mm:ss.xx>` tags (including in the v2 local disk cache!).

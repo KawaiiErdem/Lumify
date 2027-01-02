@@ -169,6 +169,12 @@ pub struct UserProfile {
     pub last_synced_at: Option<String>,
     #[serde(default)]
     pub access_token: Option<String>,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub token_expires_at: u64,
+    #[serde(default)]
+    pub auth_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

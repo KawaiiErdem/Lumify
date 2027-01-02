@@ -284,6 +284,61 @@ impl LumifyStore {
         }
     }
 
+    pub fn ensure_liked(&self, track_id: &str) -> Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        self.conn.execute(
+            "INSERT OR IGNORE INTO liked_tracks (track_id, liked_at) VALUES (?1, ?2)",
+            params![track_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Upserts tracks arriving from cloud sync while strictly preserving any existing
+    /// local `cover_path` and `is_downloaded` flags on this device.
+    pub fn upsert_tracks_preserving_local(&mut self, tracks: &[Track]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO tracks (
+                    id, provider, title, artist, album, duration_ms,
+                    source_uri, cover_path, cover_url, is_downloaded, has_video
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                ON CONFLICT(id) DO UPDATE SET
+                    provider = excluded.provider,
+                    title = excluded.title,
+                    artist = excluded.artist,
+                    album = excluded.album,
+                    duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE tracks.duration_ms END,
+                    source_uri = CASE WHEN tracks.source_uri = '' OR tracks.source_uri LIKE 'ytm-query:%' THEN excluded.source_uri ELSE tracks.source_uri END,
+                    cover_path = COALESCE(tracks.cover_path, excluded.cover_path),
+                    cover_url = COALESCE(excluded.cover_url, tracks.cover_url),
+                    is_downloaded = MAX(tracks.is_downloaded, excluded.is_downloaded),
+                    has_video = MAX(tracks.has_video, excluded.has_video)",
+            )?;
+            for t in tracks {
+                let provider_str = serde_json::to_string(&t.provider)?;
+                stmt.execute(params![
+                    t.id,
+                    provider_str,
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.duration_ms as i64,
+                    t.source_uri,
+                    t.cover_path,
+                    t.cover_url,
+                    i32::from(t.is_downloaded),
+                    i32::from(t.has_video),
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_liked_ids(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn

@@ -322,6 +322,12 @@ pub enum Message {
     PickProfileAvatar,
     ProfileAvatarPicked(Option<std::path::PathBuf>),
     SignInSupabase(String),
+    SupabaseAuthFinished(Result<(lumify_providers::SupabaseAuthResult, Option<PathBuf>), String>),
+    SyncCloudNow,
+    CloudSyncPulled(Result<CloudSyncOutcome, String>),
+    CloudSyncPushed(Result<(), String>),
+    CloudProfileSaved(Result<(), String>),
+    CloudAvatarUploaded(Result<String, String>),
     SignOutProfile,
     NoOp,
     UpdateInstallFinished(Result<Option<PathBuf>, String>),
@@ -330,6 +336,14 @@ pub enum Message {
     // Built-in Live Visual & FPS Self-Test
     VerifyTick,
     VerifyCaptureDone,
+}
+
+#[derive(Debug, Clone)]
+pub struct CloudSyncOutcome {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at: u64,
+    pub remote_payload: Option<lumify_providers::CloudSyncPayload>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -474,6 +488,9 @@ pub struct LumifyApp {
     pub profile_username_input: String,
     pub profile_display_input: String,
     pub profile_status_msg: Option<String>,
+    pub supabase_auth_busy: bool,
+    pub cloud_sync_busy: bool,
+    pub cloud_sync_dirty_since: Option<Instant>,
     pub easter_blur_texture: Option<WallpaperTexture>,
 
     pub window_size: (f32, f32),
@@ -697,6 +714,9 @@ impl LumifyApp {
     pub fn mark_dirty(&mut self) {
         if self.dirty_since.is_none() {
             self.dirty_since = Some(Instant::now());
+        }
+        if self.settings.profile.signed_in {
+            self.cloud_sync_dirty_since = Some(Instant::now());
         }
     }
 

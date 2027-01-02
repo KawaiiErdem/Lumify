@@ -2207,21 +2207,19 @@ fn format_release_notes_lines(raw: &str) -> Vec<(bool, String)> {
 
 fn current_version_notes(is_tr: bool) -> &'static str {
     if is_tr {
-        "### v1.3.0 Yenilikler\n\
-         - Sistematik şarkı sözü motoru: gerçek TTML & Enhanced LRC kelime zamanlaması, Slowed/Sped Up düzeltmesi, katı süre kilidi ve NetEase yedeği\n\
-         - Pürüzsüz söz geçişi (küçülme/sıçrama yok), tutarlı parantez içi (ad-lib) görünümü ve sabitlenmiş Hassas Senkron çubuğu\n\
-         - Bilgisayar Mini Oynatıcı (her zaman üstte kompakt pencere modu)\n\
-         - Yenilenen Stüdyo Mastering Ekolayzır (analog soft-clip DSP + canlı 5-bant grafik)\n\
-         - Sağ üst Profil butonu, 24-tap GPU blurlu Profil & Senkron penceresi (2 MB avatar kontrolü + @kullanıcıadı) ve Tanıtım hesap adımı\n\
-         - Tam genişlik duyarlı Albümler ızgarası + limitsiz GitHub güncelleme kontrolü"
+        "### v1.3.1 Yenilikler\n\
+         - Canlı Google ve Discord ile Giriş (OAuth 2.0 PKCE + otomatik oturum yenileme)\n\
+         - 2 MB Bulut Profil Fotoğrafı yükleme & cihazlar arası anında avatar senkronu (PNG/JPG/WebP)\n\
+         - Akıllı Birleştirme (Smart-Merge) PC ↔ Android bulut eşitleme: beğeniler, çalma listeleri ve şarkı bazlı senkron ayarları kayıpsız birleşir\n\
+         - Çevrimdışı yerel-öncelikli koruma + otomatik başlangıç ve arka plan senkronizasyonu\n\
+         - v1.3.0: Sistematik şarkı sözü motoru, Bilgisayar Mini Oynatıcı, Stüdyo Mastering Ekolayzır ve limitsiz güncelleyici dahil"
     } else {
-        "### v1.3.0 Highlights\n\
-         - Systemic lyrics engine: real TTML & Enhanced LRC word timings, Slowed/Sped Up fix, strict duration gate, and NetEase fallback\n\
-         - Zero-snap lyric transitions, consistent parenthesized (ad-lib) styling, and pinned Fine Sync bar\n\
-         - Desktop Mini Player (compact always-on-top floating mode)\n\
-         - Reworked Studio Mastering Equalizer (warm soft-clip DSP + live 5-band visualizer)\n\
-         - Top-right Profile avatar, 24-tap GPU-blurred Profile & Sync modal (2 MB magic-byte avatar check + @username), and Onboarding Account step\n\
-         - Full-width responsive Albums grid + rate-limit-free GitHub update checker"
+        "### v1.3.1 Highlights\n\
+         - Live Sign in with Google & Discord (OAuth 2.0 PKCE + automatic token refresh)\n\
+         - 2 MB Cloud Avatar upload & cross-device avatar caching (strict PNG/JPG/WebP validation)\n\
+         - Non-destructive Smart-Merge PC ↔ Android cloud sync for likes, playlists, tracks, and per-track lyric offsets\n\
+         - Local-first offline safety + automatic startup sync and debounced background push\n\
+         - Includes all v1.3.0 upgrades: systemic lyrics engine, Desktop Mini Player, Studio Mastering EQ, and rate-limit-free updater"
     }
 }
 
@@ -2926,34 +2924,101 @@ pub fn view_profile_modal(app: &LumifyApp) -> Element<'_, Message> {
             .radius(999.0)
             .on_press(Message::SaveProfileDetails),
             Space::new().width(Fill),
-            motion_button(
-                text(app.l("Google ile Giriş", "Sign in with Google"))
-                    .size(12)
-                    .font(font_bold),
-                scheme,
-                g,
-            )
-            .variant(ButtonVariant::Surface { selected: false })
-            .padding([9, 14])
-            .radius(999.0)
-            .on_press(Message::SignInSupabase("google".into())),
-            motion_button(
-                text(app.l("Discord", "Discord"))
-                    .size(12)
-                    .font(font_bold),
-                scheme,
-                g,
-            )
-            .variant(ButtonVariant::Surface { selected: false })
-            .padding([9, 14])
-            .radius(999.0)
-            .on_press(Message::SignInSupabase("discord".into())),
+            if app.settings.profile.signed_in {
+                row![
+                    motion_button(
+                        text(if app.cloud_sync_busy {
+                            app.l("Eşitleniyor...", "Syncing...")
+                        } else {
+                            app.l("Şimdi Eşitle", "Sync Now")
+                        })
+                        .size(12)
+                        .font(font_bold),
+                        scheme,
+                        g,
+                    )
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding([9, 14])
+                    .radius(999.0)
+                    .on_press(Message::SyncCloudNow),
+                    motion_button(
+                        text(app.l("Çıkış Yap", "Sign Out"))
+                            .size(12)
+                            .font(font_bold),
+                        scheme,
+                        g,
+                    )
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding([9, 14])
+                    .radius(999.0)
+                    .on_press(Message::SignOutProfile),
+                ]
+                .spacing(8)
+            } else {
+                row![
+                    motion_button(
+                        text(if app.supabase_auth_busy {
+                            app.l("Bekleniyor...", "Waiting...")
+                        } else {
+                            app.l("Google ile Giriş", "Sign in with Google")
+                        })
+                        .size(12)
+                        .font(font_bold),
+                        scheme,
+                        g,
+                    )
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding([9, 14])
+                    .radius(999.0)
+                    .on_press(Message::SignInSupabase("google".into())),
+                    motion_button(
+                        text(if app.supabase_auth_busy {
+                            "..."
+                        } else {
+                            app.l("Discord", "Discord")
+                        })
+                        .size(12)
+                        .font(font_bold),
+                        scheme,
+                        g,
+                    )
+                    .variant(ButtonVariant::Surface { selected: false })
+                    .padding([9, 14])
+                    .radius(999.0)
+                    .on_press(Message::SignInSupabase("discord".into())),
+                ]
+                .spacing(8)
+            }
         ]
         .spacing(8)
         .align_y(Alignment::Center),
     ]
     .spacing(9)
-    .width(Length::Fixed(480.0));
+    .width(Length::Fixed(500.0));
+
+    if app.settings.profile.signed_in {
+        let prov_label = match app.settings.profile.auth_provider.as_deref() {
+            Some("discord") => "Discord",
+            Some("google") => "Google",
+            _ => "Lumify Cloud",
+        };
+        let sync_suffix = app
+            .settings
+            .profile
+            .last_synced_at
+            .as_deref()
+            .map(|s| format!(" · Son senkron: {s}"))
+            .unwrap_or_default();
+        content = content.push(
+            text(format!(
+                "● @{} · {prov_label} bağlı{sync_suffix}",
+                app.settings.profile.username
+            ))
+            .size(11)
+            .font(font_bold)
+            .color(to_iced(scheme.secondary)),
+        );
+    }
 
     if let Some(msg) = &app.profile_status_msg {
         content = content.push(

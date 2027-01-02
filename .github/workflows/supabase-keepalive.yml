@@ -1,0 +1,18 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Runs every 3 days at 06:00 UTC so the free Supabase Auth & DB project never auto-pauses
+    - cron: '0 6 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Lumify Supabase Auth Health
+        run: |
+          curl -fsS --max-time 15 \
+            "https://dywalxizwsxbrsjsdspf.supabase.co/auth/v1/health" \
+            -H "apikey: sb_publishable_9GO_rPx8GmkHFBnrLg9rww_mpH1p3nq" \
+            | grep -q "GoTrue"
